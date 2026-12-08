@@ -87,7 +87,7 @@ class AntigravityClient:
         for attempt in range(2):
             url = f"http://{self.ls_address}/product.v1.ConversationService/{method}"
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
                     resp = await client.post(url, headers=self._headers(), json=body)
                     if resp.status_code in (401, 403) and attempt == 0 and self._reload_from_config():
                         continue
@@ -296,12 +296,13 @@ class RemoteAntigravityBridge:
                 "size_bytes": len(content),
                 "sha256": hashlib.sha256(content).hexdigest(),
             }
-            # Auto-run local Apple Vision Chinese OCR on phone screenshots/images
+            # Auto-run local Apple Vision Chinese OCR on phone screenshots/images (bounded timeout so dispatch never stalls)
             if dest.suffix.lower() in img_exts:
                 try:
+                    import asyncio as _asyncio
                     from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
 
-                    ocr_res = await ocr_image_async(dest)
+                    ocr_res = await _asyncio.wait_for(ocr_image_async(dest), timeout=8.0)
                     ocr_txt = str(ocr_res.get("text") or "").strip()
                     if ocr_txt:
                         ocr_file = dest.with_suffix(dest.suffix + ".ocr.txt")

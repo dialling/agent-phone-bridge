@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <link id="pwa-manifest" rel="manifest" href="/manifest.webmanifest" />
+  <link id="pwa-manifest" rel="manifest" />
   <title>Antigravity 手机遥控</title>
   <style>
     /* hallmark v2.0.0 | scope: mobile-remote | theme: obsidian-studio */
@@ -97,7 +97,7 @@
             <option value="flash">Flash（快速）</option>
             <option value="pro">Pro（复杂任务）</option>
           </select>
-          <button class="primary" onclick="sendTask()">发给电脑执行</button>
+          <button id="btn-send" class="primary" onclick="sendTask()">发给电脑执行</button>
         </div>
         <div id="send-status" class="muted">就绪</div>
       </div>
@@ -119,7 +119,7 @@
     const urlParams = new URLSearchParams(location.search);
     if (urlParams.get('token')) localStorage.setItem('vh_remote_token', urlParams.get('token'));
     let token = localStorage.getItem('vh_remote_token') || '';
-    let mediaRec = null, chunks = [], recStream = null;
+    let mediaRec = null, chunks = [], recStream = null, isSending = false;
 
     function authHeaders() {
       const q = token ? '?token=' + encodeURIComponent(token) : '';
@@ -181,36 +181,112 @@
     }
     async function transcribeBlob(blob, filename) {
       const st = document.getElementById('send-status');
-      st.textContent = '正在转写中文';
-      const fd = new FormData();
-      fd.append('audio', blob, filename);
-      const res = await fetch(BASE + '/api/remote/transcribe', { method: 'POST', headers: authHeaders(), body: fd });
-      const data = await res.json();
-      if (data.ok && data.text) {
-        const box = document.getElementById('msg-input');
-        box.value = (box.value ? box.value + '\n' : '') + data.text;
-        st.textContent = '已转写，点「发给电脑执行」发送';
-      } else { st.textContent = '转写失败：' + (data.detail || ''); }
+      st.textContent = '正在转写中文…';
+      try {
+        const fd = new FormData();
+        fd.append('audio', blob, filename);
+        const q = token ? '?token=' + encodeURIComponent(token) : '';
+        const res = await fetch(BASE + '/api/remote/transcribe' + q, { method: 'POST', headers: authHeaders(), body: fd });
+        const raw = await res.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch { data = { detail: `HTTP ${res.status}` }; }
+        if (res.ok && data.ok && data.text) {
+          const box = document.getElementById('msg-input');
+          box.value = (box.value ? box.value + '\n' : '') + data.text;
+          st.textContent = '已转写，点「发给电脑执行」发送';
+        } else { st.textContent = '转写失败：' + (data.detail || `HTTP ${res.status}`); }
+      } catch (err) {
+        st.textContent = '转写出错：' + (err && err.message ? err.message : String(err));
+      }
+    }
+    function uploadFormWithProgress(url, fd, onProgress) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url, true);
+        xhr.timeout = 90000;
+        if (token) xhr.setRequestHeader('X-VH-Token', token);
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable && onProgress) {
+            onProgress(Math.round((e.loaded / e.total) * 100), e.loaded, e.total);
+          }
+        };
+        xhr.onload = () => resolve({ status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300, text: xhr.responseText });
+        xhr.onerror = () => reject(new Error('网络中断，请重试'));
+        xhr.ontimeout = () => reject(new Error('上传超时（90s），请检查网络或文件大小'));
+        xhr.onabort = () => reject(new Error('发送已取消'));
+        xhr.send(fd);
+      });
     }
     async function sendTask() {
+      if (isSending) return;
       const text = document.getElementById('msg-input').value.trim();
       const files = document.getElementById('file-input').files;
+      const hasFiles = Boolean(files && files.length > 0);
       const st = document.getElementById('send-status');
-      if (!text && (!files || !files.length)) { st.textContent = '请输入指令或选择文件'; return; }
-      st.textContent = '正在发送';
-      const fd = new FormData();
-      fd.append('text', text);
-      fd.append('model', document.getElementById('model-sel').value);
-      fd.append('source', 'mobile_web');
-      for (const f of (files || [])) fd.append('files', f, f.name);
-      const res = await fetch(BASE + '/api/remote/dispatch', { method: 'POST', headers: authHeaders(), body: fd });
-      const data = await res.json();
-      if (data.ok) {
-        document.getElementById('msg-input').value = '';
-        document.getElementById('file-input').value = '';
-        st.textContent = data.spoken_ack || '已派发';
-        loadJobs();
-      } else { st.textContent = '派发失败：' + (data.detail || data.job?.error || ''); }
+      const btn = document.getElementById('btn-send');
+      if (!text && !hasFiles) { st.textContent = '请输入指令或选择文件'; return; }
+      if (!token) { st.textContent = '请先输入配对 Token'; document.getElementById('auth-box').hidden = false; return; }
+
+      isSending = true;
+      btn.disabled = true;
+      btn.textContent = '发送中…';
+      st.textContent = hasFiles ? '正在上传文件…' : '正在发送…';
+      const q = '?token=' + encodeURIComponent(token);
+      const url = BASE + '/api/remote/dispatch' + q;
+      const model = document.getElementById('model-sel').value;
+
+      try {
+        let status = 0, ok = false, rawText = '';
+        if (!hasFiles) {
+          // Pure text uses lightweight JSON (avoids iOS/WeChat WKWebView FormData stalls)
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 25000);
+          try {
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, model, source: 'mobile_web' }),
+              signal: ctrl.signal,
+            });
+            status = res.status;
+            ok = res.ok;
+            rawText = await res.text();
+          } finally {
+            clearTimeout(timer);
+          }
+        } else {
+          const fd = new FormData();
+          fd.append('text', text);
+          fd.append('model', model);
+          fd.append('source', 'mobile_web');
+          for (let i = 0; i < files.length; i++) fd.append('files', files[i], files[i].name);
+          const up = await uploadFormWithProgress(url, fd, (pct, loaded, total) => {
+            const mb = (total / (1024 * 1024)).toFixed(1);
+            st.textContent = pct < 100 ? `正在上传 ${pct}%（共 ${mb} MB）…` : '已传到电脑，正在派发给 Antigravity…';
+          });
+          status = up.status;
+          ok = up.ok;
+          rawText = up.text;
+        }
+
+        let data = {};
+        try { data = JSON.parse(rawText); } catch { data = {}; }
+        if (ok && data.ok) {
+          document.getElementById('msg-input').value = '';
+          document.getElementById('file-input').value = '';
+          st.textContent = data.spoken_ack || '已派发给电脑执行';
+          loadJobs();
+        } else {
+          st.textContent = '派发失败：' + (data.spoken_ack || data.detail || data.job?.error || `HTTP ${status}`);
+        }
+      } catch (err) {
+        const msg = err && err.name === 'AbortError' ? '请求超时（25s），请重试' : (err && err.message ? err.message : String(err));
+        st.textContent = '发送失败：' + msg;
+      } finally {
+        isSending = false;
+        btn.disabled = false;
+        btn.textContent = '发给电脑执行';
+      }
     }
     function playJobAudio(jobId) {
       const a = document.getElementById('reply-audio');
@@ -218,23 +294,25 @@
       a.play().catch(() => {});
     }
     async function loadJobs() {
-      if (!token) return;
-      const res = await fetch(BASE + '/api/remote/jobs', { headers: authHeaders() });
-      if (!res.ok) return;
-      const jobs = (await res.json()).jobs || [];
-      const box = document.getElementById('jobs-list');
-      if (!jobs.length) { box.innerHTML = '<p class="muted" style="padding:12px 0">暂无任务记录</p>'; return; }
-      box.innerHTML = jobs.map(j => {
-        const running = j.antigravity_run_state === 'RUN_STATE_RUNNING';
-        const tone = running ? 'warn' : (j.error ? 'err' : 'ok');
-        const label = running ? '执行中' : (j.error ? '异常' : '已完成');
-        return `<div class="job-row">
-          <div class="job-top"><span class="job-title">${(j.task_rel_path || j.job_id).replace(/</g,'&lt;')}</span><span class="badge" data-tone="${tone}">${label}</span></div>
-          <div>${(j.user_text || '').replace(/</g,'&lt;')}</div>
-          <div class="muted">${(j.summary || j.error || '').replace(/</g,'&lt;')}</div>
-          <div class="row"><button class="sm" onclick="playJobAudio('${j.job_id}')">播放语音汇报</button></div>
-        </div>`;
-      }).join('');
+      if (!token || isSending) return;
+      try {
+        const res = await fetch(BASE + '/api/remote/jobs?token=' + encodeURIComponent(token), { headers: authHeaders() });
+        if (!res.ok) return;
+        const jobs = (await res.json()).jobs || [];
+        const box = document.getElementById('jobs-list');
+        if (!jobs.length) { box.innerHTML = '<p class="muted" style="padding:12px 0">暂无任务记录</p>'; return; }
+        box.innerHTML = jobs.map(j => {
+          const running = j.antigravity_run_state === 'RUN_STATE_RUNNING';
+          const tone = running ? 'warn' : (j.error ? 'err' : 'ok');
+          const label = running ? '执行中' : (j.error ? '异常' : '已完成');
+          return `<div class="job-row">
+            <div class="job-top"><span class="job-title">${(j.task_rel_path || j.job_id).replace(/</g,'&lt;')}</span><span class="badge" data-tone="${tone}">${label}</span></div>
+            <div>${(j.user_text || '').replace(/</g,'&lt;')}</div>
+            <div class="muted">${(j.summary || j.error || '').replace(/</g,'&lt;')}</div>
+            <div class="row"><button class="sm" onclick="playJobAudio('${j.job_id}')">播放语音汇报</button></div>
+          </div>`;
+        }).join('');
+      } catch {}
     }
     checkHealth();
     setInterval(loadJobs, 6000);

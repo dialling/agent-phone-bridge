@@ -119,7 +119,10 @@ def create_remote_app(
     @app.get("/", response_class=HTMLResponse)
     @app.get("/mobile", response_class=HTMLResponse)
     async def serve_mobile() -> HTMLResponse:
-        return HTMLResponse(mobile_html_path.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            mobile_html_path.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
 
     @app.get("/api/remote/health")
     async def remote_health(
