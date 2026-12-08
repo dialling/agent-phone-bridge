@@ -67,7 +67,7 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         job = r1.json()["job"]
         assert str(sandbox_dir.resolve()) in job["task_folder"]
         assert ag.prompts[0]["prompt"].startswith("帮我检查部署脚本并输出报告")
-        assert "> 沙盘目录：" in ag.prompts[0]["prompt"]
+        assert "> 独立工作目录：" in ag.prompts[0]["prompt"]
 
         # Share Sheet base64 file upload
         raw_file = b"# Weekly Notes\nAll green"
@@ -155,3 +155,12 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         assert j_pol["security_level"] == "strict"
         assert "严格只读" in ag.prompts[-1]["prompt"]
         assert "极高" in ag.prompts[-1]["prompt"]
+
+        # Instant non-blocking background dispatch (returns immediately while staging files)
+        r_bg = client.post(
+            "/api/remote/dispatch",
+            headers=hdrs,
+            json={"text": "极速异步派发测试", "background": True},
+        )
+        assert r_bg.status_code == 200 and r_bg.json()["ok"] is True
+        assert Path(r_bg.json()["job"]["task_folder"]).exists()

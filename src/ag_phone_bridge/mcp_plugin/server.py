@@ -45,13 +45,17 @@ def _resolve_workspace(workspace_root: Optional[str] = None) -> Path:
     return Path.cwd().resolve()
 
 
-def _resolve_sandbox_root(ws: Path) -> Optional[Path]:
+def _resolve_sandbox_root(ws: Path, explicit_workspace: Optional[str] = None) -> Optional[Path]:
     env_sb = os.getenv("VH_SANDBOX_ROOT", "").strip() or os.getenv("AG_PHONE_SANDBOX_ROOT", "").strip()
     if env_sb:
         p = Path(env_sb).expanduser().resolve()
-        if p.exists() and p.is_dir():
-            return p
-    return None
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    if explicit_workspace and explicit_workspace.strip():
+        return None
+    p = (Path.home() / "Antigravity-Phone-Sandbox").resolve()
+    p.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def _result(summary_text: str, payload: Dict[str, Any], is_error: bool = False) -> types.CallToolResult:
@@ -243,7 +247,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         include_pairing: bool = False,
     ) -> Dict[str, Any]:
         ws = _resolve_workspace(workspace_root)
-        sb = _resolve_sandbox_root(ws)
+        sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
         now = time.monotonic()
         age = now - float(device_cache["ts"]) if device_cache["ts"] else float("inf")
 
@@ -290,7 +294,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     def _active_folder_mgr(workspace_root: Optional[str] = None) -> TaskFolderManager:
         ws = _resolve_workspace(workspace_root)
-        sb = _resolve_sandbox_root(ws)
+        sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
         if sb is not None:
             return TaskFolderManager(sb, tasks_dir_name="")
         return TaskFolderManager(ws, tasks_dir_name="tasks")
@@ -503,7 +507,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         try:
             target = Path(task_dir).expanduser().resolve()
             ws = _resolve_workspace(workspace_root)
-            sb = _resolve_sandbox_root(ws)
+            sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
             if sb is not None and str(target).startswith(str(sb) + os.sep):
                 mgr = TaskFolderManager(sb, tasks_dir_name="")
             else:
@@ -696,6 +700,18 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             f"已导出至 {out_dir}",
             {"ok": True, "complete": True, "target": target, "out_dir": str(out_dir), "files": files},
         )
+
+    @mcp.tool(name="app_open_sandbox_dir", meta=APP_ONLY_META)
+    async def app_open_sandbox_dir(workspace_root: Optional[str] = None) -> types.CallToolResult:
+        import shutil
+        import subprocess
+
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root) or (ws / "tasks").resolve()
+        sb.mkdir(parents=True, exist_ok=True)
+        if shutil.which("open"):
+            subprocess.Popen(["open", str(sb)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return _result(f"已打开独立沙盘目录 {sb}", {"ok": True, "sandbox_root": str(sb)})
 
     return mcp
 

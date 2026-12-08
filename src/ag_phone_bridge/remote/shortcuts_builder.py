@@ -5,12 +5,14 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List
 
 OBJ_PLACEHOLDER = "\ufffc"
+_SIGN_LOCK = threading.Lock()
 
 
 @dataclass
@@ -144,7 +146,8 @@ def build_voice_command_plist(base_url: str, token: str) -> Dict[str, Any]:
                     [
                         _kv_text("text", _token_string_single(_action_output_ref(u_dictate, "听写文本"))),
                         _kv_text("source", "iphone_shortcut_voice"),
-                        _kv_text("model", "flash"),
+                        _kv_text("model", "default"),
+                        _kv_text("background", "1"),
                     ]
                 ),
             },
@@ -237,7 +240,8 @@ def build_share_file_plist(base_url: str, token: str) -> Dict[str, Any]:
                         _kv_text("file_ext", _token_string_single(_action_output_ref(u_ext, "文件扩展名"))),
                         _kv_text("file_base64", _token_string_single(_action_output_ref(u_b64, "Base64 编码"))),
                         _kv_text("source", "iphone_shortcut_share"),
-                        _kv_text("model", "flash"),
+                        _kv_text("model", "default"),
+                        _kv_text("background", "1"),
                     ]
                 ),
             },
@@ -283,9 +287,10 @@ def build_share_file_plist(base_url: str, token: str) -> Dict[str, Any]:
 
 
 def build_screenshot_command_plist(base_url: str, token: str) -> Dict[str, Any]:
-    """Shortcut 4: Instant Screenshot (Back Tap / Action Button / Siri) -> Base64 -> Antigravity + Vision OCR."""
+    """Shortcut 4: Instant Screenshot (Back Tap / Action Button / Siri) -> JPEG compress -> Base64 -> Antigravity + Vision OCR."""
     url = base_url.rstrip("/") + "/api/remote/shortcut"
     u_shot = str(uuid.uuid4()).upper()
+    u_jpg = str(uuid.uuid4()).upper()
     u_b64 = str(uuid.uuid4()).upper()
     u_ask = str(uuid.uuid4()).upper()
     u_http = str(uuid.uuid4()).upper()
@@ -299,12 +304,22 @@ def build_screenshot_command_plist(base_url: str, token: str) -> Dict[str, Any]:
             },
         },
         {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.image.convert",
+            "WFWorkflowActionParameters": {
+                "UUID": u_jpg,
+                "WFImageFormat": "JPEG",
+                "WFImageCompressionQuality": 0.78,
+                "WFImagePreserveMetadata": False,
+                "WFInput": _token_attachment(_action_output_ref(u_shot, "截屏")),
+            },
+        },
+        {
             "WFWorkflowActionIdentifier": "is.workflow.actions.base64encode",
             "WFWorkflowActionParameters": {
                 "UUID": u_b64,
                 "WFEncodeMode": "Encode",
                 "WFBase64LineBreakMode": "None",
-                "WFInput": _token_attachment(_action_output_ref(u_shot, "截屏")),
+                "WFInput": _token_attachment(_action_output_ref(u_jpg, "转换后的图像")),
             },
         },
         {
@@ -329,10 +344,11 @@ def build_screenshot_command_plist(base_url: str, token: str) -> Dict[str, Any]:
                     [
                         _kv_text("text", _token_string_single(_action_output_ref(u_ask, "提供的输入"))),
                         _kv_text("file_name", "iphone_screen"),
-                        _kv_text("file_ext", "png"),
+                        _kv_text("file_ext", "jpg"),
                         _kv_text("file_base64", _token_string_single(_action_output_ref(u_b64, "Base64 编码"))),
                         _kv_text("source", "iphone_shortcut_screen"),
-                        _kv_text("model", "flash"),
+                        _kv_text("model", "default"),
+                        _kv_text("background", "1"),
                     ]
                 ),
             },
@@ -420,31 +436,38 @@ def is_apple_signed_shortcut(path: Path) -> bool:
 
 
 def build_and_sign_shortcut(plist_data: Dict[str, Any], out_path: Path, sign: bool = True, retries: int = 3) -> bool:
-    """Write binary plist and sign via macOS `/usr/bin/shortcuts sign --mode anyone` with atomic replace & retry."""
+    """Write binary plist and sign via macOS `/usr/bin/shortcuts sign --mode anyone` (serialized for siriactionsd)."""
     import time as _time
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     shortcuts_bin = shutil.which("shortcuts")
     if sign and shortcuts_bin:
-        with tempfile.TemporaryDirectory(dir=out_path.parent) as td:
-            unsigned_path = Path(td) / "unsigned.shortcut"
-            signed_tmp = Path(td) / "signed.shortcut"
-            with unsigned_path.open("wb") as f:
-                plistlib.dump(plist_data, f, fmt=plistlib.FMT_BINARY)
-            for attempt in range(max(1, retries)):
-                if signed_tmp.exists():
-                    signed_tmp.unlink()
-                proc = subprocess.run(
-                    [shortcuts_bin, "sign", "--mode", "anyone", "--input", str(unsigned_path), "--output", str(signed_tmp)],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                if proc.returncode == 0 and is_apple_signed_shortcut(signed_tmp):
-                    os.replace(signed_tmp, out_path)
-                    return True
-                if attempt + 1 < retries:
-                    _time.sleep(1.0)
-    # Fallback unsigned plist only if running off-macOS or sign=False
+        with _SIGN_LOCK:
+            with tempfile.TemporaryDirectory(dir=out_path.parent) as td:
+                unsigned_path = Path(td) / "unsigned.shortcut"
+                signed_tmp = Path(td) / "signed.shortcut"
+                with unsigned_path.open("wb") as f:
+                    plistlib.dump(plist_data, f, fmt=plistlib.FMT_BINARY)
+                for attempt in range(max(1, retries)):
+                    if signed_tmp.exists():
+                        signed_tmp.unlink()
+                    try:
+                        proc = subprocess.run(
+                            [shortcuts_bin, "sign", "--mode", "anyone", "--input", str(unsigned_path), "--output", str(signed_tmp)],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            timeout=25,
+                        )
+                    except subprocess.TimeoutExpired:
+                        proc = None
+                    if proc is not None and proc.returncode == 0 and is_apple_signed_shortcut(signed_tmp):
+                        os.replace(signed_tmp, out_path)
+                        return True
+                    if attempt + 1 < retries:
+                        _time.sleep(1.0)
+        # Never poison cache with an unsigned plist when macOS signing was requested
+        return False
+    # Unsigned plist (explicitly requested sign=False or non-macOS host)
     with out_path.open("wb") as f:
         plistlib.dump(plist_data, f, fmt=plistlib.FMT_BINARY)
     return False
@@ -519,30 +542,25 @@ def generate_all_iphone_shortcuts(
     sign: bool = True,
     skip_valid_signed: bool = False,
 ) -> List[BuiltShortcut]:
-    """Generate and Apple-sign all 4 iPhone Shortcuts concurrently (~4x faster than serial signing)."""
-    from concurrent.futures import ThreadPoolExecutor
-
+    """Generate and Apple-sign all 4 iPhone Shortcuts (serialized so macOS siriactionsd never throttles)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     specs = _shortcut_specs(base_url, token)
-
-    def _build_one(spec: tuple[str, str, str, str, Dict[str, Any]]) -> BuiltShortcut:
-        key, fname, title, desc, plist_data = spec
+    built: List[BuiltShortcut] = []
+    for key, fname, title, desc, plist_data in specs:
         out_path = (out_dir / fname).resolve()
         if skip_valid_signed and sign and is_apple_signed_shortcut(out_path):
             is_signed = True
         else:
             is_signed = build_and_sign_shortcut(plist_data, out_path, sign=sign)
-        return BuiltShortcut(
-            key=key,
-            filename=fname,
-            title=title,
-            description=desc,
-            signed=is_signed,
-            path=out_path,
-            size_bytes=out_path.stat().st_size,
+        built.append(
+            BuiltShortcut(
+                key=key,
+                filename=fname,
+                title=title,
+                description=desc,
+                signed=is_signed,
+                path=out_path,
+                size_bytes=out_path.stat().st_size if out_path.exists() else 0,
+            )
         )
-
-    if sign and len(specs) > 1:
-        with ThreadPoolExecutor(max_workers=len(specs)) as pool:
-            return list(pool.map(_build_one, specs))
-    return [_build_one(s) for s in specs]
+    return built

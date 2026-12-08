@@ -49,6 +49,13 @@
     .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .field-lbl { font-size: 11px; color: var(--ink-2); }
     .custom-model-wrap[hidden] { display: none; }
+    .chk-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); user-select: none; }
+    .chk-row input { width: auto; accent-color: var(--accent); }
+    .prog-track { height: 4px; width: 100%; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+    .prog-track[hidden] { display: none; }
+    .prog-fill { height: 100%; width: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: transform 140ms ease, background-color 140ms ease; }
+    .prog-fill[data-tone="ok"] { background: var(--ok); }
+    .prog-fill[data-tone="err"] { background: var(--err); }
     input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 9px; font-family: var(--font-body); font-size: 13px; }
     button { font-family: var(--font-body); font-size: 14px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; transition: background-color 120ms ease, opacity 120ms ease; }
     button.primary { background: var(--accent); color: var(--ink-inv); font-weight: 600; border-color: transparent; flex: 1; }
@@ -97,6 +104,10 @@
           </label>
         </div>
         <input id="file-input" type="file" multiple />
+        <label class="chk-row">
+          <input id="compress-img" type="checkbox" checked />
+          <span>图片极速压缩上传（6MB 截图压至 ~150KB，提速数十倍且文字清晰）</span>
+        </label>
         <div class="ctrl-grid">
           <label class="field">
             <span class="field-lbl">模型类型</span>
@@ -134,6 +145,7 @@
         <div class="row">
           <button id="btn-send" class="primary" onclick="sendTask()">发给电脑执行</button>
         </div>
+        <div id="send-prog" class="prog-track" hidden><div id="send-prog-fill" class="prog-fill"></div></div>
         <div id="send-status" class="muted">就绪</div>
       </div>
     </section>
@@ -280,6 +292,59 @@
         xhr.send(fd);
       });
     }
+    function setSendBar(visible, ratio = 0, tone = 'neutral') {
+      const tr = document.getElementById('send-prog');
+      const fl = document.getElementById('send-prog-fill');
+      if (!tr || !fl) return;
+      tr.hidden = !visible;
+      fl.style.transform = `scaleX(${Math.max(0, Math.min(1, ratio))})`;
+      fl.dataset.tone = tone;
+    }
+    async function compressImageFile(file) {
+      if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/gif' || file.size < 220 * 1024) {
+        return { blob: file, name: file.name, origSize: file.size, newSize: file.size };
+      }
+      return new Promise((resolve) => {
+        const img = new Image();
+        const objUrl = URL.createObjectURL(file);
+        img.onload = () => {
+          try {
+            const maxDim = 1600;
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (w > maxDim || h > maxDim) {
+              const s = maxDim / Math.max(w, h);
+              w = Math.max(1, Math.round(w * s));
+              h = Math.max(1, Math.round(h * s));
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            canvas.toBlob((outBlob) => {
+              URL.revokeObjectURL(objUrl);
+              if (outBlob && outBlob.size > 0 && outBlob.size < file.size) {
+                const base = file.name.replace(/\.[^.]+$/, '');
+                resolve({ blob: outBlob, name: base + '.jpg', origSize: file.size, newSize: outBlob.size });
+              } else {
+                resolve({ blob: file, name: file.name, origSize: file.size, newSize: file.size });
+              }
+            }, 'image/jpeg', 0.78);
+          } catch {
+            URL.revokeObjectURL(objUrl);
+            resolve({ blob: file, name: file.name, origSize: file.size, newSize: file.size });
+          }
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl);
+          resolve({ blob: file, name: file.name, origSize: file.size, newSize: file.size });
+        };
+        img.src = objUrl;
+      });
+    }
     async function sendTask() {
       if (isSending) return;
       const text = document.getElementById('msg-input').value.trim();
@@ -290,10 +355,12 @@
       if (!text && !hasFiles) { st.textContent = '请输入指令或选择文件'; return; }
       if (!token) { st.textContent = '请先输入配对 Token'; document.getElementById('auth-box').hidden = false; return; }
 
+      const tStart = performance.now();
       isSending = true;
       btn.disabled = true;
       btn.textContent = '发送中…';
-      st.textContent = hasFiles ? '正在上传文件…' : '正在发送…';
+      setSendBar(true, 0.08, 'neutral');
+      st.textContent = hasFiles ? '正在压缩并准备文件…' : '极速发送中…';
       const q = '?token=' + encodeURIComponent(token);
       const url = BASE + '/api/remote/dispatch' + q;
       const model = getSelectedModel();
@@ -303,14 +370,14 @@
       try {
         let status = 0, ok = false, rawText = '';
         if (!hasFiles) {
-          // Pure text uses lightweight JSON (avoids iOS/WeChat WKWebView FormData stalls)
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), 25000);
           try {
+            setSendBar(true, 0.45, 'neutral');
             const res = await fetch(url, {
               method: 'POST',
               headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text, model, thinking_effort, security_level, source: 'mobile_web' }),
+              body: JSON.stringify({ text, model, thinking_effort, security_level, source: 'mobile_web', background: true }),
               signal: ctrl.signal,
             });
             status = res.status;
@@ -320,16 +387,29 @@
             clearTimeout(timer);
           }
         } else {
+          const doCompress = document.getElementById('compress-img')?.checked !== false;
           const fd = new FormData();
           fd.append('text', text);
           fd.append('model', model);
           fd.append('thinking_effort', thinking_effort);
           fd.append('security_level', security_level);
           fd.append('source', 'mobile_web');
-          for (let i = 0; i < files.length; i++) fd.append('files', files[i], files[i].name);
-          const up = await uploadFormWithProgress(url, fd, (pct, loaded, total) => {
-            const mb = (total / (1024 * 1024)).toFixed(1);
-            st.textContent = pct < 100 ? `正在上传 ${pct}%（共 ${mb} MB）…` : '已传到电脑，正在派发给 Antigravity…';
+          fd.append('background', '1');
+          let totalOrig = 0, totalNew = 0;
+          for (let i = 0; i < files.length; i++) {
+            const item = doCompress ? await compressImageFile(files[i]) : { blob: files[i], name: files[i].name, origSize: files[i].size, newSize: files[i].size };
+            totalOrig += item.origSize;
+            totalNew += item.newSize;
+            fd.append('files', item.blob, item.name);
+          }
+          const sizeNote = totalNew < totalOrig
+            ? `${(totalOrig / 1048576).toFixed(1)}MB → ${Math.round(totalNew / 1024)}KB`
+            : `${Math.max(1, Math.round(totalNew / 1024))}KB`;
+          setSendBar(true, 0.2, 'neutral');
+          st.textContent = `已优化体积（${sizeNote}），正在上传…`;
+          const up = await uploadFormWithProgress(url, fd, (pct) => {
+            setSendBar(true, 0.2 + 0.72 * (pct / 100), 'neutral');
+            st.textContent = pct < 100 ? `上传中 ${pct}%（${sizeNote}）` : '已传到电脑，正在启动 Antigravity…';
           });
           status = up.status;
           ok = up.ok;
@@ -339,14 +419,19 @@
         let data = {};
         try { data = JSON.parse(rawText); } catch { data = {}; }
         if (ok && data.ok) {
+          const ms = Math.round(performance.now() - tStart);
           document.getElementById('msg-input').value = '';
           document.getElementById('file-input').value = '';
-          st.textContent = data.spoken_ack || '已派发给电脑执行';
+          setSendBar(true, 1, 'ok');
+          st.textContent = `已秒达电脑（${ms}ms）：${data.job?.task_rel_path || '已创建独立目录'}`;
           loadJobs();
+          setTimeout(loadJobs, 1800);
         } else {
+          setSendBar(true, 1, 'err');
           st.textContent = '派发失败：' + (data.spoken_ack || data.detail || data.job?.error || `HTTP ${status}`);
         }
       } catch (err) {
+        setSendBar(true, 1, 'err');
         const msg = err && err.name === 'AbortError' ? '请求超时（25s），请重试' : (err && err.message ? err.message : String(err));
         st.textContent = '发送失败：' + msg;
       } finally {

@@ -174,18 +174,26 @@ class RemoteAntigravityBridge:
         persisted = self._load_config()
         resolved_sandbox = sandbox_root
         if resolved_sandbox is None:
-            env_sb = os.getenv("VH_SANDBOX_ROOT", "").strip()
+            env_sb = (os.getenv("AG_PHONE_SANDBOX_ROOT") or os.getenv("VH_SANDBOX_ROOT") or "").strip()
             if env_sb:
                 resolved_sandbox = Path(env_sb)
             elif persisted.get("sandbox_root"):
                 resolved_sandbox = Path(str(persisted["sandbox_root"]))
-        if resolved_sandbox is not None:
-            self.sandbox_root = resolved_sandbox.expanduser().resolve()
-            self.sandbox_root.mkdir(parents=True, exist_ok=True)
-            self.folder_mgr = TaskFolderManager(self.sandbox_root, tasks_dir_name="")
-        else:
-            self.sandbox_root = (self.workspace_root / "tasks").resolve()
-            self.folder_mgr = TaskFolderManager(self.workspace_root, tasks_dir_name="tasks")
+            else:
+                resolved_sandbox = Path.home() / "Antigravity-Phone-Sandbox"
+        self.sandbox_root = resolved_sandbox.expanduser().resolve()
+        self.sandbox_root.mkdir(parents=True, exist_ok=True)
+        readme = self.sandbox_root / "README.md"
+        if not readme.exists():
+            try:
+                readme.write_text(
+                    "# Antigravity 手机协同独立沙盘\n\n"
+                    "所有来自手机远程遥控、快捷指令、安卓插件及 Type-C 传输的任务都会在此目录下创建独立子文件夹执行，不污染其他代码仓库。\n",
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+        self.folder_mgr = TaskFolderManager(self.sandbox_root, tasks_dir_name="")
 
         self.pairing_token = (
             (pairing_token or os.getenv("VH_REMOTE_TOKEN") or persisted.get("pairing_token") or "").strip()
@@ -196,7 +204,6 @@ class RemoteAntigravityBridge:
             or os.getenv("VH_TARGET_PROJECT_ID")
             or persisted.get("target_project_id")
             or persisted.get("project_id")
-            or os.getenv("ANTIGRAVITY_PROJECT_ID")
             or ""
         ).strip()
         self.public_base_url = (
@@ -282,12 +289,19 @@ class RemoteAntigravityBridge:
         instruction: str,
         source: str = "mobile_web",
         task_name: str = "",
-        model: str = "flash",
+        model: str = "default",
         thinking_effort: str = "medium",
         security_level: str = "proceed-in-sandbox",
         uploaded_files: Optional[List[Tuple[str, bytes]]] = None,
+        background: bool = False,
     ) -> RemoteJobRecord:
-        """Create a dedicated left-sidebar task folder, stage uploaded phone files, and dispatch directly to Antigravity."""
+        """Create a dedicated standalone sandbox folder, stage uploaded phone files, and dispatch to Antigravity.
+
+        When `background=True`, stages files and returns immediately (<5ms) while Vision OCR and
+        Antigravity `CreateConversation` run asynchronously in the background.
+        """
+        import asyncio as _asyncio
+
         clean_text = instruction.strip()
         if not clean_text and not uploaded_files:
             raise ValueError("指令文本与上传文件不能同时为空。")
@@ -310,8 +324,7 @@ class RemoteAntigravityBridge:
         inbound_dir = Path(folder_info.inbound_path)
 
         staged: List[Dict[str, Any]] = []
-        ocr_blocks: List[str] = []
-        img_exts = {".png", ".jpg", ".jpeg", ".heic", ".webp"}
+        staged_paths: List[Path] = []
         for fname, content in uploaded_files or []:
             safe_name = Path(fname).name or "upload.bin"
             dest = inbound_dir / safe_name
@@ -320,64 +333,17 @@ class RemoteAntigravityBridge:
                 dest = inbound_dir / f"{dest.stem}_{idx}{dest.suffix}"
                 idx += 1
             dest.write_bytes(content)
-            rec: Dict[str, Any] = {
+            rec_file: Dict[str, Any] = {
                 "filename": dest.name,
                 "local_path": str(dest.resolve()),
                 "size_bytes": len(content),
                 "sha256": hashlib.sha256(content).hexdigest(),
             }
-            # Auto-run local Apple Vision Chinese OCR on phone screenshots/images (bounded timeout so dispatch never stalls)
-            if dest.suffix.lower() in img_exts:
-                try:
-                    import asyncio as _asyncio
-                    from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
-
-                    ocr_res = await _asyncio.wait_for(ocr_image_async(dest), timeout=8.0)
-                    ocr_txt = str(ocr_res.get("text") or "").strip()
-                    if ocr_txt:
-                        ocr_file = dest.with_suffix(dest.suffix + ".ocr.txt")
-                        ocr_file.write_text(ocr_txt, encoding="utf-8")
-                        rec["ocr_path"] = str(ocr_file.resolve())
-                        rec["ocr_lines"] = int(ocr_res.get("line_count") or 0)
-                        ocr_blocks.append(f"### 屏幕/图片文字识别（{dest.name}）\n{ocr_txt[:2200]}")
-                except Exception:
-                    pass
-            staged.append(rec)
-            self.folder_mgr.record_imported_file(folder_path, rec)
-
-        # Clean, human-readable prompt: user's exact words first, concise sandbox & policy footer at bottom
-        user_body = clean_text or "请整理并分析手机传来的内容。"
-        if ocr_blocks:
-            user_body = f"{user_body}\n\n" + "\n\n".join(ocr_blocks)
-        meta_lines = [
-            f"> 沙盘目录：`{folder_info.folder_path}`（完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
-            f"> 执行策略：思考强度={THINKING_EFFORT_DIRECTIVES[effort_key]}；安全级别={SECURITY_LEVEL_DIRECTIVES[sec_key]}",
-        ]
-        if staged:
-            names_joined = "、".join(f"`{f['filename']}`" for f in staged)
-            meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`，可直接用 read_file 查看原图或文件）")
-        ag_prompt = f"{user_body}\n\n" + "\n".join(meta_lines)
+            staged.append(rec_file)
+            staged_paths.append(dest)
+            self.folder_mgr.record_imported_file(folder_path, rec_file)
 
         job_id = f"rjob_{secrets.token_hex(5)}"
-        conv_id = ""
-        run_state = "DISPATCH_FAILED"
-        err_msg = ""
-        summary = ""
-
-        try:
-            conv = await self.ag_client.create_conversation(
-                prompt_text=ag_prompt,
-                title=f"📱 {short_title}",
-                model=clean_model,
-                tags=["remote-phone", source, f"effort:{effort_key}", f"security:{sec_key}"],
-            )
-            conv_id = str(conv.get("id") or "")
-            st = conv.get("state") or {}
-            run_state = str(st.get("runState") or "RUN_STATE_RUNNING")
-            summary = str(st.get("summary") or f"已派发到 Antigravity 专属目录 {folder_info.rel_path}")
-        except Exception as exc:
-            err_msg = str(exc)
-
         rec = RemoteJobRecord(
             job_id=job_id,
             created_at=datetime.now(timezone.utc).isoformat(),
@@ -387,16 +353,71 @@ class RemoteAntigravityBridge:
             task_id=folder_info.task_id,
             task_folder=folder_info.folder_path,
             task_rel_path=folder_info.rel_path,
-            conversation_id=conv_id,
-            antigravity_run_state=run_state,
-            summary=summary,
+            conversation_id="",
+            antigravity_run_state="RUN_STATE_RUNNING",
+            summary=f"已接收，正在沙盘目录 {folder_info.rel_path} 启动 Antigravity…",
             uploaded_files=staged,
-            error=err_msg,
+            error="",
             thinking_effort=effort_key,
             security_level=sec_key,
         )
         self._jobs[job_id] = rec
         self._save_jobs()
+
+        async def _finish_dispatch() -> None:
+            ocr_blocks: List[str] = []
+            img_exts = {".png", ".jpg", ".jpeg", ".heic", ".webp"}
+            for dest, rec_file in zip(staged_paths, staged):
+                if dest.suffix.lower() in img_exts:
+                    try:
+                        from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
+
+                        ocr_res = await _asyncio.wait_for(ocr_image_async(dest), timeout=8.0)
+                        ocr_txt = str(ocr_res.get("text") or "").strip()
+                        if ocr_txt:
+                            ocr_file = dest.with_suffix(dest.suffix + ".ocr.txt")
+                            ocr_file.write_text(ocr_txt, encoding="utf-8")
+                            rec_file["ocr_path"] = str(ocr_file.resolve())
+                            rec_file["ocr_lines"] = int(ocr_res.get("line_count") or 0)
+                            ocr_blocks.append(f"### 屏幕/图片文字识别（{dest.name}）\n{ocr_txt[:2200]}")
+                    except Exception:
+                        pass
+
+            user_body = clean_text or "请整理并分析手机传来的内容。"
+            if ocr_blocks:
+                user_body = f"{user_body}\n\n" + "\n\n".join(ocr_blocks)
+            meta_lines = [
+                f"> 独立工作目录：`{folder_info.folder_path}`（所有文件读写与最终回复产物请严格放在此新建目录内；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
+                f"> 执行策略：思考强度={THINKING_EFFORT_DIRECTIVES[effort_key]}；安全级别={SECURITY_LEVEL_DIRECTIVES[sec_key]}",
+            ]
+            if staged:
+                names_joined = "、".join(f"`{f['filename']}`" for f in staged)
+                meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`，可直接用 read_file 查看原图或文件）")
+            ag_prompt = f"{user_body}\n\n" + "\n".join(meta_lines)
+
+            try:
+                conv = await self.ag_client.create_conversation(
+                    prompt_text=ag_prompt,
+                    title=f"📱 {short_title}",
+                    model=clean_model,
+                    tags=["remote-phone", source, f"effort:{effort_key}", f"security:{sec_key}"],
+                )
+                rec.conversation_id = str(conv.get("id") or "")
+                st = conv.get("state") or {}
+                rec.antigravity_run_state = str(st.get("runState") or "RUN_STATE_RUNNING")
+                rec.summary = str(st.get("summary") or f"已派发到独立沙盘目录 {folder_info.rel_path}")
+                rec.error = ""
+            except Exception as exc:
+                rec.antigravity_run_state = "DISPATCH_FAILED"
+                rec.error = str(exc)
+            self._jobs[job_id] = rec
+            self._save_jobs()
+
+        if background:
+            _asyncio.create_task(_finish_dispatch())
+            return rec
+
+        await _finish_dispatch()
         return rec
 
     async def refresh_job(self, job_id: str) -> RemoteJobRecord:

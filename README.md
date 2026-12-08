@@ -64,7 +64,7 @@ chmod +x scripts/install_antigravity_plugin.sh
 .venv/bin/ag-phone remote \
   --host 0.0.0.0 \
   --port 8787 \
-  --sandbox "$HOME/Projects/沙盘"
+  --sandbox "$HOME/Antigravity-Phone-Sandbox"
 ```
 
 启动后可直接打开 Antigravity 左侧 **手机协同 → 手机配对** 扫码，或在手机浏览器访问对应安装页：
@@ -82,7 +82,7 @@ chmod +x scripts/install_antigravity_plugin.sh
    - **自有云服务器固定 HTTPS 入口（最推荐）**：在服务器已有 Nginx HTTPS 站点中通过 `X-Forwarded-Prefix: /ag-phone` 零侵入反代至 `127.0.0.1:18787`，并在 Mac 运行开机自启脚本建立自动重连 SSH 反向隧道：
      ```bash
      ./scripts/install_mac_services.sh \
-       --sandbox "$HOME/Projects/沙盘" \
+       --sandbox "$HOME/Antigravity-Phone-Sandbox" \
        --ssh-host <你的SSH主机别名> \
        --remote-port 18787 \
        --public-url "https://<你的域名>/ag-phone"
@@ -92,9 +92,9 @@ chmod +x scripts/install_antigravity_plugin.sh
    - **Cloudflare Tunnel**：运行 `cloudflared tunnel --url http://127.0.0.1:8787`，将生成的 `https://*.trycloudflare.com` 填入重签；
    - **Telegram 免穿透模式**：`export TELEGRAM_BOT_TOKEN="..."` 后启动 `ag-phone remote`，外出直接给私密机器人发文字、语音条或文件。
 
-### 4. 将「沙盘」绑定为 Antigravity 独立左侧项目
+### 4. 将独立沙盘绑定为 Antigravity 左侧专属项目（可选）
 
-在 Antigravity 左侧 **项目** 旁点击添加文件夹，选择 `$HOME/Projects/沙盘`，再通过 `--project-id <沙盘项目ID>`（或运行时 `POST /api/remote/config/project`）绑定，即可让所有手机远程对话与文件完全归档在独立的 **沙盘** 项目中，不污染其他代码仓库。
+程序默认在任意电脑自动创建独立目录 `$HOME/Antigravity-Phone-Sandbox`，**不会污染你的 `Projects` 或任何现有代码仓库**。如希望在 Antigravity 左侧边栏单独归档手机对话，只需点击左侧 **项目** 旁的添加按钮选中 `$HOME/Antigravity-Phone-Sandbox`，再用 `--project-id <沙盘项目ID>` 绑定即可。
 
 ---
 

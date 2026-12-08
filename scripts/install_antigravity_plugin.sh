@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="${1:-$HOME/.gemini/config/plugins/voiceharness}"
-SANDBOX_ROOT="${AG_PHONE_SANDBOX_ROOT:-$HOME/Projects/沙盘}"
+SANDBOX_ROOT="${AG_PHONE_SANDBOX_ROOT:-$HOME/Antigravity-Phone-Sandbox}"
 
 mkdir -p "$PLUGIN_DIR/bin" "$PLUGIN_DIR/assets" "$PLUGIN_DIR/rules" "$PLUGIN_DIR/skills/phone-bridge" "$SANDBOX_ROOT"
 

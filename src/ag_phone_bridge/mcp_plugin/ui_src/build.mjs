@@ -496,8 +496,11 @@ const html = `<!doctype html>
     <!-- Tab 3: Isolated Sandbox Tasks -->
     <section class="panel" data-panel="tasks" hidden>
       <div class="sandbox-bar">
-        <span>独立沙盘目录</span>
-        <code id="sandbox-path">sandbox</code>
+        <div>
+          <span>独立沙盘目录</span>
+          <code id="sandbox-path">~/Antigravity-Phone-Sandbox</code>
+        </div>
+        <button id="btn-open-sandbox" class="btn-ghost btn-sm">在访达打开</button>
       </div>
       <div id="folders-list" class="flat-list"></div>
     </section>

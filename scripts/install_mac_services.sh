@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SANDBOX_ROOT="${AG_PHONE_SANDBOX_ROOT:-$HOME/Projects/沙盘}"
+SANDBOX_ROOT="${AG_PHONE_SANDBOX_ROOT:-$HOME/Antigravity-Phone-Sandbox}"
 LOCAL_PORT="8787"
 SSH_HOST=""
 REMOTE_PORT="18787"

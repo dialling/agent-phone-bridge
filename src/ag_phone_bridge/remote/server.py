@@ -185,6 +185,7 @@ def create_remote_app(
         security_level = "proceed-in-sandbox"
         source = "mobile_web"
         transcript = ""
+        background = False
         staged_files: List[Tuple[str, bytes]] = []
 
         if "application/json" in ctype:
@@ -195,6 +196,7 @@ def create_remote_app(
             thinking_effort = str(body.get("thinking_effort") or "medium").strip()
             security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
             source = str(body.get("source") or "shortcut").strip()
+            background = str(body.get("background") or "").strip().lower() in {"1", "true", "yes"}
         else:
             form = await request.form()
             text = str(form.get("text") or form.get("instruction") or "").strip()
@@ -203,6 +205,7 @@ def create_remote_app(
             thinking_effort = str(form.get("thinking_effort") or "medium").strip()
             security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
             source = str(form.get("source") or "mobile_web").strip()
+            background = str(form.get("background") or "").strip().lower() in {"1", "true", "yes"}
 
             audio_up = form.get("audio")
             if isinstance(audio_up, UploadFile) or hasattr(audio_up, "read"):
@@ -233,6 +236,7 @@ def create_remote_app(
             thinking_effort=thinking_effort,
             security_level=security_level,
             uploaded_files=staged_files,
+            background=background,
         )
         return {
             "ok": not bool(job.error),
@@ -318,6 +322,7 @@ def create_remote_app(
         security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
         source = str(body.get("source") or "iphone_shortcut_voice").strip()
         wait_seconds = min(20, max(0, int(body.get("wait_seconds") or 0)))
+        background = wait_seconds == 0 and str(body.get("background") or "").strip().lower() in {"1", "true", "yes"}
 
         job = await remote_bridge.dispatch_task(
             instruction=text or f"请处理从 iPhone 分享过来的文件 {uploaded[0][0]}",
@@ -326,6 +331,7 @@ def create_remote_app(
             thinking_effort=thinking_effort,
             security_level=security_level,
             uploaded_files=uploaded,
+            background=background,
         )
         if job.error:
             return {"ok": False, "job": job.to_dict(), "spoken_ack": f"派发失败，{job.error[:80]}"}

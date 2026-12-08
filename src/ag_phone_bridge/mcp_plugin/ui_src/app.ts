@@ -284,29 +284,22 @@ async function exportClientBundle(target: 'iphone' | 'android') {
       return;
     }
 
-    // Parallel Apple signing for any uncached shortcuts with live per-item progress
-    setFeedback(`正在并行签发 ${missing.length} 个快捷指令`, 'warn');
-    setExportProgress(true, Math.max(0.18, done / total), `正在向 Apple 并行签发（已完成 ${done}/${total}）…`, 'neutral');
-
-    await Promise.all(
-      missing.map(async (key) => {
-        const r = await app.callServerTool({
-          name: 'app_export_client_bundle',
-          arguments: { target: 'iphone', custom_base_url: base, open_finder: false, step_key: key, ...wsArg },
-        });
-        const rsc = (r.structuredContent || {}) as Record<string, unknown>;
-        if (r.isError || rsc.signed === false) {
-          throw new Error(`${SHORTCUT_LABELS[key] || key} 签名失败`);
-        }
-        done += 1;
-        setExportProgress(
-          true,
-          done / total,
-          `已签发 ${done}/${total}：${SHORTCUT_LABELS[key] || key}`,
-          done >= total ? 'ok' : 'neutral'
-        );
-      })
-    );
+    // Sign uncached shortcuts one by one (serialized for macOS siriactionsd stability) with live progress
+    setFeedback(`正在签发 ${missing.length} 个快捷指令`, 'warn');
+    for (const key of missing) {
+      const label = SHORTCUT_LABELS[key] || key;
+      setExportProgress(true, Math.max(0.15, (done + 0.35) / total), `正在向 Apple 签发 (${done + 1}/${total})：${label}…`, 'neutral');
+      const r = await app.callServerTool({
+        name: 'app_export_client_bundle',
+        arguments: { target: 'iphone', custom_base_url: base, open_finder: false, step_key: key, ...wsArg },
+      });
+      const rsc = (r.structuredContent || {}) as Record<string, unknown>;
+      if (r.isError || rsc.signed === false) {
+        throw new Error(`${label} 签名失败`);
+      }
+      done += 1;
+      setExportProgress(true, done / total, `已签发 ${done}/${total}：${label}`, done >= total ? 'ok' : 'neutral');
+    }
 
     await app.callServerTool({
       name: 'app_export_client_bundle',
@@ -618,6 +611,18 @@ function bindUI() {
   });
 
   $<HTMLButtonElement>('btn-refresh').onclick = () => void refreshDashboard(false);
+  $<HTMLButtonElement>('btn-open-sandbox').onclick = async () => {
+    try {
+      const res = await app.callServerTool({
+        name: 'app_open_sandbox_dir',
+        arguments: state.workspace_root ? { workspace_root: state.workspace_root } : {},
+      });
+      const sc = (res.structuredContent || {}) as Record<string, unknown>;
+      setFeedback(`已打开 ${String(sc.sandbox_root || '独立沙盘目录')}`, 'ok');
+    } catch (err) {
+      setFeedback(`打开失败：${String(err)}`, 'err');
+    }
+  };
 
   $<HTMLButtonElement>('btn-phone-apps').onclick = async () => {
     setFeedback('读取应用列表', 'warn');
