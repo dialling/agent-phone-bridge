@@ -4,7 +4,7 @@
 #
 # Usage:
 #   ./scripts/install_mac_services.sh \
-#     --sandbox "$HOME/Projects/沙盘" \
+#     --sandbox "$HOME/Antigravity-Phone-Sandbox" \
 #     --ssh-host my-server \
 #     --remote-port 18787 \
 #     --public-url "https://example.com/ag-phone"

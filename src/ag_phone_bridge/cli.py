@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     p_inst.add_argument("--dry-run", action="store_true", help="Preview without modifying config files")
 
     p_sc = sub.add_parser("shortcuts", help="Generate Apple-signed iPhone .shortcut files")
-    p_sc.add_argument("--base-url", required=True, help="Gateway URL reachable from iPhone (e.g. http://172.20.10.7:8787)")
+    p_sc.add_argument("--base-url", required=True, help="Gateway URL reachable from iPhone (e.g. http://192.168.1.100:8787)")
     p_sc.add_argument("--token", required=True, help="Pairing token")
     p_sc.add_argument("--out", type=Path, default=Path("artifacts/shortcuts"))
     p_sc.add_argument("--unsigned", action="store_true", help="Skip macOS shortcuts signing")
