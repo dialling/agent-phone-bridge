@@ -480,11 +480,28 @@ const html = `<!doctype html>
       font-size: 11px;
       color: var(--ink-2);
     }
+    .awake-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 4px;
+    }
+    .awake-tag {
+      font-size: 10px;
+      line-height: 1.2;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
     .awake-actions {
       display: flex;
       align-items: center;
       gap: 6px;
       flex-shrink: 0;
+      flex-wrap: wrap;
     }
     .live-stage {
       border: 1px solid var(--line);
@@ -644,10 +661,14 @@ const html = `<!doctype html>
             <span class="awake-title">息屏不关机</span>
             <span id="awake-badge" class="badge" data-tone="neutral">未开启</span>
           </div>
-          <span id="awake-sub" class="awake-sub">开启后合盖自动灭屏低能耗待机，收到手机任务自动唤醒工作</span>
+          <span id="awake-sub" class="awake-sub">开启后启用自研低能耗（合盖/一键熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式），后台工作不停</span>
+          <div id="awake-tags" class="awake-tags" hidden></div>
         </div>
       </div>
       <div class="awake-actions">
+        <button id="btn-awake-restore-lpm" class="btn-ghost btn-sm" hidden>恢复系统电量</button>
+        <button id="btn-awake-screen-off" class="btn-ghost btn-sm" hidden>立即息屏</button>
+        <button id="btn-awake-eco" class="btn-ghost btn-sm" hidden>自研低能耗</button>
         <button id="btn-awake-gui" class="btn-ghost btn-sm" hidden>黑屏可用桌面</button>
         <button id="btn-awake-lid" class="btn-ghost btn-sm" hidden>授权合盖</button>
         <button id="btn-awake-toggle" class="btn-primary btn-sm">开启</button>

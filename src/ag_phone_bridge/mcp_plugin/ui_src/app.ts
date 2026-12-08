@@ -77,12 +77,19 @@ type KeepAwakeInfo = {
   caffeinate_running?: boolean;
   lid_close_awake?: boolean;
   low_power_mode?: boolean;
+  self_eco_mode?: boolean;
+  system_low_power_mode?: boolean;
+  legacy_system_lpm_dirty?: boolean;
+  eco_throttled?: boolean;
   gui_ready?: boolean;
   lid_closed?: boolean;
   display_asleep?: boolean;
+  display_off?: boolean;
   screen_locked?: boolean;
   brightness?: number | null;
   dimmed_by_bridge?: boolean;
+  recommended_poll_ms?: number;
+  energy_strategies?: string[];
   power_phase?: 'working' | 'standby' | 'off';
   active_work_jobs?: number;
   mode?: 'lid_gui_ready' | 'lid_low_power' | 'lid_close' | 'screen_off' | 'off';
@@ -123,6 +130,7 @@ let liveSessionInfo: Record<string, unknown> | null = null;
 const paneId = 'pane_' + Math.random().toString(36).slice(2, 10);
 let boundConvId = '';
 let panePollTimer: number | null = null;
+let panePollDelayMs = 700;
 let panePollBusy = false;
 let paneConvsLoaded = false;
 
@@ -465,34 +473,84 @@ function renderKeepAwake() {
   const bar = document.getElementById('awake-bar');
   const badge = document.getElementById('awake-badge');
   const sub = document.getElementById('awake-sub');
+  const tagsEl = document.getElementById('awake-tags');
   const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
   const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
   const guiBtn = document.getElementById('btn-awake-gui') as HTMLButtonElement | null;
+  const ecoBtn = document.getElementById('btn-awake-eco') as HTMLButtonElement | null;
+  const scrBtn = document.getElementById('btn-awake-screen-off') as HTMLButtonElement | null;
+  const lpmFixBtn = document.getElementById('btn-awake-restore-lpm') as HTMLButtonElement | null;
   if (!bar || !badge || !sub || !btn) return;
   const ka = state.keep_awake || { enabled: false, mode: 'off', label: '未开启' };
   const active = Boolean(ka.enabled);
   const lidOn = Boolean(ka.lid_close_awake);
-  const lpmOn = Boolean(ka.low_power_mode);
+  const ecoOn = Boolean(ka.self_eco_mode ?? ka.low_power_mode);
   const guiOn = Boolean(ka.gui_ready);
+  const dimmed = Boolean(ka.dimmed_by_bridge);
+  const dirtySysLpm = Boolean(ka.legacy_system_lpm_dirty);
   bar.dataset.active = active ? 'true' : 'false';
-  badge.textContent = ka.label || (lidOn ? (guiOn ? '合盖黑屏 · GUI 可用' : lpmOn ? '合盖锁屏低能耗' : '合盖运行中') : active ? '息屏保活中' : '未开启');
-  badge.dataset.tone = ka.screen_locked && guiOn ? 'warn' : lidOn ? 'ok' : active ? 'warn' : 'neutral';
+  badge.textContent =
+    ka.label ||
+    (lidOn
+      ? guiOn
+        ? ecoOn
+          ? '黑屏低能耗 · GUI 可用'
+          : '合盖黑屏 · GUI 可用'
+        : ecoOn
+        ? '自研低能耗待机'
+        : '合盖运行中'
+      : active
+      ? ecoOn
+        ? '自研低能耗 · 息屏保活'
+        : '息屏保活中'
+      : '未开启');
+  badge.dataset.tone = ka.screen_locked && guiOn ? 'warn' : lidOn || ecoOn ? 'ok' : active ? 'warn' : 'neutral';
   sub.textContent =
     ka.detail ||
     (lidOn
-      ? '合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作（装包前请关闭）'
+      ? '自研低能耗：合盖/离席自动熄屏 + 空闲节能核待机 + 降频轮询（不改系统低电量模式），后台工作不停'
       : active
-      ? '锁屏/息屏后可继续工作；如需合盖低能耗待机请点「授权合盖」'
-      : '开启后合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作');
+      ? '熄屏后工作不停；可点「立即息屏」或「授权合盖」'
+      : '开启后启用自研低能耗（合盖/一键熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式），后台工作不停');
+  if (tagsEl) {
+    const strats = Array.isArray(ka.energy_strategies) ? ka.energy_strategies : [];
+    if (active && strats.length) {
+      tagsEl.hidden = false;
+      tagsEl.innerHTML = strats.map((s) => `<span class="awake-tag">${escapeHtml(s)}</span>`).join('');
+    } else {
+      tagsEl.hidden = true;
+      tagsEl.innerHTML = '';
+    }
+  }
   btn.textContent = active ? '关闭' : '开启';
   btn.className = active ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
+  if (lpmFixBtn) {
+    lpmFixBtn.hidden = !dirtySysLpm;
+    lpmFixBtn.title = '关闭此前旧版开启的 macOS 系统低电量模式（恢复正常电池颜色），此后仅使用自研低能耗';
+  }
+  if (scrBtn) {
+    scrBtn.hidden = !active;
+    scrBtn.textContent = dimmed ? '恢复亮屏' : '立即息屏';
+    scrBtn.title = dimmed
+      ? '恢复此前保存的屏幕亮度'
+      : guiOn
+      ? '立即将屏幕背光归零黑屏（桌面解锁、后台工作不停，轻触键鼠自动恢复）'
+      : '立即熄灭屏幕省电（后台 AI 工作与手机通道持续运行，不改系统低电量模式）';
+  }
+  if (ecoBtn) {
+    ecoBtn.hidden = !active;
+    ecoBtn.textContent = ecoOn ? '关闭低能耗' : '开启低能耗';
+    ecoBtn.title = ecoOn
+      ? '当前已启用软件自研低能耗（自动熄屏 + 节能核待机 + 降频轮询，绝不改动系统低电量模式）'
+      : '启用软件自研低能耗（自动熄屏 + 空闲节能核待机 + 释放磁盘锁 + 降频轮询，不改系统低电量模式）';
+  }
   if (guiBtn) {
     if (lidOn) {
       guiBtn.hidden = false;
       guiBtn.textContent = guiOn ? '切回锁屏' : '黑屏可用桌面';
       guiBtn.title = guiOn
-        ? '当前合盖后背光归零且不锁屏（支持 computer-use/截屏），点击切回更安全的锁屏模式'
-        : '切换为合盖 0% 背光黑屏但不锁屏，让键鼠/截屏/computer-use 在合盖时也能正常运行';
+        ? '当前合盖/息屏后背光归零且不锁屏（支持 computer-use/截屏），点击切回更安全的锁屏模式'
+        : '切换为 0% 背光黑屏但不锁屏，让键鼠/截屏/computer-use 在黑屏时也能正常运行';
     } else {
       guiBtn.hidden = true;
     }
@@ -501,47 +559,55 @@ function renderKeepAwake() {
     if (active && !lidOn) {
       lidBtn.hidden = false;
       lidBtn.textContent = '授权合盖';
-    } else if (lidOn && !lpmOn) {
-      lidBtn.hidden = false;
-      lidBtn.textContent = '开启低能耗';
     } else {
       lidBtn.hidden = true;
     }
   }
 }
 
-async function toggleKeepAwake(enabled: boolean, lidClose = true, lowPowerMode = true, guiReady?: boolean) {
-  const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
-  const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
-  const guiBtn = document.getElementById('btn-awake-gui') as HTMLButtonElement | null;
-  if (btn) btn.disabled = true;
-  if (lidBtn) lidBtn.disabled = true;
-  if (guiBtn) guiBtn.disabled = true;
-  setFeedback(enabled ? '正在更新合盖电源策略…' : '正在关闭息屏不关机', 'warn');
+async function runKeepAwakeAction(args: Record<string, unknown>, pendingMsg: string) {
+  const btns = [
+    'btn-awake-toggle',
+    'btn-awake-lid',
+    'btn-awake-gui',
+    'btn-awake-eco',
+    'btn-awake-screen-off',
+    'btn-awake-restore-lpm',
+  ].map((id) => document.getElementById(id) as HTMLButtonElement | null);
+  btns.forEach((b) => {
+    if (b) b.disabled = true;
+  });
+  setFeedback(pendingMsg, 'warn');
   try {
-    const args: Record<string, unknown> = {
-      enabled,
-      lid_close: lidClose,
-      low_power_mode: lowPowerMode,
-      ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
-    };
-    if (typeof guiReady === 'boolean') args.gui_ready = guiReady;
     const res = await app.callServerTool({
       name: 'app_set_keep_awake',
-      arguments: args,
+      arguments: {
+        ...args,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
     });
     const sc = (res.structuredContent || {}) as KeepAwakeInfo;
     state.keep_awake = sc;
     renderKeepAwake();
-    const tone = sc.lid_close_awake ? 'ok' : sc.enabled ? 'warn' : sc.ok === false ? 'err' : 'ok';
+    const tone = sc.lid_close_awake || sc.self_eco_mode ? 'ok' : sc.enabled ? 'warn' : sc.ok === false ? 'err' : 'ok';
     setFeedback(String(sc.message || sc.label || '已更新电源状态'), tone);
   } catch (err) {
     setFeedback(`设置失败：${String(err)}`, 'err');
   } finally {
-    if (btn) btn.disabled = false;
-    if (lidBtn) lidBtn.disabled = false;
-    if (guiBtn) guiBtn.disabled = false;
+    btns.forEach((b) => {
+      if (b) b.disabled = false;
+    });
   }
+}
+
+async function toggleKeepAwake(enabled: boolean, lidClose = true, lowPowerMode = true, guiReady?: boolean) {
+  const args: Record<string, unknown> = {
+    enabled,
+    lid_close: lidClose,
+    low_power_mode: lowPowerMode,
+  };
+  if (typeof guiReady === 'boolean') args.gui_ready = guiReady;
+  await runKeepAwakeAction(args, enabled ? '正在更新自研低能耗策略…' : '正在关闭息屏不关机');
 }
 
 function renderAll() {
@@ -1047,19 +1113,44 @@ function bindUI() {
   if (btnAwakeToggle) {
     btnAwakeToggle.onclick = () => {
       const curEnabled = Boolean(state.keep_awake?.enabled);
-      void toggleKeepAwake(!curEnabled, true);
+      void toggleKeepAwake(!curEnabled, true, true);
     };
   }
   const btnAwakeLid = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
   if (btnAwakeLid) {
     btnAwakeLid.onclick = () => void toggleKeepAwake(true, true, true);
   }
+  const btnAwakeEco = document.getElementById('btn-awake-eco') as HTMLButtonElement | null;
+  if (btnAwakeEco) {
+    btnAwakeEco.onclick = () => {
+      const ecoOn = Boolean(state.keep_awake?.self_eco_mode ?? state.keep_awake?.low_power_mode);
+      void runKeepAwakeAction(
+        { action: ecoOn ? 'eco_off' : 'eco_on' },
+        ecoOn ? '正在关闭自研低能耗…' : '正在启用自研低能耗（不改系统低电量模式）…'
+      );
+    };
+  }
+  const btnAwakeScreenOff = document.getElementById('btn-awake-screen-off') as HTMLButtonElement | null;
+  if (btnAwakeScreenOff) {
+    btnAwakeScreenOff.onclick = () => {
+      const dimmed = Boolean(state.keep_awake?.dimmed_by_bridge);
+      void runKeepAwakeAction(
+        { action: dimmed ? 'wake_screen' : 'screen_off' },
+        dimmed ? '正在恢复屏幕亮度…' : '正在立即熄屏（后台工作不停）…'
+      );
+    };
+  }
+  const btnAwakeRestoreLpm = document.getElementById('btn-awake-restore-lpm') as HTMLButtonElement | null;
+  if (btnAwakeRestoreLpm) {
+    btnAwakeRestoreLpm.onclick = () =>
+      void runKeepAwakeAction({ action: 'restore_system_lpm' }, '正在恢复 macOS 原厂电量模式…');
+  }
   const btnAwakeGui = document.getElementById('btn-awake-gui') as HTMLButtonElement | null;
   if (btnAwakeGui) {
     btnAwakeGui.onclick = () => {
       const nextGui = !Boolean(state.keep_awake?.gui_ready);
-      const keepLpm = Boolean(state.keep_awake?.low_power_mode);
-      void toggleKeepAwake(true, true, keepLpm, nextGui);
+      const keepEco = Boolean(state.keep_awake?.self_eco_mode ?? state.keep_awake?.low_power_mode ?? true);
+      void toggleKeepAwake(true, true, keepEco, nextGui);
     };
   }
   $<HTMLButtonElement>('btn-open-sandbox').onclick = async () => {
@@ -1210,6 +1301,9 @@ async function pollInSessionReplies(loadConvs = false) {
       },
     });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (typeof sc.recommended_poll_ms === 'number' && sc.recommended_poll_ms >= 500) {
+      panePollDelayMs = Math.min(5000, Math.max(700, sc.recommended_poll_ms));
+    }
     if (sc.bound_conv_id && !boundConvId) {
       boundConvId = String(sc.bound_conv_id);
     }
@@ -1255,6 +1349,17 @@ async function pollInSessionReplies(loadConvs = false) {
   }
 }
 
+function scheduleNextPanePoll() {
+  if (!canSendMessage) return;
+  if (panePollTimer !== null) {
+    window.clearTimeout(panePollTimer);
+  }
+  panePollTimer = window.setTimeout(async () => {
+    await pollInSessionReplies(false);
+    scheduleNextPanePoll();
+  }, panePollDelayMs);
+}
+
 function startPaneReplyBridge() {
   if (!canSendMessage || panePollTimer !== null) return;
   const sel = document.getElementById('pane-conv-sel') as HTMLSelectElement | null;
@@ -1264,10 +1369,7 @@ function startPaneReplyBridge() {
       void pollInSessionReplies(false);
     };
   }
-  void pollInSessionReplies(true);
-  panePollTimer = window.setInterval(() => {
-    void pollInSessionReplies(false);
-  }, 700);
+  void pollInSessionReplies(true).finally(() => scheduleNextPanePoll());
 }
 
 // Register handlers BEFORE connect so zero notifications are missed

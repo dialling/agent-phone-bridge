@@ -118,14 +118,18 @@ def create_remote_app(
 
     @app.on_event("startup")
     async def _start_power_watchdog() -> None:
+        power_mgr.register_gateway_pid(os.getpid())
+
         async def _loop() -> None:
+            delay = 2.0
             try:
                 while True:
-                    await asyncio.sleep(2.0)
+                    await asyncio.sleep(delay)
                     try:
-                        await asyncio.to_thread(power_mgr.tick)
+                        res = await asyncio.to_thread(power_mgr.tick)
+                        delay = max(1.0, min(10.0, float((res or {}).get("next_tick_seconds") or 2.0)))
                     except Exception:
-                        pass
+                        delay = 2.0
             except asyncio.CancelledError:
                 return
 
@@ -207,13 +211,37 @@ def create_remote_app(
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
         body = await request.json()
+        action = str(body.get("action") or "").strip().lower()
+        gui_ready = bool(body["gui_ready"]) if "gui_ready" in body and body["gui_ready"] is not None else None
+        prompt_admin = bool(body.get("prompt_admin", False))
+        if action in {"screen_off", "dim", "sleep_display"}:
+            return await asyncio.to_thread(power_mgr.screen_off_now, gui_ready)
+        if action in {"wake_screen", "wake"}:
+            return await asyncio.to_thread(power_mgr.wake_screen)
+        if action in {"eco_on", "eco_enable"}:
+            return await asyncio.to_thread(
+                power_mgr.set_eco_mode,
+                True,
+                screen_off=bool(body.get("screen_off_now", False)),
+            )
+        if action in {"eco_off", "eco_disable"}:
+            return await asyncio.to_thread(power_mgr.set_eco_mode, False)
+        if action in {"restore_system_lpm", "clear_legacy_lpm"}:
+            return await asyncio.to_thread(power_mgr.restore_system_low_power_mode, prompt_admin)
+
         enabled = bool(body.get("enabled"))
         lid_close = bool(body.get("lid_close", False))
         low_power_mode = bool(body.get("low_power_mode", True))
-        prompt_admin = bool(body.get("prompt_admin", False))
-        gui_ready = bool(body["gui_ready"]) if "gui_ready" in body and body["gui_ready"] is not None else None
+        screen_off_now = bool(body.get("screen_off_now", False))
         if enabled:
-            return await asyncio.to_thread(power_mgr.enable, lid_close, prompt_admin, low_power_mode, gui_ready)
+            return await asyncio.to_thread(
+                power_mgr.enable,
+                lid_close,
+                prompt_admin,
+                low_power_mode,
+                gui_ready,
+                screen_off_now,
+            )
         return await asyncio.to_thread(power_mgr.disable, prompt_admin)
 
     @app.get("/api/remote/harnesses")

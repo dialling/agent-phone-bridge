@@ -1109,10 +1109,12 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     @mcp.tool(
         name="mac_keep_awake",
-        title="MacBook 息屏/合盖不关机（保活）",
+        title="MacBook 息屏/合盖自研低能耗（工作不停）",
         description=(
-            "Query or toggle MacBook screen-off / lid-close stay-awake mode so the Mac keeps executing remote phone tasks. "
-            "action: 'status' | 'on' | 'off'; lid_close=True enables macOS pmset disablesleep via native admin authorization."
+            "Query or control MacBook screen-off / lid-close self-managed low-energy stay-awake mode (NEVER modifies "
+            "macOS system Low Power Mode). Uses display sleep / 0% hardware backlight, Apple Silicon E-core standby "
+            "(taskpolicy -b/-B), assertion shedding, and adaptive polling while keeping AI tasks running nonstop. "
+            "action: 'status' | 'on' | 'off' | 'screen_off' | 'wake_screen' | 'eco_on' | 'eco_off' | 'restore_system_lpm'."
         ),
     )
     async def mac_keep_awake(
@@ -1120,6 +1122,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         lid_close: bool = True,
         low_power_mode: bool = True,
         gui_ready: Optional[bool] = None,
+        screen_off_now: bool = False,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         from ag_phone_bridge.remote.power import KeepAwakeManager
@@ -1128,9 +1131,19 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         mgr = KeepAwakeManager(ws)
         act = (action or "status").strip().lower()
         if act in {"on", "enable", "true"}:
-            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready)
+            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready, screen_off_now)
         elif act in {"off", "disable", "false"}:
             res = await asyncio.to_thread(mgr.disable, True)
+        elif act in {"screen_off", "dim", "sleep_display"}:
+            res = await asyncio.to_thread(mgr.screen_off_now, gui_ready)
+        elif act in {"wake_screen", "wake"}:
+            res = await asyncio.to_thread(mgr.wake_screen)
+        elif act in {"eco_on", "eco_enable"}:
+            res = await asyncio.to_thread(mgr.set_eco_mode, True, screen_off=screen_off_now)
+        elif act in {"eco_off", "eco_disable"}:
+            res = await asyncio.to_thread(mgr.set_eco_mode, False)
+        elif act in {"restore_system_lpm", "clear_legacy_lpm"}:
+            res = await asyncio.to_thread(mgr.restore_system_low_power_mode, True)
         else:
             res = await asyncio.to_thread(mgr.status)
         if snapshot_cache.get("data") is not None and not workspace_root:
@@ -1145,14 +1158,27 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         lid_close: bool = True,
         low_power_mode: bool = True,
         gui_ready: Optional[bool] = None,
+        action: Optional[str] = None,
+        screen_off_now: bool = False,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         from ag_phone_bridge.remote.power import KeepAwakeManager
 
         ws = _resolve_workspace(workspace_root)
         mgr = KeepAwakeManager(ws)
-        if enabled:
-            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready)
+        act = (action or "").strip().lower()
+        if act in {"screen_off", "dim", "sleep_display"}:
+            res = await asyncio.to_thread(mgr.screen_off_now, gui_ready)
+        elif act in {"wake_screen", "wake"}:
+            res = await asyncio.to_thread(mgr.wake_screen)
+        elif act in {"eco_on", "eco_enable"}:
+            res = await asyncio.to_thread(mgr.set_eco_mode, True, screen_off=screen_off_now)
+        elif act in {"eco_off", "eco_disable"}:
+            res = await asyncio.to_thread(mgr.set_eco_mode, False)
+        elif act in {"restore_system_lpm", "clear_legacy_lpm"}:
+            res = await asyncio.to_thread(mgr.restore_system_low_power_mode, True)
+        elif enabled:
+            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready, screen_off_now)
         else:
             res = await asyncio.to_thread(mgr.disable, True)
         if snapshot_cache.get("data") is not None and not workspace_root:
@@ -1227,11 +1253,13 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
         claimed = br.claim_pending_reply(pane_id=pane_id, bound_conv_id=cid) if can_send else None
         pending_cnt = len(br.list_pending_replies(cid)) if cid else 0
+        rec_poll_ms = 700 if (claimed or pending_cnt > 0) else br.power_mgr.recommended_poll_ms_fast()
         payload: Dict[str, Any] = {
             "ok": True,
             "bound_conv_id": cid,
             "claimed": claimed,
             "pending_count": pending_cnt,
+            "recommended_poll_ms": rec_poll_ms,
         }
         if include_conversations:
             payload["conversations"] = conv_opts

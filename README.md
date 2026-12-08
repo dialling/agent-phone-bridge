@@ -15,9 +15,10 @@
    - **真正的实时演示视频流（不再是一张张孤立截图）**：支持 iPhone 原生 CoreMediaIO + `AVAssetWriter` 硬件 H.264 连续录制与 Android `ADB screenrecord H.264` 实时管线（`phone_live_stream` / `phone_watch_live_video` / HTTP `/api/usb/stream.mjpeg`），边在桌面「万物协同」侧边栏实时播放手机画面、边录制连贯 `live.mp4` 视频并基于 16×16 亮度感知差分自动提取画面变化关键帧与去重连续文字时间线 `TIMELINE.md`，AI 可直接读取连续视频看懂完整操作流程。
    - **深度读取手机内存、存储与系统运行数据（`phone_inspect_system` / `phone_browse_storage`）**：一键读取 **RAM 运行内存与 Top 进程占用**、**ROM 机身存储容量与大目录分布**、**电池健康度 / 循环次数 / 温度**、**运行进程列表与前台应用**、**Wi-Fi 网络状态**、**实时系统日志（`logcat` / iOS `OsTrace syslog`）** 与 **App 崩溃报告**，并支持按目录树自由浏览与按体积排序排查大文件。
    - **多应用文件与单帧 OCR**：标准 stdio MCP 服务 + Skill，一键非破坏性注册到本机已安装的全部 AgentHarness；按分类浏览并经 SHA-256 校验拉取微信、文档、哔哩哔哩（含 `entry.json` 标题解析）、抖音、游戏、小说与已装应用至独立沙盘目录。
-   - **MacBook 息屏/合盖低能耗待机 & 双模式支持（含 GUI 桌面自动化）**：桌面「万物协同」面板内置一键 **「息屏不关机」** 电源管理，支持两种合盖模式随时切换（均搭配 `pmset -a disablesleep 1 lowpowermode 1` + 收到手机任务自动唤醒工作、空闲自动回落低能耗待机）：
-     - **合盖锁屏低能耗（更安全）**：合盖自动 `pmset displaysleepnow` 灭屏并触发锁屏，适合代码/命令行/API/网页任务；
-     - **合盖黑屏 · GUI 可用（支持 `computer-use` / 截屏 / 桌面键鼠）**：合盖自动调用 macOS `DisplayServicesSetBrightness(0.0)` 将硬件背光归零彻底黑屏省电护屏，同时保持桌面会话解锁，使桌面键鼠点击、截屏、客户端自动化在合盖状态依然 100% 可用，开盖 2 秒内自动恢复原屏幕亮度。
+   - **MacBook 自研息屏/合盖低能耗引擎（绝不开启系统低电量模式，工作全程不停）**：桌面「万物协同」面板内置 **「息屏不关机」** + **「立即息屏」** + **「自研低能耗」**，通过软件自身四层降耗机制大幅省电而不干扰 macOS 全局刷新率与系统电量模式：
+     - **屏幕与键盘背光熄灭（工作不停）**：支持 **合盖锁屏熄屏**（`pmset displaysleepnow` 彻底切断面板功耗）、**黑屏可用桌面 GUI**（`DisplayServicesSetBrightness(0.0)` 硬件背光与键盘背光归零但桌面保持解锁，支持 `computer-use` / 截屏 / 桌面键鼠，开盖或轻触键鼠瞬间恢复原亮度）、以及 **开盖一键「立即息屏」** 与 **离席 3 分钟自动熄屏**；
+     - **Apple Silicon 节能核待机（`taskpolicy -b / -B`）**：空闲待机自动将后台网关调度至节能核（E-Core）与低优先级 I/O，手机任务或会话回复一到毫秒级切回全速核心；
+     - **按需释放多余防休眠锁 & 动态降频轮询**：待机期自动释放 `-m -s` 磁盘防休眠断言（永不使用 `-u` 唤醒屏幕），并将看门狗与侧边栏空闲轮询自动退避（`2s -> 6s` / `700ms -> 2.5s`），大幅减少 CPU 唤醒次数。
    - **Antigravity 内置极速三分栏侧边栏面板（`35 KB` 零 I/O 启动）**：支持 **息屏/合盖不关机开关**、**一键启动远程服务**、**保存/复制高清二维码 PNG**、**导出隔空投送**、**安卓 Type-C 一键推送** 与 **一键同步其他 Harness**。
 3. **跨 Agent 无损交接与多引擎编排协作（MCP / 手机端 / CLI 全打通）**
    - **一字不差无损交接对话（`agent_handoff_conversation`）**：直接读取完整 `transcript_full.jsonl`（零截断、零改写），导出带 SHA-256 校验的逐字 Markdown 交接包至 `<工作目录>/.agent_handoffs/handoff_*.md`，并无缝交给 `DeepSeek Harness (dsh)`、`WorkBuddy AI`、`Codex`、`Claude Code`、`Antigravity` 等任意本机引擎继续工作（短对话全文直传，超长对话自动采用「完整无损文件 + 最近原文」规避系统 `ARG_MAX` 限制）。
@@ -32,12 +33,12 @@
 ```text
 [手机端 · 离机远程]
   扫码直达 /mobile 万物协同控制台（新建任务 / 进行中对话实时查看·回复·一键交接引擎 / 多电脑切换）
-  ├── 顶部 iPhone  -> /shortcuts（4 个 Apple 官方签名快捷指令：轻点背面截屏 / Siri / 分享 / 查进度）
+  ├── 顶部 iPhone  -> /shortcuts（5 个 Apple 官方签名快捷指令：下拉屏秒开 / 轻点背面截屏 / Siri / 分享 / 查进度）
   ├── 顶部 Android -> /android（HTTP Shortcuts JSON / Termux 命令行脚本 / PWA 桌面应用）
   └── 可选 Telegram Bot（5G 免穿透）
         │  LAN / 自有 HTTPS 反代 / Tailscale + Bearer Token (CORS 多机互通)
         ▼
-  agent-phone remote (FastAPI Gateway, :8787) + KeepAwakeManager (合盖锁屏低能耗 / 合盖黑屏 GUI 可用)
+  agent-phone remote (FastAPI Gateway, :8787) + KeepAwakeManager (自研熄屏/零背光 + E-Core节能核待机 + 降频轮询，不改系统低电量模式)
         ├── 独立沙盘目录 (~/Antigravity-Phone-Sandbox/) 或电脑已有项目目录（白名单校验）
         ├── 手机图片/文件 SHA-256 落盘 inbound/（截图自动离线 Apple Vision OCR）
         ├── CrossAgentCoordinator（跨 Agent 协作引擎：100% 逐字无损交接包 + 主控代码委派）
@@ -100,7 +101,7 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
 
 ### 3. 启动远程服务并扫码配对
 
-- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **万物协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；合盖低能耗挂机可直接在面板顶部点开启 **「息屏不关机」**（合盖自动灭屏 + 低电量待机，收到任务自动唤醒工作；放入密闭电脑包前请务必关闭防发热）。
+- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **万物协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；合盖/息屏挂机可直接在面板顶部点开启 **「息屏不关机」** 或 **「立即息屏」**（软件自研熄屏 + 节能核待机 + 降频轮询，不开启系统低电量模式，收到任务自动全速运行；放入密闭电脑包前请务必关闭防发热）。
 - **命令行启动**：
 
 ```bash
