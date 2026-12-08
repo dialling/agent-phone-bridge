@@ -26,20 +26,27 @@
       --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
       --radius-sm: 8px;
       --radius-md: 12px;
+      --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+      --ease-snappy: cubic-bezier(0.32, 0.72, 0, 1);
+      --dur-fast: 150ms;
+      --dur-med: 240ms;
+      --dur-nav: 280ms;
     }
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body { margin: 0; padding: 0; overflow-x: clip; background: var(--surface-0); color: var(--ink-1); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
     main { max-width: 560px; margin-inline: auto; padding: 16px 16px 32px; display: flex; flex-direction: column; gap: 16px; }
     header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-    header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
     .hdr-right { display: flex; align-items: center; gap: 10px; }
-    .link-plain { color: var(--ink-2); font-size: 13px; text-decoration: none; border-bottom: 1px solid var(--line-strong); padding-bottom: 1px; }
-    .link-plain:hover { color: var(--ink-1); }
-    .status { font-size: 12px; color: var(--ink-2); }
+    .link-plain { color: var(--ink-2); font-size: 13px; text-decoration: none; border-bottom: 1px solid var(--line-strong); padding-bottom: 1px; display: inline-block; transition: color var(--dur-fast) var(--ease-spring), border-color var(--dur-fast) var(--ease-spring), transform var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease; }
+    .link-plain:hover { color: var(--ink-1); border-color: var(--ink-2); }
+    .link-plain:active { transform: scale(0.94); opacity: 0.75; }
+    .status { font-size: 12px; color: var(--ink-2); transition: color var(--dur-med) ease; }
     .status[data-tone="ok"] { color: var(--ok); }
     .status[data-tone="warn"] { color: var(--warn); }
     .status[data-tone="err"] { color: var(--err); }
-    .composer { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); display: flex; flex-direction: column; }
+    .composer { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); display: flex; flex-direction: column; transition: border-color var(--dur-med) var(--ease-spring), box-shadow var(--dur-med) var(--ease-spring); }
+    .composer:focus-within { border-color: var(--line-strong); }
     textarea { width: 100%; min-height: 120px; resize: vertical; border: none; background: transparent; color: var(--ink-1); font-family: var(--font-body); font-size: 15px; padding: 12px 14px; }
     textarea::placeholder { color: var(--ink-3); }
     textarea:focus { outline: none; }
@@ -49,62 +56,116 @@
     @media (max-width: 390px) { .ctrl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .field-lbl { font-size: 11px; color: var(--ink-2); }
-    .custom-model-wrap[hidden] { display: none; }
+    .fold { display: grid; grid-template-rows: 0fr; opacity: 0; transform: translateY(-4px); pointer-events: none; transition: grid-template-rows var(--dur-med) var(--ease-snappy), opacity 190ms var(--ease-spring), transform var(--dur-med) var(--ease-snappy), margin var(--dur-med) var(--ease-snappy); }
+    .fold.is-open { grid-template-rows: 1fr; opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .fold > .fold-inner { overflow: hidden; min-height: 0; }
+    .fold-gap.is-open { margin-top: 6px; }
+    .fold-mb.is-open { margin-bottom: 8px; }
     .folder-bar { display: flex; gap: 6px; align-items: center; }
     .folder-bar select { flex: 1; min-width: 0; }
-    .new-folder-box { display: flex; gap: 6px; align-items: center; }
-    .new-folder-box[hidden] { display: none; }
+    .new-folder-box { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
     .new-folder-box input { flex: 1; min-width: 0; }
-    .add-machine-box { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-0); margin-top: 2px; }
-    .add-machine-box[hidden] { display: none; }
+    .handoff-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-1); }
+    .add-machine-box { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-0); }
     .machine-note a { color: var(--focus-ring); text-decoration: none; border-bottom: 1px solid var(--focus-ring); }
-    .chk-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); user-select: none; }
+    .chk-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); user-select: none; cursor: pointer; }
     .chk-row input { width: auto; accent-color: var(--accent); }
-    .prog-track { height: 4px; width: 100%; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+    .prog-track { height: 4px; width: 100%; border-radius: 999px; background: var(--surface-2); overflow: hidden; transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring); }
     .prog-track[hidden] { display: none; }
-    .prog-fill { height: 100%; width: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: transform 140ms ease, background-color 140ms ease; }
+    .prog-fill { height: 100%; width: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: transform 180ms var(--ease-spring), background-color 180ms ease; }
     .prog-fill[data-tone="ok"] { background: var(--ok); }
     .prog-fill[data-tone="err"] { background: var(--err); }
-    input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 9px; font-family: var(--font-body); font-size: 13px; }
-    button { font-family: var(--font-body); font-size: 14px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; transition: background-color 120ms ease, opacity 120ms ease; }
+    input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 9px; font-family: var(--font-body); font-size: 13px; transition: border-color var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) ease, box-shadow var(--dur-fast) var(--ease-spring); }
+    input[type="text"]:focus, select:focus { border-color: var(--focus-ring); box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.16); outline: none; }
+    button { font-family: var(--font-body); font-size: 14px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; user-select: none; touch-action: manipulation; transform: translateZ(0); transition: transform var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) var(--ease-spring), border-color var(--dur-fast) var(--ease-spring), color var(--dur-fast) var(--ease-spring), box-shadow var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease; }
+    button:hover:not(:disabled) { border-color: var(--line-strong); }
+    button:active:not(:disabled) { transform: scale(0.965); }
+    button:disabled { opacity: 0.6; cursor: wait; }
     button.primary { background: var(--accent); color: var(--ink-inv); font-weight: 600; border-color: transparent; flex: 1; }
+    button.primary:hover:not(:disabled) { background: #ffffff; border-color: transparent; }
+    button.primary:active:not(:disabled) { transform: scale(0.975); opacity: 0.9; }
     button.sm { padding: 5px 10px; font-size: 12px; background: transparent; }
+    button.sm:hover:not(:disabled) { background: rgba(255, 255, 255, 0.04); }
+    button.sm:active:not(:disabled) { transform: scale(0.94); background: var(--surface-2); }
+    button.sm.is-active { background: var(--surface-2); border-color: var(--line-strong); color: var(--ink-1); font-weight: 600; }
     button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
     .muted { font-size: 12px; color: var(--ink-2); }
+    .status-pop { animation: statusPop 220ms var(--ease-spring); }
     .auth-box[hidden] { display: none; }
-    .mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 3px; border-radius: var(--radius-md); background: var(--surface-1); border: 1px solid var(--line); }
-    .mode-tab { background: transparent; border: 1px solid transparent; color: var(--ink-2); font-size: 13px; font-weight: 500; padding: 7px 10px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-    .mode-tab.active { background: var(--surface-2); color: var(--ink-1); border-color: var(--line-strong); font-weight: 600; }
-    .tab-pill { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--surface-0); color: var(--warn); font-variant-numeric: tabular-nums; }
+    .mode-tabs { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 3px; border-radius: var(--radius-md); background: var(--surface-1); border: 1px solid var(--line); }
+    .mode-tab-thumb { position: absolute; top: 3px; left: 3px; bottom: 3px; width: calc((100% - 10px) / 2); border-radius: 9px; background: var(--surface-2); border: 1px solid var(--line-strong); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28); pointer-events: none; transform: translate3d(0, 0, 0); transition: transform var(--dur-nav) var(--ease-snappy); will-change: transform; }
+    .mode-tabs[data-active="convs"] .mode-tab-thumb { transform: translate3d(calc(100% + 4px), 0, 0); }
+    .mode-tab { position: relative; z-index: 1; background: transparent; border: 1px solid transparent; color: var(--ink-2); font-size: 13px; font-weight: 500; padding: 7px 10px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    .mode-tab:hover:not(:disabled) { border-color: transparent; color: var(--ink-1); }
+    .mode-tab:active:not(:disabled) { transform: scale(0.97); }
+    .mode-tab.active { background: transparent; color: var(--ink-1); border-color: transparent; font-weight: 600; }
+    .tab-pill { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--surface-0); color: var(--warn); font-variant-numeric: tabular-nums; transition: transform var(--dur-med) var(--ease-spring), opacity var(--dur-med) ease; }
     .tab-pill:empty { display: none; }
     .view-pane[hidden] { display: none; }
+    .anim-slide-right { animation: slideInRight var(--dur-nav) var(--ease-snappy) both; }
+    .anim-slide-left { animation: slideInLeft var(--dur-nav) var(--ease-snappy) both; }
+    .anim-fade-up { animation: fadeUp 210ms var(--ease-spring) both; }
     .conv-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
-    .chip-row { display: flex; gap: 6px; }
-    .chip-btn { padding: 4px 10px; font-size: 12px; border-radius: 999px; background: var(--surface-1); color: var(--ink-2); border: 1px solid var(--line); }
-    .chip-btn.active { background: var(--accent); color: var(--ink-inv); border-color: transparent; font-weight: 600; }
+    .chip-row { position: relative; display: inline-flex; gap: 4px; padding: 2px; border-radius: 999px; background: var(--surface-1); border: 1px solid var(--line); }
+    .chip-thumb { position: absolute; top: 2px; bottom: 2px; left: 0; border-radius: 999px; background: var(--accent); pointer-events: none; transform: translate3d(2px, 0, 0); width: 0; opacity: 0; transition: transform 230ms var(--ease-snappy), width 230ms var(--ease-snappy), opacity 140ms ease; will-change: transform, width; }
+    .chip-btn { position: relative; z-index: 1; padding: 4px 11px; font-size: 12px; border-radius: 999px; background: transparent; color: var(--ink-2); border: 1px solid transparent; }
+    .chip-btn:hover:not(:disabled) { border-color: transparent; color: var(--ink-1); }
+    .chip-btn:active:not(:disabled) { transform: scale(0.95); }
+    .chip-btn.active { background: transparent; color: var(--ink-inv); border-color: transparent; font-weight: 600; }
     .conv-list { border-top: 1px solid var(--line); }
-    .conv-item { padding: 11px 2px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
-    .conv-item:active { opacity: 0.75; }
+    .conv-item { padding: 11px 8px; margin-inline: -6px; border-bottom: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; transition: transform var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease; }
+    .conv-item:hover { background: rgba(255, 255, 255, 0.03); }
+    .conv-item:active { transform: scale(0.985); background: var(--surface-1); }
+    .conv-item-anim { animation: fadeUp 220ms var(--ease-spring) both; animation-delay: var(--d, 0ms); }
     .conv-item-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
     .conv-title { font-size: 14px; font-weight: 600; color: var(--ink-1); word-break: break-word; }
     .conv-meta { font-size: 11px; color: var(--ink-2); display: flex; justify-content: space-between; gap: 8px; }
-    .badge { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); white-space: nowrap; flex-shrink: 0; }
+    .badge { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); white-space: nowrap; flex-shrink: 0; transition: color var(--dur-med) ease, background-color var(--dur-med) ease; }
     .badge[data-tone="ok"] { color: var(--ok); }
     .badge[data-tone="warn"] { color: var(--warn); }
     .badge[data-tone="err"] { color: var(--err); }
     .detail-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
     .detail-title { font-size: 15px; font-weight: 600; margin: 8px 0 4px; word-break: break-word; }
-    .detail-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-    .activity-bar { font-size: 12px; color: var(--warn); padding: 6px 10px; border-radius: var(--radius-sm); background: var(--surface-1); border: 1px solid var(--line); margin: 6px 0; }
+    .detail-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .activity-bar { font-size: 12px; color: var(--warn); padding: 6px 10px; border-radius: var(--radius-sm); background: var(--surface-1); border: 1px solid var(--line); margin: 6px 0; display: flex; align-items: center; gap: 8px; animation: fadeUp 200ms var(--ease-spring) both; }
+    .activity-bar::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex-shrink: 0; animation: livePulse 1.4s ease-in-out infinite; }
     .activity-bar[hidden] { display: none; }
-    .msg-stream { display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow-y: auto; padding: 10px 0; }
+    .msg-stream { display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow-y: auto; padding: 10px 0; scroll-behavior: smooth; }
     .msg-bubble { padding: 10px 12px; border-radius: var(--radius-md); font-size: 14px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); }
+    .msg-bubble.is-new { animation: bubbleIn 240ms var(--ease-spring) both; }
     .msg-bubble.user { background: var(--surface-2); margin-left: 24px; }
     .msg-bubble.assistant { background: var(--surface-1); margin-right: 12px; }
     .msg-role { font-size: 11px; color: var(--ink-2); margin-bottom: 4px; }
-    .reply-box { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .reply-box { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; transition: border-color var(--dur-med) var(--ease-spring); }
+    .reply-box:focus-within { border-color: var(--line-strong); }
     .reply-box textarea { min-height: 70px; padding: 4px 2px; font-size: 14px; }
-    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    @keyframes slideInRight {
+      from { opacity: 0; transform: translate3d(18px, 0, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes slideInLeft {
+      from { opacity: 0; transform: translate3d(-16px, 0, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translate3d(0, 8px, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes bubbleIn {
+      from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.98); }
+      to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+    @keyframes statusPop {
+      from { opacity: 0.45; transform: translateY(2px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes livePulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.75); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+    }
   </style>
 </head>
 <body>
@@ -124,7 +185,8 @@
       <button class="primary" onclick="saveToken()">连接电脑</button>
     </section>
 
-    <nav class="mode-tabs" role="tablist" aria-label="手机遥控视图">
+    <nav id="mode-tabs" class="mode-tabs" data-active="compose" role="tablist" aria-label="万物协同视图">
+      <span class="mode-tab-thumb" aria-hidden="true"></span>
       <button id="tab-compose" class="mode-tab active" role="tab" aria-selected="true" onclick="switchMobileView('compose')">新建任务</button>
       <button id="tab-convs" class="mode-tab" role="tab" aria-selected="false" onclick="switchMobileView('convs')">
         <span>进行中对话</span>
@@ -146,16 +208,20 @@
             <select id="machine-sel" onchange="onMachineChange()">
               <option value="__current__">当前电脑</option>
             </select>
-            <button type="button" class="sm" onclick="toggleAddMachineBox(true)">+ 添加电脑</button>
+            <button id="btn-add-machine" type="button" class="sm" onclick="toggleAddMachineBox()">+ 添加电脑</button>
             <button id="btn-del-machine" type="button" class="sm" hidden onclick="removeActiveMachine()">移除</button>
           </div>
           <div id="machine-note" class="muted machine-note" hidden></div>
-          <div id="add-machine-box" class="add-machine-box" hidden>
-            <input id="new-machine-name" type="text" placeholder="电脑备注名（可选，如：公司 MacBook / 家里台式机）" />
-            <input id="new-machine-url" type="text" placeholder="粘贴另一台电脑的配对链接（如 https://.../mobile?token=...）" onkeydown="if(event.key==='Enter'){event.preventDefault();addMachineFromInput();}" />
-            <div class="row">
-              <button type="button" class="sm" onclick="addMachineFromInput()">保存并切换</button>
-              <button type="button" class="sm" onclick="toggleAddMachineBox(false)">取消</button>
+          <div id="add-machine-box" class="fold fold-gap" aria-hidden="true">
+            <div class="fold-inner">
+              <div class="add-machine-box">
+                <input id="new-machine-name" type="text" placeholder="电脑备注名（可选，如：公司 MacBook / 家里台式机）" />
+                <input id="new-machine-url" type="text" placeholder="粘贴另一台电脑的配对链接（如 https://.../mobile?token=...）" onkeydown="if(event.key==='Enter'){event.preventDefault();addMachineFromInput();}" />
+                <div class="row">
+                  <button type="button" class="sm" onclick="addMachineFromInput()">保存并切换</button>
+                  <button type="button" class="sm" onclick="toggleAddMachineBox(false)">取消</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -178,12 +244,16 @@
             <select id="folder-sel" onchange="onFolderChange()">
               <option value="__auto__">每次自动新建独立文件夹</option>
             </select>
-            <button type="button" class="sm" onclick="toggleNewFolderBox(true)">+ 新建</button>
+            <button id="btn-new-folder" type="button" class="sm" onclick="toggleNewFolderBox()">+ 新建</button>
           </div>
-          <div id="new-folder-box" class="new-folder-box" hidden>
-            <input id="new-folder-name" type="text" placeholder="输入新文件夹名称（如：论文笔记）" onkeydown="if(event.key==='Enter'){event.preventDefault();createNewFolder();}" />
-            <button type="button" class="sm" onclick="createNewFolder()">创建</button>
-            <button type="button" class="sm" onclick="toggleNewFolderBox(false)">取消</button>
+          <div id="new-folder-box" class="fold fold-gap" aria-hidden="true">
+            <div class="fold-inner">
+              <div class="new-folder-box">
+                <input id="new-folder-name" type="text" placeholder="输入新文件夹名称（如：论文笔记）" onkeydown="if(event.key==='Enter'){event.preventDefault();createNewFolder();}" />
+                <button type="button" class="sm" onclick="createNewFolder()">创建</button>
+                <button type="button" class="sm" onclick="toggleNewFolderBox(false)">取消</button>
+              </div>
+            </div>
           </div>
         </div>
         <div class="ctrl-grid">
@@ -217,8 +287,10 @@
             </select>
           </label>
         </div>
-        <div id="custom-model-wrap" class="custom-model-wrap" hidden>
-          <input id="custom-model-input" type="text" placeholder="输入所选引擎的模型 ID（留空则用默认）" oninput="onControlChange()" />
+        <div id="custom-model-wrap" class="fold" aria-hidden="true">
+          <div class="fold-inner">
+            <input id="custom-model-input" type="text" placeholder="输入所选引擎的模型 ID（留空则用默认）" oninput="onControlChange()" />
+          </div>
         </div>
         <div class="row">
           <button id="btn-send" class="primary" onclick="sendTask()">发给电脑执行</button>
@@ -231,7 +303,8 @@
     <section id="view-convs" class="view-pane" hidden>
       <div id="conv-list-view">
         <div class="conv-toolbar">
-          <div class="chip-row">
+          <div id="chip-row" class="chip-row">
+            <span id="chip-thumb" class="chip-thumb" aria-hidden="true"></span>
             <button id="flt-all" class="chip-btn active" onclick="setConvFilter('all')">全部对话</button>
             <button id="flt-running" class="chip-btn" onclick="setConvFilter('running')">仅看工作中</button>
           </div>
@@ -247,26 +320,34 @@
           <button type="button" class="sm" onclick="closeConvDetail()">← 返回列表</button>
           <div class="detail-actions">
             <span id="detail-badge" class="badge">加载中</span>
-            <button id="btn-handoff-conv" type="button" class="sm" onclick="toggleHandoffBox(true)">⇄ 交接引擎</button>
-            <button id="btn-rename-conv" type="button" class="sm" onclick="toggleRenameBox(true)">改标题</button>
+            <button id="btn-handoff-conv" type="button" class="sm" onclick="toggleHandoffBox()">⇄ 交接引擎</button>
+            <button id="btn-rename-conv" type="button" class="sm" onclick="toggleRenameBox()">改标题</button>
             <button id="btn-pin-conv" type="button" class="sm" onclick="togglePinConv()">置顶</button>
             <button id="btn-arch-conv" type="button" class="sm" onclick="archiveActiveConv()">归档</button>
             <button type="button" class="sm" onclick="loadConvDetail(activeConvId, true)">刷新</button>
           </div>
         </div>
         <div id="detail-title" class="detail-title"></div>
-        <div id="handoff-box" class="new-folder-box" hidden style="margin-bottom:8px;flex-direction:column;align-items:stretch">
-          <div class="folder-row">
-            <select id="handoff-target-sel" aria-label="目标交接引擎"></select>
-            <button type="button" class="sm" onclick="toggleHandoffBox(false)">取消</button>
+        <div id="handoff-box" class="fold fold-mb" aria-hidden="true">
+          <div class="fold-inner">
+            <div class="handoff-panel">
+              <div class="folder-bar">
+                <select id="handoff-target-sel" aria-label="目标交接引擎"></select>
+                <button type="button" class="sm" onclick="toggleHandoffBox(false)">取消</button>
+              </div>
+              <input id="handoff-inst-input" type="text" placeholder="附言指令（选填，留空则自动一字不差承接继续工作）" onkeydown="if(event.key==='Enter'){event.preventDefault();runConvHandoff();}" />
+              <button id="btn-run-handoff" type="button" class="primary" onclick="runConvHandoff()">一字不差交接给目标引擎执行</button>
+            </div>
           </div>
-          <input id="handoff-inst-input" type="text" placeholder="附言指令（选填，留空则自动一字不差承接继续工作）" onkeydown="if(event.key==='Enter'){event.preventDefault();runConvHandoff();}" />
-          <button id="btn-run-handoff" type="button" class="primary" onclick="runConvHandoff()">一字不差交接给目标引擎执行</button>
         </div>
-        <div id="rename-box" class="new-folder-box" hidden style="margin-bottom:8px">
-          <input id="rename-input" type="text" placeholder="输入新的对话标题" onkeydown="if(event.key==='Enter'){event.preventDefault();saveConvTitle();}" />
-          <button type="button" class="sm" onclick="saveConvTitle()">保存</button>
-          <button type="button" class="sm" onclick="toggleRenameBox(false)">取消</button>
+        <div id="rename-box" class="fold fold-mb" aria-hidden="true">
+          <div class="fold-inner">
+            <div class="new-folder-box">
+              <input id="rename-input" type="text" placeholder="输入新的对话标题" onkeydown="if(event.key==='Enter'){event.preventDefault();saveConvTitle();}" />
+              <button type="button" class="sm" onclick="saveConvTitle()">保存</button>
+              <button type="button" class="sm" onclick="toggleRenameBox(false)">取消</button>
+            </div>
+          </div>
         </div>
         <div id="detail-activity" class="activity-bar" hidden></div>
         <div id="msg-stream" class="msg-stream"></div>
@@ -422,13 +503,39 @@
       syncNavLinks();
       checkHealth();
     }
+    function setFoldOpen(boxId, open, triggerBtnId = null) {
+      const box = document.getElementById(boxId);
+      if (!box) return false;
+      const next = (open === undefined || open === null) ? !box.classList.contains('is-open') : Boolean(open);
+      box.classList.toggle('is-open', next);
+      box.setAttribute('aria-hidden', String(!next));
+      try { box.inert = !next; } catch {}
+      if (triggerBtnId) {
+        const btn = document.getElementById(triggerBtnId);
+        if (btn) btn.classList.toggle('is-active', next);
+      }
+      return next;
+    }
+    function playEnterAnim(el, cls) {
+      if (!el) return;
+      el.classList.remove('anim-slide-right', 'anim-slide-left', 'anim-fade-up');
+      void el.offsetWidth;
+      el.classList.add(cls);
+    }
+    function setStatusMsg(el, text) {
+      if (!el) return;
+      if (el.textContent === text) return;
+      el.textContent = text;
+      el.classList.remove('status-pop');
+      void el.offsetWidth;
+      el.classList.add('status-pop');
+    }
     function toggleAddMachineBox(show) {
-      const box = document.getElementById('add-machine-box');
-      box.hidden = !show;
-      if (show) {
+      const opened = setFoldOpen('add-machine-box', show, 'btn-add-machine');
+      if (opened) {
         document.getElementById('new-machine-name').value = '';
         document.getElementById('new-machine-url').value = '';
-        setTimeout(() => document.getElementById('new-machine-url').focus(), 30);
+        setTimeout(() => document.getElementById('new-machine-url').focus(), 140);
       }
     }
     function parsePairingUrl(raw) {
@@ -510,7 +617,7 @@
       const saved = localStorage.getItem(`ag_pref_model_${hid}`) || (hid === 'antigravity' ? localStorage.getItem('ag_pref_model') : '');
       const valid = new Set(opts.map(o => o.value));
       sel.value = valid.has(saved) ? saved : (meta?.default_model && valid.has(meta.default_model) ? meta.default_model : opts[0].value);
-      document.getElementById('custom-model-wrap').hidden = sel.value !== 'custom';
+      setFoldOpen('custom-model-wrap', sel.value === 'custom');
       const hint = document.getElementById('harness-hint');
       if (meta && !meta.available) {
         hint.hidden = false;
@@ -553,12 +660,12 @@
       document.getElementById('custom-model-input').value = cm;
       if (e) document.getElementById('effort-sel').value = e;
       if (s) document.getElementById('sec-sel').value = s;
-      document.getElementById('custom-model-wrap').hidden = document.getElementById('model-sel').value !== 'custom';
+      setFoldOpen('custom-model-wrap', document.getElementById('model-sel').value === 'custom');
     }
     function onControlChange() {
       const hid = document.getElementById('harness-sel').value || 'antigravity';
       const m = document.getElementById('model-sel').value;
-      document.getElementById('custom-model-wrap').hidden = m !== 'custom';
+      setFoldOpen('custom-model-wrap', m === 'custom');
       localStorage.setItem(`ag_pref_model_${hid}`, m);
       if (hid === 'antigravity') localStorage.setItem('ag_pref_model', m);
       localStorage.setItem('ag_pref_custom_model', document.getElementById('custom-model-input').value.trim());
@@ -574,12 +681,11 @@
       localStorage.setItem('ag_pref_folder', document.getElementById('folder-sel').value);
     }
     function toggleNewFolderBox(show) {
-      const box = document.getElementById('new-folder-box');
-      box.hidden = !show;
-      if (show) {
+      const opened = setFoldOpen('new-folder-box', show, 'btn-new-folder');
+      if (opened) {
         const inp = document.getElementById('new-folder-name');
         inp.value = '';
-        setTimeout(() => inp.focus(), 30);
+        setTimeout(() => inp.focus(), 140);
       }
     }
     function renderFolderOptions(folders, projects = [], selectValue = null) {
@@ -881,6 +987,7 @@
     let activeConvDetail = null;
     let isReplying = false;
     let convPollTimer = null;
+    let lastMsgSig = '';
 
     function relTime(iso) {
       if (!iso) return '';
@@ -892,16 +999,38 @@
       if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
       return `${Math.floor(sec / 86400)} 天前`;
     }
+    function positionChipThumb(animate = true) {
+      const thumb = document.getElementById('chip-thumb');
+      const activeBtn = document.getElementById(convFilter === 'running' ? 'flt-running' : 'flt-all');
+      if (!thumb || !activeBtn || !activeBtn.offsetWidth) return;
+      if (!animate) thumb.style.transition = 'none';
+      thumb.style.width = activeBtn.offsetWidth + 'px';
+      thumb.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+      thumb.style.opacity = '1';
+      if (!animate) {
+        void thumb.offsetWidth;
+        thumb.style.transition = '';
+      }
+    }
     function switchMobileView(view) {
+      const prev = activeView;
       activeView = view;
       const isConv = view === 'convs';
-      document.getElementById('view-compose').hidden = isConv;
-      document.getElementById('view-convs').hidden = !isConv;
+      const nav = document.getElementById('mode-tabs');
+      if (nav) nav.dataset.active = isConv ? 'convs' : 'compose';
+      const composeEl = document.getElementById('view-compose');
+      const convsEl = document.getElementById('view-convs');
+      composeEl.hidden = isConv;
+      convsEl.hidden = !isConv;
       document.getElementById('tab-compose').classList.toggle('active', !isConv);
       document.getElementById('tab-compose').setAttribute('aria-selected', String(!isConv));
       document.getElementById('tab-convs').classList.toggle('active', isConv);
       document.getElementById('tab-convs').setAttribute('aria-selected', String(isConv));
+      if (prev !== view) {
+        playEnterAnim(isConv ? convsEl : composeEl, isConv ? 'anim-slide-right' : 'anim-slide-left');
+      }
       if (isConv) {
+        requestAnimationFrame(() => positionChipThumb(false));
         if (activeConvId) {
           void loadConvDetail(activeConvId, false);
         } else {
@@ -922,24 +1051,28 @@
       }, activeView === 'convs' && activeConvId ? 3000 : 8000);
     }
     function setConvFilter(flt) {
+      const changed = convFilter !== flt;
       convFilter = flt;
       document.getElementById('flt-all').classList.toggle('active', flt === 'all');
       document.getElementById('flt-running').classList.toggle('active', flt === 'running');
-      renderConvList();
+      positionChipThumb(true);
+      renderConvList(changed);
     }
-    function renderConvList() {
+    function renderConvList(animate = false) {
       const box = document.getElementById('conv-list');
       const list = convFilter === 'running' ? convItems.filter(c => c.running) : convItems;
       if (!list.length) {
-        box.innerHTML = `<p class="muted" style="padding:16px 0">${convFilter === 'running' ? '当前没有正在工作的对话' : '暂无对话记录'}</p>`;
+        box.innerHTML = `<p class="muted anim-fade-up" style="padding:16px 0">${convFilter === 'running' ? '当前没有正在工作的对话' : '暂无对话记录'}</p>`;
         return;
       }
-      box.innerHTML = list.map(c => {
+      box.innerHTML = list.map((c, idx) => {
         const tone = c.running ? 'warn' : (c.run_state === 'DISPATCH_FAILED' ? 'err' : 'ok');
         const stLbl = c.running ? '工作中' : (c.run_state === 'DISPATCH_FAILED' ? '异常' : '空闲');
         const pinTag = c.pinned ? '📌 ' : '';
         const metaLeft = [c.harness_name || c.harness, c.project_name].filter(Boolean).join(' · ');
-        return `<div class="conv-item" onclick="openConvDetail('${escAttr(c.id)}')">
+        const animCls = animate ? ' conv-item-anim' : '';
+        const delayStyle = animate ? ` style="--d:${Math.min(idx, 8) * 28}ms"` : '';
+        return `<div class="conv-item${animCls}"${delayStyle} onclick="openConvDetail('${escAttr(c.id)}')">
           <div class="conv-item-top">
             <span class="conv-title">${pinTag}${escAttr(c.title || c.id)}</span>
             <span class="badge" data-tone="${tone}">${stLbl}</span>
@@ -954,7 +1087,7 @@
     async function loadConversations(showLoading = false) {
       if (!token) return;
       if (showLoading) {
-        document.getElementById('conv-list').innerHTML = '<p class="muted" style="padding:14px 0">正在加载…</p>';
+        document.getElementById('conv-list').innerHTML = '<p class="muted anim-fade-up" style="padding:14px 0">正在加载…</p>';
       }
       try {
         const res = await fetch(activeBase + '/api/remote/conversations?limit=30&token=' + encodeURIComponent(token), { headers: authHeaders() });
@@ -964,26 +1097,36 @@
         const rc = Number(data.running_count || 0);
         const pill = document.getElementById('running-pill');
         if (pill) pill.textContent = rc > 0 ? `${rc} 工作中` : '';
-        renderConvList();
+        renderConvList(showLoading);
+        requestAnimationFrame(() => positionChipThumb(false));
       } catch {}
     }
     function openConvDetail(cid) {
       activeConvId = cid;
       activeConvDetail = null;
+      lastMsgSig = '';
       document.getElementById('conv-list-view').hidden = true;
-      document.getElementById('conv-detail-view').hidden = false;
-      document.getElementById('rename-box').hidden = true;
-      document.getElementById('handoff-box').hidden = true;
+      const detailEl = document.getElementById('conv-detail-view');
+      detailEl.hidden = false;
+      playEnterAnim(detailEl, 'anim-slide-right');
+      setFoldOpen('rename-box', false, 'btn-rename-conv');
+      setFoldOpen('handoff-box', false, 'btn-handoff-conv');
       document.getElementById('reply-status').textContent = '';
-      document.getElementById('msg-stream').innerHTML = '<p class="muted">正在读取对话内容…</p>';
+      document.getElementById('msg-stream').innerHTML = '<p class="muted anim-fade-up">正在读取对话内容…</p>';
       scheduleConvPoll();
       void loadConvDetail(cid, true);
     }
     function closeConvDetail() {
       activeConvId = '';
       activeConvDetail = null;
+      lastMsgSig = '';
+      setFoldOpen('rename-box', false, 'btn-rename-conv');
+      setFoldOpen('handoff-box', false, 'btn-handoff-conv');
       document.getElementById('conv-detail-view').hidden = true;
-      document.getElementById('conv-list-view').hidden = false;
+      const listEl = document.getElementById('conv-list-view');
+      listEl.hidden = false;
+      playEnterAnim(listEl, 'anim-slide-left');
+      requestAnimationFrame(() => positionChipThumb(false));
       scheduleConvPoll();
       void loadConversations(false);
     }
@@ -995,6 +1138,7 @@
       badge.dataset.tone = tone;
       document.getElementById('detail-title').textContent = `${d.pinned ? '📌 ' : ''}${d.title || d.id}`;
       document.getElementById('btn-pin-conv').textContent = d.pinned ? '取消置顶' : '置顶';
+      document.getElementById('btn-pin-conv').classList.toggle('is-active', Boolean(d.pinned));
       document.getElementById('btn-pin-conv').hidden = !d.can_annotate;
       document.getElementById('btn-arch-conv').hidden = !d.can_annotate;
 
@@ -1012,14 +1156,22 @@
       const stream = document.getElementById('msg-stream');
       const prevAtBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 60;
       const msgs = Array.isArray(d.messages) ? d.messages : [];
+      const sig = `${msgs.length}|${msgs.length ? (msgs[msgs.length - 1].text || '').slice(-40) : ''}`;
+      if (sig === lastMsgSig && !scrollToBottom) {
+        return;
+      }
+      const prevCount = lastMsgSig ? Number(lastMsgSig.split('|')[0] || 0) : 0;
+      const isInitialRender = !lastMsgSig;
+      lastMsgSig = sig;
       if (!msgs.length) {
-        stream.innerHTML = `<p class="muted">${escAttr(d.summary || '对话刚刚启动，正在等待回复…')}</p>`;
+        stream.innerHTML = `<p class="muted anim-fade-up">${escAttr(d.summary || '对话刚刚启动，正在等待回复…')}</p>`;
       } else {
-        stream.innerHTML = msgs.map(m => {
+        stream.innerHTML = msgs.map((m, idx) => {
           const isUser = m.role === 'user';
           const roleLabel = isUser ? '你' : (d.harness_name || 'AI');
           const tStr = relTime(m.created_at);
-          return `<div class="msg-bubble ${isUser ? 'user' : 'assistant'}">
+          const animCls = (isInitialRender && idx >= msgs.length - 4) || (!isInitialRender && idx >= prevCount) ? ' is-new' : '';
+          return `<div class="msg-bubble ${isUser ? 'user' : 'assistant'}${animCls}">
             <div class="msg-role">${escAttr(roleLabel)}${tStr ? ' · ' + escAttr(tStr) : ''}</div>
             <div>${escAttr(m.text || '')}</div>
           </div>`;
@@ -1041,20 +1193,18 @@
       } catch {}
     }
     function toggleRenameBox(show) {
-      const box = document.getElementById('rename-box');
-      box.hidden = !show;
-      if (show) {
-        document.getElementById('handoff-box').hidden = true;
+      const opened = setFoldOpen('rename-box', show, 'btn-rename-conv');
+      if (opened) {
+        setFoldOpen('handoff-box', false, 'btn-handoff-conv');
         const inp = document.getElementById('rename-input');
         inp.value = activeConvDetail?.title || '';
-        setTimeout(() => inp.focus(), 30);
+        setTimeout(() => inp.focus(), 140);
       }
     }
     function toggleHandoffBox(show) {
-      const box = document.getElementById('handoff-box');
-      box.hidden = !show;
-      if (show) {
-        document.getElementById('rename-box').hidden = true;
+      const opened = setFoldOpen('handoff-box', show, 'btn-handoff-conv');
+      if (opened) {
+        setFoldOpen('rename-box', false, 'btn-rename-conv');
         const sel = document.getElementById('handoff-target-sel');
         const curH = activeConvDetail?.harness || '';
         const list = harnessesCatalog.length
@@ -1068,7 +1218,7 @@
         if (prefer) sel.value = prefer.id;
         const inp = document.getElementById('handoff-inst-input');
         inp.value = '';
-        setTimeout(() => inp.focus(), 30);
+        setTimeout(() => inp.focus(), 140);
       }
     }
     async function runConvHandoff() {
@@ -1197,6 +1347,7 @@
       }
     }
 
+    window.addEventListener('resize', () => positionChipThumb(false));
     loadSavedMachines();
     syncNavLinks();
     restoreControls();

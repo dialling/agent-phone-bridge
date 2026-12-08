@@ -771,12 +771,17 @@ def create_remote_app(
     p {{ margin: 0; font-size: 13px; color: var(--ink-2); }}
     code {{ font-family: var(--font-code); font-size: 12px; color: var(--ink-1); background: var(--surface-2); padding: 2px 6px; border-radius: 5px; }}
     .item {{ border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 10px; }}
-    a.btn, button {{ display: block; width: 100%; text-align: center; text-decoration: none; background: var(--accent); color: var(--ink-inv); font-weight: 600; padding: 11px 14px; border-radius: 8px; border: 1px solid transparent; font-size: 14px; cursor: pointer; font-family: var(--font-body); }}
+    a.btn, button {{ display: block; width: 100%; text-align: center; text-decoration: none; background: var(--accent); color: var(--ink-inv); font-weight: 600; padding: 11px 14px; border-radius: 8px; border: 1px solid transparent; font-size: 14px; cursor: pointer; font-family: var(--font-body); transition: transform 150ms cubic-bezier(0.22,1,0.36,1), background-color 150ms ease, opacity 150ms ease; }}
+    a.btn:active, button:active {{ transform: scale(0.975); opacity: 0.88; }}
     a.btn-sec {{ background: var(--surface-1); color: var(--ink-1); border-color: var(--line); }}
-    input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); }}
+    input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); transition: border-color 150ms ease, box-shadow 150ms ease; }}
     a:focus-visible, button:focus-visible, input:focus-visible {{ outline: 2px solid var(--focus-ring); outline-offset: 2px; }}
     .nav-bar {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }}
-    .nav-bar a {{ color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; }}
+    .nav-bar a {{ color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; transition: color 150ms ease, transform 150ms cubic-bezier(0.22,1,0.36,1); }}
+    .nav-bar a:active {{ transform: scale(0.95); }}
+    main {{ animation: pageIn 240ms cubic-bezier(0.32,0.72,0,1) both; }}
+    @keyframes pageIn {{ from {{ opacity: 0; transform: translate3d(0, 8px, 0); }} to {{ opacity: 1; transform: translate3d(0, 0, 0); }} }}
+    @media (prefers-reduced-motion: reduce) {{ *, *::before, *::after {{ animation: none !important; transition: none !important; }} }}
   </style>
 </head>
 <body>
@@ -955,12 +960,17 @@ def create_remote_app(
     p {{ margin: 0; font-size: 13px; color: var(--ink-2); }}
     code {{ font-family: var(--font-code); font-size: 12px; color: var(--ink-1); background: var(--surface-2); padding: 2px 6px; border-radius: 5px; }}
     .item {{ border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 10px; }}
-    a.btn, button {{ display: block; width: 100%; text-align: center; text-decoration: none; background: var(--accent); color: var(--ink-inv); font-weight: 600; padding: 11px 14px; border-radius: 8px; border: 1px solid transparent; font-size: 14px; cursor: pointer; font-family: var(--font-body); }}
+    a.btn, button {{ display: block; width: 100%; text-align: center; text-decoration: none; background: var(--accent); color: var(--ink-inv); font-weight: 600; padding: 11px 14px; border-radius: 8px; border: 1px solid transparent; font-size: 14px; cursor: pointer; font-family: var(--font-body); transition: transform 150ms cubic-bezier(0.22,1,0.36,1), background-color 150ms ease, opacity 150ms ease; }}
+    a.btn:active, button:active {{ transform: scale(0.975); opacity: 0.88; }}
     a.btn-sec {{ background: var(--surface-1); color: var(--ink-1); border-color: var(--line); }}
-    input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); }}
+    input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); transition: border-color 150ms ease, box-shadow 150ms ease; }}
     a:focus-visible, button:focus-visible, input:focus-visible {{ outline: 2px solid var(--focus-ring); outline-offset: 2px; }}
     .nav-bar {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }}
-    .nav-bar a {{ color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; }}
+    .nav-bar a {{ color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; transition: color 150ms ease, transform 150ms cubic-bezier(0.22,1,0.36,1); }}
+    .nav-bar a:active {{ transform: scale(0.95); }}
+    main {{ animation: pageIn 240ms cubic-bezier(0.32,0.72,0,1) both; }}
+    @keyframes pageIn {{ from {{ opacity: 0; transform: translate3d(0, 8px, 0); }} to {{ opacity: 1; transform: translate3d(0, 0, 0); }} }}
+    @media (prefers-reduced-motion: reduce) {{ *, *::before, *::after {{ animation: none !important; transition: none !important; }} }}
   </style>
 </head>
 <body>
