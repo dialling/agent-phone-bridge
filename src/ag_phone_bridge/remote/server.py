@@ -895,8 +895,8 @@ def create_remote_app(
         prefix, _ = _proxy_prefix_and_base(request, None)
         q_tok = f"?token={urllib.parse.quote(token, safe='')}" if token else ""
         manifest = {
-            "name": "Antigravity 手机协同",
-            "short_name": "AG 协同",
+            "name": "万物协同",
+            "short_name": "万物协同",
             "start_url": f"{prefix}/mobile{q_tok}",
             "scope": f"{prefix}/" if prefix else "/",
             "display": "standalone",

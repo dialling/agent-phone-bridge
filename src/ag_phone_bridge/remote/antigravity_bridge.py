@@ -305,7 +305,7 @@ class RemoteAntigravityBridge:
         if not readme.exists():
             try:
                 readme.write_text(
-                    "# Antigravity 手机协同独立沙盘\n\n"
+                    "# 万物协同独立沙盘\n\n"
                     "所有来自手机远程遥控、快捷指令、安卓插件及 Type-C 传输的任务都会在此目录下创建独立子文件夹执行，不污染其他代码仓库。\n",
                     encoding="utf-8",
                 )

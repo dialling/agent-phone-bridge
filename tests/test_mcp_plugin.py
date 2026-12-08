@@ -56,7 +56,7 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             assert {e["type"] for e in meta["com.google.antigravity/ui"]["entrypoints"]} == {"aux_pane", "global"}
 
             res = await session.read_resource("ui://phone-bridge/panel.html")
-            assert "手机协同" in res.contents[0].text
+            assert "万物协同" in res.contents[0].text
 
             pair = await session.call_tool(
                 "app_get_pairing_info",

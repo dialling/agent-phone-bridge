@@ -211,7 +211,7 @@ class AntigravityHarness(AgentHarness):
     short_name = "Antigravity"
     default_model = "pro"
     supports_native_conversation = True
-    install_hint = "打开 Antigravity 桌面端并启用手机协同插件即可自动同步连接凭证"
+    install_hint = "打开 Antigravity 桌面端并启用万物协同插件即可自动同步连接凭证"
     models = [
         HarnessModelOption("pro", "Gemini 4 Neon"),
         HarnessModelOption("flash", "Gemini 4 Carbon"),
@@ -228,7 +228,7 @@ class AntigravityHarness(AgentHarness):
             self.ag_client._reload_from_config()
         if self.ag_client.is_configured:
             return True, self.ag_client.ls_address, "已绑定本地 Antigravity"
-        return False, None, "未检测到 Antigravity 连接凭证（打开 Antigravity 手机协同插件后自动同步）"
+        return False, None, "未检测到 Antigravity 连接凭证（打开 Antigravity 万物协同插件后自动同步）"
 
     async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
         conv = await self.ag_client.create_conversation(

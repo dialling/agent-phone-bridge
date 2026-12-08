@@ -26,7 +26,7 @@ const html = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>手机协同</title>
+  <title>万物协同</title>
   <style>
     /* hallmark v2.0.0 | scope: app-panel | theme: obsidian-studio | anti-slop floor: 0 violations
      * critique: focused strictly on two core workflows (Type-C Phone Reader & Isolated Sandbox Tasks) with hairline flat rows, monochrome vectors, and full token binding.
@@ -485,7 +485,7 @@ const html = `<!doctype html>
 <body>
   <main class="shell">
     <header class="topbar">
-      <h1>手机协同</h1>
+      <h1>万物协同</h1>
       <div class="topbar-right">
         <span id="status-msg" class="status-text" data-tone="ok">已就绪</span>
         <button id="btn-refresh" class="icon-btn" title="刷新设备与沙盘目录" aria-label="刷新设备与沙盘目录">

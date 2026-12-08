@@ -1,4 +1,4 @@
-# Agent Phone Bridge
+# 万物协同（Agent Phone Bridge）
 
 > 将你的手机（iPhone / Android）与运行在电脑上的任意 **AgentHarness** 打通的开源协同桥（原名 `antigravity-phone-bridge`）。  
 > 原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Cursor、DeepSeek API** 及自定义 CLI / MCP Agent。
@@ -13,7 +13,7 @@
 2. **Type-C 有线手机数据与屏幕 OCR（全 MCP 互通）**
    - 标准 stdio MCP 服务 + Skill，一键非破坏性注册到本机已安装的全部 AgentHarness（自动扫描 `nvm` / `fnm` / `volta` / `mise` / `pnpm` / Homebrew 及 macOS `.app` 内置 CLI）。
    - 支持 **一键截取手机当前屏幕并离线中英文 OCR**（iPhone CoreMediaIO + Apple Vision / Android ADB），按分类浏览并经 SHA-256 校验拉取微信、文档、哔哩哔哩（含 `entry.json` 标题解析）、抖音、游戏、小说与已装应用至独立沙盘目录。
-   - **MacBook 息屏/合盖低能耗待机 & 双模式支持（含 GUI 桌面自动化）**：桌面「手机协同」面板内置一键 **「息屏不关机」** 电源管理，支持两种合盖模式随时切换（均搭配 `pmset -a disablesleep 1 lowpowermode 1` + 收到手机任务自动唤醒工作、空闲自动回落低能耗待机）：
+   - **MacBook 息屏/合盖低能耗待机 & 双模式支持（含 GUI 桌面自动化）**：桌面「万物协同」面板内置一键 **「息屏不关机」** 电源管理，支持两种合盖模式随时切换（均搭配 `pmset -a disablesleep 1 lowpowermode 1` + 收到手机任务自动唤醒工作、空闲自动回落低能耗待机）：
      - **合盖锁屏低能耗（更安全）**：合盖自动 `pmset displaysleepnow` 灭屏并触发锁屏，适合代码/命令行/API/网页任务；
      - **合盖黑屏 · GUI 可用（支持 `computer-use` / 截屏 / 桌面键鼠）**：合盖自动调用 macOS `DisplayServicesSetBrightness(0.0)` 将硬件背光归零彻底黑屏省电护屏，同时保持桌面会话解锁，使桌面键鼠点击、截屏、客户端自动化在合盖状态依然 100% 可用，开盖 2 秒内自动恢复原屏幕亮度。
    - **Antigravity 内置极速三分栏侧边栏面板（`35 KB` 零 I/O 启动）**：支持 **息屏/合盖不关机开关**、**一键启动远程服务**、**保存/复制高清二维码 PNG**、**导出隔空投送**、**安卓 Type-C 一键推送** 与 **一键同步其他 Harness**。
@@ -92,7 +92,7 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
 
 ### 3. 启动远程服务并扫码配对
 
-- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **手机协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；合盖低能耗挂机可直接在面板顶部点开启 **「息屏不关机」**（合盖自动灭屏 + 低电量待机，收到任务自动唤醒工作；放入密闭电脑包前请务必关闭防发热）。
+- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **万物协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；合盖低能耗挂机可直接在面板顶部点开启 **「息屏不关机」**（合盖自动灭屏 + 低电量待机，收到任务自动唤醒工作；放入密闭电脑包前请务必关闭防发热）。
 - **命令行启动**：
 
 ```bash

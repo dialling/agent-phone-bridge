@@ -51,7 +51,7 @@ def build_android_http_shortcuts_json(base_url: str, token: str) -> Dict[str, An
         "categories": [
             {
                 "id": cat_id,
-                "name": "Antigravity 手机协同",
+                "name": "万物协同",
                 "layoutType": "linear_list",
                 "shortcuts": [
                     {

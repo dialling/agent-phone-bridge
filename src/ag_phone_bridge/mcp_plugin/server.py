@@ -24,8 +24,8 @@ PANE_META: Dict[str, Any] = {
     "ui": {"resourceUri": APP_URI},
     "com.google.antigravity/ui": {
         "entrypoints": [
-            {"type": "aux_pane", "title": "手机协同"},
-            {"type": "global", "title": "手机协同"},
+            {"type": "aux_pane", "title": "万物协同"},
+            {"type": "global", "title": "万物协同"},
         ]
     },
 }
@@ -339,7 +339,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
     @mcp.resource(
         APP_URI,
         name="Phone Bridge Panel",
-        title="手机协同面板",
+        title="万物协同面板",
         description="Interactive side-pane MCP App for USB Type-C phone file bridging and isolated sandbox task folders.",
         mime_type="text/html;profile=mcp-app",
         meta={"ui": {"prefersBorder": False}},
@@ -353,7 +353,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     @mcp.tool(
         name="open_phone_bridge_panel",
-        title="手机协同",
+        title="万物协同",
         description="Open or refresh the Phone Bridge panel showing USB Type-C connected phones, pairing QR codes, and isolated sandbox task folders.",
         meta=PANE_META,
     )
@@ -369,7 +369,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             if not workspace_root:
                 _update_snapshot_cache(state)
         summary = (
-            f"已打开手机协同面板（沙盘目录：{state['sandbox_root']}，"
+            f"已打开万物协同面板（沙盘目录：{state['sandbox_root']}，"
             f"Type-C 手机：{len(state['devices'])} 台，沙盘任务：{len(state['task_folders'])} 个）。"
         )
         return _result(summary, state)
