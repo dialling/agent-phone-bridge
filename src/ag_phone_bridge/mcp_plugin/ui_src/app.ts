@@ -146,6 +146,7 @@ function formatBytes(n: number): string {
 function setFeedback(text: string, tone: 'neutral' | 'ok' | 'warn' | 'err' = 'neutral') {
   const el = $<HTMLSpanElement>('status-msg');
   el.textContent = text;
+  el.title = text;
   el.dataset.tone = tone;
 }
 

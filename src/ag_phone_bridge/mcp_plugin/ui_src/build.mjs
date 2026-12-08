@@ -94,18 +94,28 @@ const html = `<!doctype html>
       font-size: 16px;
       font-weight: 600;
       color: var(--ink-1);
-      overflow-wrap: break-word;
-      min-width: 0;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .topbar-right {
       display: flex;
       align-items: center;
+      justify-content: flex-end;
       gap: var(--space-2);
-      flex-shrink: 0;
+      flex: 1 1 auto;
+      min-width: 0;
     }
+    .topbar-right > button { flex-shrink: 0; }
 
-    .status-text { font-size: 12px; color: var(--ink-2); }
+    .status-text {
+      font-size: 12px;
+      color: var(--ink-2);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .status-text[data-tone="ok"] { color: var(--ok); }
     .status-text[data-tone="warn"] { color: var(--warn); }
     .status-text[data-tone="err"] { color: var(--err); }
