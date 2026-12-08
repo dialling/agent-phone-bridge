@@ -1,6 +1,7 @@
 # 万物协同（Agent Phone Bridge）
 
-> 将你的手机（iPhone / Android）与运行在电脑上的任意 **AgentHarness** 打通的开源协同桥（原名 `antigravity-phone-bridge`）。  
+> 将你的手机（iPhone / Android）、多台电脑与本机运行的任意 **AgentHarness** 无缝打通的开源协同中枢（原名 `antigravity-phone-bridge`）。  
+> 支持 **离机手机遥控 + 进行中对话实时回复 + 合盖黑屏低能耗保活（含 GUI 可用模式） + 本机跨 Agent 一字不差交接与代码委派**。  
 > 原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Cursor、DeepSeek API** 及自定义 CLI / MCP Agent。
 
 ## 核心能力
@@ -29,17 +30,18 @@
 
 ```text
 [手机端 · 离机远程]
-  扫码直达 /mobile 手机网页控制台（多电脑切换 · 引擎切换 · 工作目录 · 模型/思考/安全）
+  扫码直达 /mobile 万物协同控制台（新建任务 / 进行中对话实时查看·回复·一键交接引擎 / 多电脑切换）
   ├── 顶部 iPhone  -> /shortcuts（4 个 Apple 官方签名快捷指令：轻点背面截屏 / Siri / 分享 / 查进度）
   ├── 顶部 Android -> /android（HTTP Shortcuts JSON / Termux 命令行脚本 / PWA 桌面应用）
   └── 可选 Telegram Bot（5G 免穿透）
         │  LAN / 自有 HTTPS 反代 / Tailscale + Bearer Token (CORS 多机互通)
         ▼
-  agent-phone remote (FastAPI Gateway, :8787)
+  agent-phone remote (FastAPI Gateway, :8787) + KeepAwakeManager (合盖锁屏低能耗 / 合盖黑屏 GUI 可用)
         ├── 独立沙盘目录 (~/Antigravity-Phone-Sandbox/) 或电脑已有项目目录（白名单校验）
         ├── 手机图片/文件 SHA-256 落盘 inbound/（截图自动离线 Apple Vision OCR）
+        ├── CrossAgentCoordinator（跨 Agent 协作引擎：100% 逐字无损交接包 + 主控代码委派）
         └── Pluggable AgentHarness 调度层
-              ├── Antigravity (`ConversationService/CreateConversation`，凭证热重载)
+              ├── Antigravity (`ConversationService` + `transcript_full.jsonl` 无损读取)
               ├── DeepSeek Harness (`dsh --profile headless`)
               ├── WorkBuddy AI / CodeBuddy (`codebuddy -p`，自动复用 macOS .app 内置 CLI)
               ├── OpenAI Codex (`codex exec -C <dir> --sandbox ...`)
@@ -49,11 +51,12 @@
               ├── DeepSeek API 直连 (`DEEPSEEK_API_KEY`)
               └── 自定义 CLI 模板 (`AG_PHONE_CUSTOM_HARNESS_CMD`)
 
-[桌面端 · Type-C 有线与全 MCP 互通]
-  iPhone (usbmux / AFC / HouseArrest / CoreMediaIO+Vision) | Android (ADB)
+[桌面端 · Type-C 有线、跨 Agent 协作与全 MCP 互通]
+  iPhone (usbmux / AFC / HouseArrest / CoreMediaIO+Vision) | Android (ADB) | 本机多 Agent 互调
         ▼
   agent-phone-mcp (标准 stdio MCP Server + Skill)
-        ├── Antigravity 原生三分栏 UI（Type-C 手机 | 手机配对与二维码 | 沙盘任务）
+        ├── Antigravity 原生「万物协同」侧边栏（Type-C 手机 | 手机配对与二维码 | 沙盘任务 | 息屏不关机）
+        ├── 跨 Agent 协作工具（agent_list_harnesses / agent_handoff_conversation / agent_delegate_task / agent_handoff_status）
         └── 一键自动接入 Codex / DeepSeek dsh / WorkBuddy AI / Claude Code / Gemini CLI / OpenCode / Cursor
 ```
 
