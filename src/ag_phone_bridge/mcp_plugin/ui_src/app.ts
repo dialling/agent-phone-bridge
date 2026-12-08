@@ -1259,9 +1259,10 @@ function renderPaneBindOptions(convs: Array<{ id: string; title: string; folder_
   }
 }
 
-async function pollInSessionReplies(loadConvs = false) {
-  if (!canSendMessage || panePollBusy) return;
+async function pollInSessionReplies(loadConvs = false): Promise<boolean> {
+  if (!canSendMessage || panePollBusy) return false;
   panePollBusy = true;
+  let hadErr = false;
   try {
     const res = await app.callServerTool({
       name: 'app_pane_poll_replies',
@@ -1270,12 +1271,13 @@ async function pollInSessionReplies(loadConvs = false) {
         bound_conv_id: boundConvId,
         can_send: true,
         include_conversations: loadConvs || !paneConvsLoaded,
+        wait_ms: loadConvs ? 0 : 8000,
         ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
       },
     });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
-    if (typeof sc.recommended_poll_ms === 'number' && sc.recommended_poll_ms >= 500) {
-      panePollDelayMs = Math.min(5000, Math.max(700, sc.recommended_poll_ms));
+    if (typeof sc.recommended_poll_ms === 'number' && sc.recommended_poll_ms >= 40) {
+      panePollDelayMs = Math.min(2500, Math.max(40, sc.recommended_poll_ms));
     }
     if (sc.bound_conv_id && !boundConvId) {
       boundConvId = String(sc.bound_conv_id);
@@ -1303,6 +1305,7 @@ async function pollInSessionReplies(loadConvs = false) {
           },
         });
         setFeedback(`已将手机消息直接送入本会话`, 'ok');
+        panePollDelayMs = 40;
       } catch (err) {
         await app.callServerTool({
           name: 'app_pane_ack_reply',
@@ -1316,21 +1319,24 @@ async function pollInSessionReplies(loadConvs = false) {
       }
     }
   } catch {
-    // ignore transient poll hiccup
+    hadErr = true;
   } finally {
     panePollBusy = false;
   }
+  return hadErr;
 }
 
-function scheduleNextPanePoll() {
+function scheduleNextPanePoll(delayMs?: number) {
   if (!canSendMessage) return;
   if (panePollTimer !== null) {
     window.clearTimeout(panePollTimer);
   }
+  // Long-poll returns immediately on new messages; short 80ms gap keeps near-zero latency while staying gentle on CPU
+  const wait = typeof delayMs === 'number' ? delayMs : Math.min(200, Math.max(40, panePollDelayMs));
   panePollTimer = window.setTimeout(async () => {
-    await pollInSessionReplies(false);
-    scheduleNextPanePoll();
-  }, panePollDelayMs);
+    const hadErr = await pollInSessionReplies(false);
+    scheduleNextPanePoll(hadErr ? 1200 : undefined);
+  }, wait);
 }
 
 function startPaneReplyBridge() {
@@ -1342,7 +1348,7 @@ function startPaneReplyBridge() {
       void pollInSessionReplies(false);
     };
   }
-  void pollInSessionReplies(true).finally(() => scheduleNextPanePoll());
+  void pollInSessionReplies(true).finally(() => scheduleNextPanePoll(50));
 }
 
 // Register handlers BEFORE connect so zero notifications are missed

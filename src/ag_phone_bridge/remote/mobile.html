@@ -33,7 +33,12 @@
       --dur-nav: 280ms;
     }
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    [hidden] { display: none !important; }
     html, body { margin: 0; padding: 0; overflow-x: clip; background: var(--surface-0); color: var(--ink-1); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
+    body.in-chat { overflow: hidden; height: 100dvh; background: #111111; }
+    body.in-chat main { padding: 0; gap: 0; height: 100dvh; max-width: 560px; }
+    body.in-chat header, body.in-chat #mode-tabs, body.in-chat #auth-box { display: none !important; }
+    body.in-chat #view-convs { flex: 1; display: flex; flex-direction: column; min-height: 0; height: 100dvh; }
     main { max-width: 560px; margin-inline: auto; padding: 16px 16px 32px; display: flex; flex-direction: column; gap: 16px; }
     header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     header h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
@@ -130,30 +135,76 @@
     .conv-item-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
     .conv-title { font-size: 14px; font-weight: 600; color: var(--ink-1); word-break: break-word; }
     .conv-meta { font-size: 11px; color: var(--ink-2); display: flex; justify-content: space-between; gap: 8px; }
-    .msg-bubble.queued { background: rgba(217, 160, 54, 0.09); border-color: rgba(217, 160, 54, 0.35); margin-left: 24px; }
-    .queued-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
-    .att-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
-    .att-tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--surface-0); border: 1px solid var(--line); color: var(--ink-2); }
-    .reply-files-bar { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
     .badge { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); white-space: nowrap; flex-shrink: 0; transition: color var(--dur-med) ease, background-color var(--dur-med) ease; }
     .badge[data-tone="ok"] { color: var(--ok); }
     .badge[data-tone="warn"] { color: var(--warn); }
     .badge[data-tone="err"] { color: var(--err); }
-    .detail-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-    .detail-title { font-size: 15px; font-weight: 600; margin: 8px 0 4px; word-break: break-word; }
-    .detail-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-    .activity-bar { font-size: 12px; color: var(--warn); padding: 6px 10px; border-radius: var(--radius-sm); background: var(--surface-1); border: 1px solid var(--line); margin: 6px 0; display: flex; align-items: center; gap: 8px; animation: fadeUp 200ms var(--ease-spring) both; }
-    .activity-bar::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex-shrink: 0; animation: livePulse 1.4s ease-in-out infinite; }
-    .activity-bar[hidden] { display: none; }
-    .msg-stream { display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow-y: auto; padding: 10px 0; scroll-behavior: smooth; }
-    .msg-bubble { padding: 10px 12px; border-radius: var(--radius-md); font-size: 14px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); }
-    .msg-bubble.is-new { animation: bubbleIn 240ms var(--ease-spring) both; }
-    .msg-bubble.user { background: var(--surface-2); margin-left: 24px; }
-    .msg-bubble.assistant { background: var(--surface-1); margin-right: 12px; }
-    .msg-role { font-size: 11px; color: var(--ink-2); margin-bottom: 4px; }
-    .reply-box { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; transition: border-color var(--dur-med) var(--ease-spring); }
-    .reply-box:focus-within { border-color: var(--line-strong); }
-    .reply-box textarea { min-height: 70px; padding: 4px 2px; font-size: 14px; }
+
+    /* Authentic WeChat-style dark chat room */
+    .wx-shell { display: flex; flex-direction: column; height: 100dvh; min-height: 0; background: #111111; }
+    .wx-nav { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 48px; padding: 0 8px; background: #191919; border-bottom: 1px solid #262626; }
+    .wx-back { display: inline-flex; align-items: center; gap: 2px; background: transparent; border: none; color: #eceef2; font-size: 15px; font-weight: 500; padding: 6px 8px; border-radius: 8px; flex-shrink: 0; }
+    .wx-back:hover:not(:disabled) { background: rgba(255,255,255,0.06); border-color: transparent; }
+    .wx-nav-mid { flex: 1; min-width: 0; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.2; }
+    .wx-nav-title { max-width: 100%; font-size: 15px; font-weight: 600; color: #f2f2f7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wx-nav-sub { font-size: 10.5px; color: #8e96a3; display: inline-flex; align-items: center; gap: 4px; margin-top: 1px; }
+    .wx-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; }
+    .wx-dot[data-tone="warn"] { background: var(--warn); animation: livePulse 1.3s ease-in-out infinite; }
+    .wx-dot[data-tone="err"] { background: var(--err); }
+    .wx-more-btn { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; color: #eceef2; font-size: 19px; letter-spacing: 1px; border-radius: 8px; flex-shrink: 0; }
+    .wx-more-btn:hover:not(:disabled) { background: rgba(255,255,255,0.06); border-color: transparent; }
+    .wx-drawer { flex-shrink: 0; background: #191919; border-bottom: 1px solid #262626; padding: 0 12px; }
+    .wx-drawer-inner { display: flex; flex-direction: column; gap: 8px; padding: 8px 0 10px; }
+    .wx-menu-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+    .wx-banner { flex-shrink: 0; font-size: 11.5px; color: var(--warn); padding: 6px 12px; background: rgba(217, 160, 54, 0.08); border-bottom: 1px solid rgba(217, 160, 54, 0.22); display: flex; align-items: center; gap: 7px; }
+    .wx-banner::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex-shrink: 0; animation: livePulse 1.3s ease-in-out infinite; }
+    .wx-stream { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 12px 12px 16px; display: flex; flex-direction: column; gap: 2px; background: #111111; }
+    .wx-time { align-self: center; font-size: 11px; color: #787d87; padding: 6px 0 10px; user-select: none; }
+    .wx-row { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 11px; }
+    .wx-row.is-user { flex-direction: row-reverse; }
+    .wx-row.is-new { animation: bubbleIn 200ms var(--ease-spring) both; }
+    .wx-avatar { width: 36px; height: 36px; border-radius: 6px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; user-select: none; letter-spacing: -0.02em; }
+    .wx-row.is-ai .wx-avatar { background: linear-gradient(135deg, #2d3748, #1e2430); color: #d8e2f0; border: 1px solid #353f52; }
+    .wx-row.is-user .wx-avatar { background: linear-gradient(135deg, #1d7a46, #145c34); color: #e9fff2; border: 1px solid #2b9e57; }
+    .wx-col { display: flex; flex-direction: column; min-width: 0; max-width: 74%; align-items: flex-start; }
+    .wx-row.is-user .wx-col { align-items: flex-end; }
+    .wx-bubble { position: relative; width: fit-content; max-width: 100%; padding: 9px 12px; border-radius: 6px; font-size: 15px; line-height: 1.48; word-break: break-word; overflow-wrap: anywhere; }
+    .wx-row.is-ai .wx-bubble { background: #2c2c2e; color: #f2f2f7; }
+    .wx-row.is-ai .wx-bubble::before { content: ""; position: absolute; top: 12px; left: -5px; width: 0; height: 0; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-right: 6px solid #2c2c2e; }
+    .wx-row.is-user .wx-bubble { background: #2b9e57; color: #ffffff; }
+    .wx-row.is-user .wx-bubble::before { content: ""; position: absolute; top: 12px; right: -5px; width: 0; height: 0; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 6px solid #2b9e57; }
+    .wx-row.is-queued .wx-bubble { background: #227e46; opacity: 0.94; }
+    .wx-row.is-queued .wx-bubble::before { border-left-color: #227e46; }
+    .wx-row.is-sending .wx-bubble { opacity: 0.78; }
+    .wx-bubble p { margin: 0 0 6px; }
+    .wx-bubble p:last-child { margin-bottom: 0; }
+    .wx-bubble code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; padding: 1px 4px; border-radius: 4px; background: rgba(0,0,0,0.28); }
+    .wx-bubble pre { margin: 6px 0; padding: 8px 10px; border-radius: 6px; background: rgba(0,0,0,0.38); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.42; white-space: pre; }
+    .wx-bubble pre code { padding: 0; background: transparent; }
+    .wx-bubble a { color: #8cc8ff; text-decoration: underline; word-break: break-all; }
+    .wx-row.is-user .wx-bubble a { color: #e2ffe9; }
+    .wx-bubble ul { margin: 4px 0; padding-left: 18px; }
+    .wx-bubble li { margin: 2px 0; }
+    .wx-meta-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; color: #8e96a3; flex-wrap: wrap; justify-content: flex-end; }
+    .wx-mini-btn { padding: 2px 7px; font-size: 11px; border-radius: 4px; background: #22262f; border: 1px solid #353b47; color: #d6dce6; }
+    .wx-mini-btn.accent { color: #53d786; border-color: rgba(83, 215, 134, 0.35); background: rgba(43, 158, 87, 0.14); }
+    .att-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .att-tag { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(0,0,0,0.24); color: rgba(255,255,255,0.92); }
+    .wx-composer { flex-shrink: 0; background: #191919; border-top: 1px solid #262626; padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 6px; }
+    .wx-att-preview { display: flex; flex-wrap: wrap; gap: 6px; }
+    .wx-att-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 8px; border-radius: 6px; background: #262628; color: #d7dde7; border: 1px solid #363639; }
+    .wx-att-chip button { padding: 0 2px; border: none; background: transparent; color: #8e96a3; font-size: 13px; line-height: 1; }
+    .wx-input-row { display: flex; align-items: flex-end; gap: 8px; }
+    .wx-plus-btn { width: 36px; height: 36px; padding: 0; border-radius: 50%; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: #2c2c2e; border: 1px solid #3a3a3d; color: #e5e7ec; font-size: 20px; line-height: 1; }
+    .wx-plus-btn.is-open { transform: rotate(45deg); background: #363639; }
+    .wx-input { flex: 1; min-width: 0; min-height: 36px; max-height: 112px; height: 36px; resize: none; background: #2c2c2e; color: #f2f2f7; border: 1px solid #363639; border-radius: 6px; padding: 7px 10px; font-family: var(--font-body); font-size: 15px; line-height: 1.4; overflow-y: auto; }
+    .wx-input:focus { border-color: #2b9e57; outline: none; }
+    .wx-send-btn { flex-shrink: 0; height: 36px; padding: 0 14px; border-radius: 6px; border: none; background: #07c160; color: #ffffff; font-size: 14px; font-weight: 600; }
+    .wx-send-btn:hover:not(:disabled) { background: #09d168; border-color: transparent; }
+    .wx-send-btn:active:not(:disabled) { transform: scale(0.95); background: #06ad56; }
+    .wx-attach-tray { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; border-top: 1px solid #262626; }
+    .wx-status-line { font-size: 11px; color: #8e96a3; min-height: 0; }
+    .wx-status-line:empty { display: none; }
     @keyframes slideInRight {
       from { opacity: 0; transform: translate3d(18px, 0, 0); }
       to { opacity: 1; transform: translate3d(0, 0, 0); }
@@ -323,64 +374,85 @@
             <button id="flt-all" class="chip-btn active" onclick="setConvFilter('all')">全部对话</button>
             <button id="flt-running" class="chip-btn" onclick="setConvFilter('running')">仅看工作中</button>
           </div>
-          <button type="button" class="sm" onclick="loadConversations(true)">刷新</button>
+          <button type="button" class="sm" onclick="loadConversations(true, true)">刷新</button>
         </div>
         <div id="conv-list" class="conv-list">
           <p class="muted" style="padding:14px 0">正在加载电脑上的对话…</p>
         </div>
       </div>
 
-      <div id="conv-detail-view" hidden>
-        <div class="detail-hdr">
-          <button type="button" class="sm" onclick="closeConvDetail()">← 返回列表</button>
-          <div class="detail-actions">
-            <span id="detail-badge" class="badge">加载中</span>
-            <span id="detail-pane-badge" class="badge" hidden></span>
-            <button id="btn-handoff-conv" type="button" class="sm" onclick="toggleHandoffBox()">⇄ 交接引擎</button>
-            <button id="btn-rename-conv" type="button" class="sm" onclick="toggleRenameBox()">改标题</button>
-            <button id="btn-pin-conv" type="button" class="sm" onclick="togglePinConv()">置顶</button>
-            <button id="btn-arch-conv" type="button" class="sm" onclick="archiveActiveConv()">归档</button>
-            <button type="button" class="sm" onclick="loadConvDetail(activeConvId, true)">刷新</button>
+      <div id="conv-detail-view" class="wx-shell" hidden>
+        <div class="wx-nav">
+          <button type="button" class="wx-back" onclick="closeConvDetail()">‹ 返回</button>
+          <div class="wx-nav-mid">
+            <div id="detail-title" class="wx-nav-title">对话</div>
+            <div class="wx-nav-sub">
+              <span id="detail-dot" class="wx-dot"></span>
+              <span id="detail-badge">连接中</span>
+              <span id="detail-pane-badge" hidden></span>
+            </div>
           </div>
+          <button id="btn-wx-more" type="button" class="wx-more-btn" aria-label="更多操作" onclick="toggleWxMenu()">···</button>
         </div>
-        <div id="detail-title" class="detail-title"></div>
-        <div id="handoff-box" class="fold fold-mb" aria-hidden="true">
+
+        <div id="wx-menu-fold" class="fold wx-drawer" aria-hidden="true">
           <div class="fold-inner">
-            <div class="handoff-panel">
-              <div class="folder-bar">
-                <select id="handoff-target-sel" aria-label="目标交接引擎"></select>
-                <button type="button" class="sm" onclick="toggleHandoffBox(false)">取消</button>
+            <div class="wx-drawer-inner">
+              <div class="wx-menu-grid">
+                <button id="btn-handoff-conv" type="button" class="sm" onclick="toggleHandoffBox()">⇄ 交接引擎</button>
+                <button id="btn-rename-conv" type="button" class="sm" onclick="toggleRenameBox()">改标题</button>
+                <button id="btn-pin-conv" type="button" class="sm" onclick="togglePinConv()">置顶</button>
+                <button id="btn-arch-conv" type="button" class="sm" onclick="archiveActiveConv()">归档</button>
+                <button type="button" class="sm" onclick="loadConvDetail(activeConvId, true, true)">刷新</button>
               </div>
-              <input id="handoff-inst-input" type="text" placeholder="附言指令（选填，留空则自动一字不差承接继续工作）" onkeydown="if(event.key==='Enter'){event.preventDefault();runConvHandoff();}" />
-              <button id="btn-run-handoff" type="button" class="primary" onclick="runConvHandoff()">一字不差交接给目标引擎执行</button>
+              <div id="handoff-box" class="fold" aria-hidden="true">
+                <div class="fold-inner">
+                  <div class="handoff-panel">
+                    <div class="folder-bar">
+                      <select id="handoff-target-sel" aria-label="目标交接引擎"></select>
+                      <button type="button" class="sm" onclick="toggleHandoffBox(false)">取消</button>
+                    </div>
+                    <input id="handoff-inst-input" type="text" placeholder="附言指令（选填，留空则自动一字不差承接继续工作）" onkeydown="if(event.key==='Enter'){event.preventDefault();runConvHandoff();}" />
+                    <button id="btn-run-handoff" type="button" class="primary" onclick="runConvHandoff()">一字不差交接给目标引擎执行</button>
+                  </div>
+                </div>
+              </div>
+              <div id="rename-box" class="fold" aria-hidden="true">
+                <div class="fold-inner">
+                  <div class="new-folder-box">
+                    <input id="rename-input" type="text" placeholder="输入新的对话标题" onkeydown="if(event.key==='Enter'){event.preventDefault();saveConvTitle();}" />
+                    <button type="button" class="sm" onclick="saveConvTitle()">保存</button>
+                    <button type="button" class="sm" onclick="toggleRenameBox(false)">取消</button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
-        <div id="rename-box" class="fold fold-mb" aria-hidden="true">
-          <div class="fold-inner">
-            <div class="new-folder-box">
-              <input id="rename-input" type="text" placeholder="输入新的对话标题" onkeydown="if(event.key==='Enter'){event.preventDefault();saveConvTitle();}" />
-              <button type="button" class="sm" onclick="saveConvTitle()">保存</button>
-              <button type="button" class="sm" onclick="toggleRenameBox(false)">取消</button>
-            </div>
-          </div>
-        </div>
-        <div id="detail-activity" class="activity-bar" hidden></div>
-        <div id="msg-stream" class="msg-stream"></div>
-        <div class="reply-box">
-          <textarea id="reply-input" placeholder="直接在本会话发送或排队消息（工作中自动排队，空闲则直接发布，不另开新对话）"></textarea>
-          <div class="reply-files-bar">
-            <input id="reply-file-input" type="file" multiple />
-            <label class="chk-row">
-              <input id="reply-compress-img" type="checkbox" checked />
-              <span>图片极速压缩上传（6MB 截图压至 ~150KB）</span>
-            </label>
-          </div>
-          <div class="row">
-            <button id="btn-reply-send" class="primary" onclick="sendConvReply()">发送到本会话</button>
-          </div>
+
+        <div id="detail-activity" class="wx-banner" hidden></div>
+        <div id="msg-stream" class="wx-stream"></div>
+
+        <div class="wx-composer">
+          <div id="wx-att-preview" class="wx-att-preview" hidden></div>
           <div id="reply-prog" class="prog-track" hidden><div id="reply-prog-fill" class="prog-fill"></div></div>
-          <div id="reply-status" class="muted"></div>
+          <div id="reply-status" class="wx-status-line"></div>
+          <div class="wx-input-row">
+            <button id="btn-wx-plus" type="button" class="wx-plus-btn" aria-label="添加图片或文件" onclick="toggleAttachTray()">+</button>
+            <textarea id="reply-input" class="wx-input" rows="1" placeholder="发消息…" oninput="autoGrowReplyInput(this)" onkeydown="onReplyKeydown(event)"></textarea>
+            <button id="btn-reply-send" type="button" class="wx-send-btn" onclick="sendConvReply()">发送</button>
+          </div>
+          <div id="wx-attach-fold" class="fold" aria-hidden="true">
+            <div class="fold-inner">
+              <div class="wx-attach-tray">
+                <input id="reply-file-input" type="file" multiple onchange="renderReplyAttPreview()" />
+                <label class="chk-row">
+                  <input id="reply-compress-img" type="checkbox" checked />
+                  <span>图片极速压缩上传（6MB 压至 ~150KB）</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -519,6 +591,8 @@
       const base = document.getElementById('machine-sel').value;
       const m = machines.find(x => x.base === base) || machines[0];
       if (!m) return;
+      stopConvSSE();
+      convsEtag = '';
       activeBase = m.base;
       activeMachineId = m.base;
       token = m.token || '';
@@ -743,12 +817,42 @@
       sel.value = validValues.has(prev) ? prev : '__auto__';
       localStorage.setItem('ag_pref_folder', sel.value);
     }
+    function swrKey(prefix) {
+      return `vh_swr_${prefix}_${activeBase}`;
+    }
+    function saveSwr(prefix, obj) {
+      try { localStorage.setItem(swrKey(prefix), JSON.stringify(obj)); } catch {}
+    }
+    function loadSwr(prefix) {
+      try { const raw = localStorage.getItem(swrKey(prefix)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+    }
+    function hydrateSwrInstant() {
+      if (!token) return;
+      const h = loadSwr('health');
+      if (h && Array.isArray(h.harnesses)) {
+        renderHarnesses(h.harnesses, h.default_harness);
+        const pill = document.getElementById('conn-pill');
+        const readyCnt = h.harnesses.filter(x => x.available).length;
+        if (pill) { pill.textContent = readyCnt > 1 ? `已连接 · ${readyCnt} 引擎` : '已连接'; pill.dataset.tone = 'ok'; }
+      }
+      const f = loadSwr('folders');
+      if (f) renderFolderOptions(f.folders || [], f.projects || []);
+      const c = loadSwr('convs');
+      if (c && Array.isArray(c.conversations)) {
+        convItems = c.conversations;
+        convGroups = Array.isArray(c.groups) ? c.groups : [];
+        const rc = Number(c.running_count || 0);
+        const pill = document.getElementById('running-pill');
+        if (pill) pill.textContent = rc > 0 ? `${rc} 工作中` : '';
+      }
+    }
     async function loadFolders(selectValue = null) {
       if (!token) return;
       try {
         const res = await fetch(activeBase + '/api/remote/folders?token=' + encodeURIComponent(token), { headers: authHeaders() });
         if (!res.ok) return;
         const data = await res.json();
+        saveSwr('folders', { folders: data.folders || [], projects: data.projects || [] });
         renderFolderOptions(data.folders || [], data.projects || [], selectValue);
       } catch {}
     }
@@ -804,10 +908,15 @@
       if (note) { note.hidden = true; note.innerHTML = ''; }
       syncNavLinks();
       if (!token) { pill.textContent = '待配对'; pill.dataset.tone = 'warn'; document.getElementById('auth-box').hidden = false; return; }
+      // Hydrate instant cached state (<1ms) and fire all 3 endpoints IN PARALLEL (eliminates waterfall RTT!)
+      hydrateSwrInstant();
+      void loadFolders();
+      void loadConversations(false);
       try {
         const res = await fetch(activeBase + '/api/remote/health?token=' + encodeURIComponent(token), { headers: authHeaders() });
         if (res.status === 401) { pill.textContent = 'Token 无效'; pill.dataset.tone = 'err'; document.getElementById('auth-box').hidden = false; return; }
         const h = await res.json();
+        saveSwr('health', h);
         document.getElementById('auth-box').hidden = true;
         if (h.machine_name) {
           const cur = machines.find(m => m.base === activeBase);
@@ -822,8 +931,6 @@
         const okAny = Boolean(h.any_harness_ready || h.antigravity_connected);
         pill.textContent = okAny ? (readyCnt > 1 ? `已连接 · ${readyCnt} 引擎` : '已连接') : '未就绪';
         pill.dataset.tone = okAny ? 'ok' : 'warn';
-        loadFolders();
-        loadConversations(false);
       } catch {
         pill.textContent = '离线';
         pill.dataset.tone = 'err';
@@ -1013,6 +1120,12 @@
     let activeConvDetail = null;
     let isReplying = false;
     let convPollTimer = null;
+    let convEventSource = null;
+    let sseConnected = false;
+    let convsEtag = '';
+    const detailEtags = {};
+    const detailCache = {};
+    const optimisticReplies = {};
     let lastMsgSig = '';
 
     function relTime(iso) {
@@ -1024,6 +1137,134 @@
       if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
       if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
       return `${Math.floor(sec / 86400)} 天前`;
+    }
+    function formatWxTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      const now = new Date();
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const sameDay = d.toDateString() === now.toDateString();
+      if (sameDay) return `${hh}:${mm}`;
+      return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+    }
+    function renderChatMd(raw) {
+      const trimmed = String(raw || '').replace(/^\s+|\s+$/g, '');
+      if (!trimmed) return '';
+      const codeBlocks = [];
+      let text = trimmed.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre><code>${escAttr(code.replace(/\n$/, ''))}</code></pre>`);
+        return `\u0000CB${idx}\u0000`;
+      });
+      text = escAttr(text);
+      text = text.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      text = text.replace(/\[([^\]]+)\]\(file:\/\/[^)]+\)/g, '<code>$1</code>');
+      const paras = text.split(/\n{2,}/).map(block => {
+        const lines = block.split('\n');
+        if (lines.every(l => /^\s*[-*•]\s+/.test(l))) {
+          return '<ul>' + lines.map(l => `<li>${l.replace(/^\s*[-*•]\s+/, '')}</li>`).join('') + '</ul>';
+        }
+        return `<p>${lines.join('<br>')}</p>`;
+      }).join('');
+      return paras.replace(/\u0000CB(\d+)\u0000/g, (_, i) => codeBlocks[Number(i)] || '');
+    }
+    function autoGrowReplyInput(el) {
+      if (!el) return;
+      el.style.height = '36px';
+      el.style.height = Math.min(112, Math.max(36, el.scrollHeight)) + 'px';
+    }
+    function onReplyKeydown(ev) {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && window.innerWidth >= 700) {
+        ev.preventDefault();
+        void sendConvReply();
+      }
+    }
+    function toggleWxMenu(force) {
+      const opened = setFoldOpen('wx-menu-fold', force, 'btn-wx-more');
+      if (!opened) {
+        setFoldOpen('rename-box', false, 'btn-rename-conv');
+        setFoldOpen('handoff-box', false, 'btn-handoff-conv');
+      }
+    }
+    function toggleAttachTray(force) {
+      const opened = setFoldOpen('wx-attach-fold', force);
+      const btn = document.getElementById('btn-wx-plus');
+      if (btn) btn.classList.toggle('is-open', opened);
+    }
+    function renderReplyAttPreview() {
+      const fileInp = document.getElementById('reply-file-input');
+      const box = document.getElementById('wx-att-preview');
+      if (!box || !fileInp) return;
+      const files = fileInp.files;
+      if (!files || !files.length) {
+        box.hidden = true;
+        box.innerHTML = '';
+        return;
+      }
+      box.hidden = false;
+      box.innerHTML = Array.from(files).map(f =>
+        `<span class="wx-att-chip">📎 ${escAttr(f.name)} (${Math.max(1, Math.round(f.size / 1024))}KB)<button type="button" onclick="clearReplyFiles()">×</button></span>`
+      ).join('');
+    }
+    function clearReplyFiles() {
+      const fileInp = document.getElementById('reply-file-input');
+      if (fileInp) fileInp.value = '';
+      renderReplyAttPreview();
+    }
+    function stopConvSSE() {
+      sseConnected = false;
+      if (convEventSource) {
+        try { convEventSource.close(); } catch {}
+        convEventSource = null;
+      }
+    }
+    function startConvSSE(cid) {
+      stopConvSSE();
+      if (!token || !cid || typeof EventSource === 'undefined') return;
+      try {
+        const es = new EventSource(
+          activeBase + '/api/remote/conversations/' + encodeURIComponent(cid) + '/events?limit=40&token=' + encodeURIComponent(token)
+        );
+        convEventSource = es;
+        es.onopen = () => { sseConnected = true; };
+        es.addEventListener('update', (ev) => {
+          if (activeConvId !== cid) { stopConvSSE(); return; }
+          try {
+            const data = JSON.parse(ev.data);
+            if (data && data.ok && data.conversation) {
+              cacheConvDetail(cid, data.conversation);
+              renderConvDetail(data.conversation, false);
+            }
+          } catch {}
+        });
+        es.onerror = () => { sseConnected = false; };
+      } catch {
+        sseConnected = false;
+      }
+    }
+    function cacheConvDetail(cid, conv) {
+      detailCache[cid] = conv;
+      try {
+        // Keep lightweight recent snapshot in localStorage for 0ms instant open next time!
+        const slim = { ...conv, messages: Array.isArray(conv.messages) ? conv.messages.slice(-25) : [] };
+        localStorage.setItem(`vh_det_${cid}`, JSON.stringify(slim));
+      } catch {}
+    }
+    function getCachedConvDetail(cid) {
+      if (detailCache[cid]) return detailCache[cid];
+      try {
+        const raw = localStorage.getItem(`vh_det_${cid}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          detailCache[cid] = parsed;
+          return parsed;
+        }
+      } catch {}
+      return null;
     }
     function positionChipThumb(animate = true) {
       const thumb = document.getElementById('chip-thumb');
@@ -1055,12 +1296,19 @@
       if (prev !== view) {
         playEnterAnim(isConv ? convsEl : composeEl, isConv ? 'anim-slide-right' : 'anim-slide-left');
       }
-      if (isConv) {
+      if (!isConv) {
+        document.body.classList.remove('in-chat');
+        stopConvSSE();
+      } else {
         requestAnimationFrame(() => positionChipThumb(false));
         if (activeConvId) {
+          document.body.classList.add('in-chat');
+          startConvSSE(activeConvId);
           void loadConvDetail(activeConvId, false);
         } else {
-          void loadConversations(true);
+          // Instant 0ms paint from memory/SWR cache, refresh silently in background!
+          if (convItems.length) renderConvList(false);
+          void loadConversations(!convItems.length);
         }
       }
       scheduleConvPoll();
@@ -1068,13 +1316,14 @@
     function scheduleConvPoll() {
       if (convPollTimer) clearInterval(convPollTimer);
       convPollTimer = setInterval(() => {
-        if (!token || isSending || isReplying) return;
+        if (!token || isSending) return;
         if (activeView === 'convs' && activeConvId) {
-          void loadConvDetail(activeConvId, false);
+          // When SSE is connected, only run a light 8s ETag safety check; otherwise 2.5s ETag check
+          if (!sseConnected) void loadConvDetail(activeConvId, false);
         } else {
           void loadConversations(false);
         }
-      }, activeView === 'convs' && activeConvId ? 3000 : 8000);
+      }, activeView === 'convs' && activeConvId ? 2500 : 7000);
     }
     function setConvFilter(flt) {
       const changed = convFilter !== flt;
@@ -1163,17 +1412,24 @@
         </div>`;
       }).join('');
     }
-    async function loadConversations(showLoading = false) {
+    async function loadConversations(showLoading = false, forceFresh = false) {
       if (!token) return;
-      if (showLoading) {
+      if (showLoading && !convItems.length) {
         document.getElementById('conv-list').innerHTML = '<p class="muted anim-fade-up" style="padding:14px 0">正在加载…</p>';
       }
       try {
-        const res = await fetch(activeBase + '/api/remote/conversations?limit=50&token=' + encodeURIComponent(token), { headers: authHeaders() });
+        const hdrs = { ...authHeaders() };
+        if (convsEtag && !forceFresh) hdrs['If-None-Match'] = convsEtag;
+        const url = activeBase + '/api/remote/conversations?limit=50' + (forceFresh ? '&fresh=1' : '') + '&token=' + encodeURIComponent(token);
+        const res = await fetch(url, { headers: hdrs });
+        if (res.status === 304) return;
         if (!res.ok) return;
+        const newEtag = res.headers.get('ETag');
+        if (newEtag) convsEtag = newEtag;
         const data = await res.json();
         convItems = Array.isArray(data.conversations) ? data.conversations : [];
         convGroups = Array.isArray(data.groups) ? data.groups : [];
+        saveSwr('convs', { conversations: convItems, groups: convGroups, running_count: data.running_count || 0 });
         const rc = Number(data.running_count || 0);
         const pill = document.getElementById('running-pill');
         if (pill) pill.textContent = rc > 0 ? `${rc} 工作中` : '';
@@ -1185,26 +1441,39 @@
       activeConvId = cid;
       activeConvDetail = null;
       lastMsgSig = '';
+      document.body.classList.add('in-chat');
       document.getElementById('conv-list-view').hidden = true;
       const detailEl = document.getElementById('conv-detail-view');
       detailEl.hidden = false;
       playEnterAnim(detailEl, 'anim-slide-right');
-      setFoldOpen('rename-box', false, 'btn-rename-conv');
-      setFoldOpen('handoff-box', false, 'btn-handoff-conv');
-      const rfi = document.getElementById('reply-file-input');
-      if (rfi) rfi.value = '';
+      toggleWxMenu(false);
+      toggleAttachTray(false);
+      clearReplyFiles();
       setReplyBar(false, 0, 'neutral');
       document.getElementById('reply-status').textContent = '';
-      document.getElementById('msg-stream').innerHTML = '<p class="muted anim-fade-up">正在读取对话内容…</p>';
+
+      // 0ms INSTANT render from cached detail or list item metadata!
+      const cached = getCachedConvDetail(cid);
+      if (cached) {
+        renderConvDetail(cached, true);
+      } else {
+        const meta = convItems.find(c => c.id === cid);
+        document.getElementById('detail-title').textContent = meta ? `${meta.pinned ? '📌 ' : ''}${meta.title || cid}` : '加载中…';
+        document.getElementById('detail-badge').textContent = meta?.running ? '工作中' : '同步中';
+        document.getElementById('msg-stream').innerHTML = '<div class="wx-time">加载历史消息…</div>';
+      }
+      startConvSSE(cid);
       scheduleConvPoll();
-      void loadConvDetail(cid, true);
+      void loadConvDetail(cid, true, true);
     }
     function closeConvDetail() {
+      stopConvSSE();
       activeConvId = '';
       activeConvDetail = null;
       lastMsgSig = '';
-      setFoldOpen('rename-box', false, 'btn-rename-conv');
-      setFoldOpen('handoff-box', false, 'btn-handoff-conv');
+      document.body.classList.remove('in-chat');
+      toggleWxMenu(false);
+      toggleAttachTray(false);
       document.getElementById('conv-detail-view').hidden = true;
       const listEl = document.getElementById('conv-list-view');
       listEl.hidden = false;
@@ -1215,16 +1484,16 @@
     }
     function renderConvDetail(d, scrollToBottom = false) {
       activeConvDetail = d;
+      const dot = document.getElementById('detail-dot');
       const badge = document.getElementById('detail-badge');
       const tone = d.running ? 'warn' : (d.run_state === 'DISPATCH_FAILED' ? 'err' : 'ok');
+      if (dot) dot.dataset.tone = tone;
       badge.textContent = d.running ? '工作中' : (d.run_state === 'DISPATCH_FAILED' ? '异常' : '空闲');
-      badge.dataset.tone = tone;
       const pBadge = document.getElementById('detail-pane-badge');
       if (pBadge) {
         if (d.kind === 'antigravity') {
           pBadge.hidden = false;
-          pBadge.textContent = d.pane_connected ? '直连本会话' : '待侧栏接通';
-          pBadge.dataset.tone = d.pane_connected ? 'ok' : 'warn';
+          pBadge.textContent = d.pane_connected ? ' · 直连本会话' : ' · 待侧栏接通';
         } else {
           pBadge.hidden = true;
         }
@@ -1241,62 +1510,114 @@
         act.textContent = `实时进展：${d.latest_activity}`;
       } else if (d.running) {
         act.hidden = false;
-        act.textContent = 'AI 正在思考与执行中（每 3 秒自动刷新）…';
+        act.textContent = 'AI 正在思考与执行中…';
       } else {
         act.hidden = true;
       }
 
       const stream = document.getElementById('msg-stream');
-      const prevAtBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 60;
+      const prevAtBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 80;
       const msgs = Array.isArray(d.messages) ? d.messages : [];
       const pending = Array.isArray(d.pending_replies) ? d.pending_replies : [];
-      const sig = `${msgs.length}|${msgs.length ? (msgs[msgs.length - 1].text || '').slice(-40) : ''}|q:${pending.map(p => p.reply_id).join(',')}`;
+      const optList = (optimisticReplies[d.id] || []).filter(o => {
+        if (o.reply_id && pending.some(p => p.reply_id === o.reply_id)) return false;
+        const tailUser = msgs.slice(-3).some(m => m.role === 'user' && String(m.text || '').includes(o.user_text));
+        return !tailUser;
+      });
+      optimisticReplies[d.id] = optList;
+
+      const sig = `${msgs.length}|${msgs.length ? (msgs[msgs.length - 1].text || '').slice(-40) : ''}|q:${pending.map(p => p.reply_id).join(',')}|o:${optList.map(o => o.local_id).join(',')}|p:${d.pane_connected ? 1 : 0}`;
       if (sig === lastMsgSig && !scrollToBottom) {
         return;
       }
       const prevCount = lastMsgSig ? Number(lastMsgSig.split('|')[0] || 0) : 0;
       const isInitialRender = !lastMsgSig;
       lastMsgSig = sig;
-      const msgHtml = msgs.map((m, idx) => {
+      const aiShort = (d.harness_name || 'AI').slice(0, 2).toUpperCase();
+
+      let lastTimeMs = 0;
+      const parts = [];
+      for (let idx = 0; idx < msgs.length; idx++) {
+        const m = msgs[idx];
+        const tsMs = m.created_at ? Date.parse(m.created_at) : 0;
+        if (tsMs && (!lastTimeMs || Math.abs(tsMs - lastTimeMs) >= 300000)) {
+          parts.push(`<div class="wx-time">${escAttr(formatWxTime(m.created_at))}</div>`);
+          lastTimeMs = tsMs;
+        }
         const isUser = m.role === 'user';
-        const roleLabel = isUser ? '你' : (d.harness_name || 'AI');
-        const tStr = relTime(m.created_at);
-        const animCls = (isInitialRender && idx >= msgs.length - 4) || (!isInitialRender && idx >= prevCount) ? ' is-new' : '';
-        return `<div class="msg-bubble ${isUser ? 'user' : 'assistant'}${animCls}">
-          <div class="msg-role">${escAttr(roleLabel)}${tStr ? ' · ' + escAttr(tStr) : ''}</div>
-          <div>${escAttr(m.text || '')}</div>
-        </div>`;
-      }).join('');
-      const pendingHtml = pending.map(p => {
+        const animCls = (!isInitialRender && idx >= prevCount) ? ' is-new' : '';
+        const bodyHtml = isUser ? `<p>${escAttr(String(m.text || '').trim()).replace(/\n/g, '<br>')}</p>` : renderChatMd(m.text || '');
+        parts.push(`<div class="wx-row ${isUser ? 'is-user' : 'is-ai'}${animCls}">
+          <div class="wx-avatar">${isUser ? '我' : escAttr(aiShort)}</div>
+          <div class="wx-col">
+            <div class="wx-bubble">${bodyHtml}</div>
+          </div>
+        </div>`);
+      }
+
+      for (const p of pending) {
         const atts = Array.isArray(p.attachments) ? p.attachments : [];
         const attHtml = atts.length
           ? `<div class="att-tags">${atts.map(a => `<span class="att-tag">📎 ${escAttr(a.filename || '附件')}</span>`).join('')}</div>`
           : '';
-        return `<div class="msg-bubble queued is-new">
-          <div class="queued-hdr">
-            <span class="msg-role" style="margin:0;color:var(--warn)">⏳ 排队消息 · ${d.pane_connected ? '即将原位送达' : '待电脑本会话打开「万物协同」侧栏自动送达'}</span>
-            <button type="button" class="sm" onclick="cancelQueuedReply('${escAttr(p.reply_id)}')">撤回</button>
+        const promoteBtn = (!d.pane_connected && d.kind === 'antigravity')
+          ? `<button type="button" class="wx-mini-btn accent" onclick="promoteQueuedReply('${escAttr(p.reply_id)}')">立即续聊</button>`
+          : '';
+        const stateTxt = d.pane_connected ? '⏳ 排队中' : '⏳ 待侧栏接通';
+        parts.push(`<div class="wx-row is-user is-queued is-new">
+          <div class="wx-avatar">我</div>
+          <div class="wx-col">
+            <div class="wx-bubble">
+              <p>${escAttr(String(p.user_text || '').trim()).replace(/\n/g, '<br>')}</p>
+              ${attHtml}
+            </div>
+            <div class="wx-meta-row">
+              <span>${stateTxt}</span>
+              ${promoteBtn}
+              <button type="button" class="wx-mini-btn" onclick="cancelQueuedReply('${escAttr(p.reply_id)}')">撤回</button>
+            </div>
           </div>
-          <div>${escAttr(p.user_text || '')}</div>
-          ${attHtml}
-        </div>`;
-      }).join('');
-      if (!msgHtml && !pendingHtml) {
-        stream.innerHTML = `<p class="muted anim-fade-up">${escAttr(d.summary || '对话刚刚启动，正在等待回复…')}</p>`;
+        </div>`);
+      }
+
+      for (const o of optList) {
+        const attHtml = (o.attNames || []).length
+          ? `<div class="att-tags">${o.attNames.map(n => `<span class="att-tag">📎 ${escAttr(n)}</span>`).join('')}</div>`
+          : '';
+        parts.push(`<div class="wx-row is-user is-sending is-new">
+          <div class="wx-avatar">我</div>
+          <div class="wx-col">
+            <div class="wx-bubble">
+              <p>${escAttr(o.user_text).replace(/\n/g, '<br>')}</p>
+              ${attHtml}
+            </div>
+            <div class="wx-meta-row"><span>${escAttr(o.statusText || '发送中…')}</span></div>
+          </div>
+        </div>`);
+      }
+
+      if (!parts.length) {
+        stream.innerHTML = `<div class="wx-time">${escAttr(d.summary || '对话已就绪，发条消息开始聊天')}</div>`;
       } else {
-        stream.innerHTML = msgHtml + pendingHtml;
+        stream.innerHTML = parts.join('');
       }
       if (scrollToBottom || prevAtBottom) {
         stream.scrollTop = stream.scrollHeight;
       }
     }
-    async function loadConvDetail(cid, scrollToBottom = false) {
+    async function loadConvDetail(cid, scrollToBottom = false, forceFresh = false) {
       if (!token || !cid) return;
       try {
-        const res = await fetch(activeBase + '/api/remote/conversations/' + encodeURIComponent(cid) + '?limit=40&token=' + encodeURIComponent(token), { headers: authHeaders() });
+        const hdrs = { ...authHeaders() };
+        if (detailEtags[cid] && !forceFresh) hdrs['If-None-Match'] = detailEtags[cid];
+        const res = await fetch(activeBase + '/api/remote/conversations/' + encodeURIComponent(cid) + '?limit=40&token=' + encodeURIComponent(token), { headers: hdrs });
+        if (res.status === 304) return;
         if (!res.ok) return;
+        const et = res.headers.get('ETag');
+        if (et) detailEtags[cid] = et;
         const data = await res.json();
         if (data.ok && data.conversation && activeConvId === cid) {
+          cacheConvDetail(cid, data.conversation);
           renderConvDetail(data.conversation, scrollToBottom);
         }
       } catch {}
@@ -1423,38 +1744,78 @@
     }
     async function cancelQueuedReply(replyId) {
       if (!activeConvId || !replyId) return;
-      const st = document.getElementById('reply-status');
+      const cid = activeConvId;
+      // Optimistically remove from view immediately (0ms!)
+      if (activeConvDetail && Array.isArray(activeConvDetail.pending_replies)) {
+        activeConvDetail.pending_replies = activeConvDetail.pending_replies.filter(p => p.reply_id !== replyId);
+        renderConvDetail(activeConvDetail, false);
+      }
       try {
         await fetch(
-          activeBase + '/api/remote/conversations/' + encodeURIComponent(activeConvId) + '/queue/' + encodeURIComponent(replyId) + '/cancel?token=' + encodeURIComponent(token),
+          activeBase + '/api/remote/conversations/' + encodeURIComponent(cid) + '/queue/' + encodeURIComponent(replyId) + '/cancel?token=' + encodeURIComponent(token),
           { method: 'POST', headers: authHeaders() }
         );
-        setStatusMsg(st, '已撤回该排队消息');
-        void loadConvDetail(activeConvId, true);
+        void loadConvDetail(cid, false, true);
       } catch {}
     }
+    async function promoteQueuedReply(replyId) {
+      if (!activeConvId || !replyId) return;
+      const cid = activeConvId;
+      const st = document.getElementById('reply-status');
+      setStatusMsg(st, '正在立即续聊执行…');
+      try {
+        const res = await fetch(
+          activeBase + '/api/remote/conversations/' + encodeURIComponent(cid) + '/queue/' + encodeURIComponent(replyId) + '/promote?token=' + encodeURIComponent(token),
+          {
+            method: 'POST',
+            headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: getSelectedModel() }),
+          }
+        );
+        const data = await res.json();
+        if (res.ok && data.ok && data.new_id) {
+          setStatusMsg(st, '');
+          openConvDetail(data.new_id);
+        } else {
+          setStatusMsg(st, '续聊失败：' + (data.detail || `HTTP ${res.status}`));
+        }
+      } catch (err) {
+        setStatusMsg(st, '续聊失败：' + String(err));
+      }
+    }
     async function sendConvReply() {
-      if (isReplying || !activeConvId) return;
+      if (!activeConvId) return;
+      const cid = activeConvId;
       const inp = document.getElementById('reply-input');
       const fileInp = document.getElementById('reply-file-input');
-      const files = fileInp ? fileInp.files : null;
-      const hasFiles = Boolean(files && files.length > 0);
+      const files = fileInp && fileInp.files ? Array.from(fileInp.files) : [];
+      const hasFiles = files.length > 0;
       const st = document.getElementById('reply-status');
-      const btn = document.getElementById('btn-reply-send');
       const text = inp.value.trim();
-      if (!text && !hasFiles) { setStatusMsg(st, '请输入消息或选择图片/文件'); return; }
+      if (!text && !hasFiles) return;
 
-      isReplying = true;
-      btn.disabled = true;
-      btn.textContent = '发送中…';
-      setReplyBar(true, 0.12, 'neutral');
-      setStatusMsg(st, hasFiles ? '正在压缩并上传图片/文件到本会话…' : '正在发送到当前会话…');
-      const url = activeBase + '/api/remote/conversations/' + encodeURIComponent(activeConvId) + '/reply?token=' + encodeURIComponent(token);
+      // 0ms OPTIMISTIC WECHAT SEND: clear input & render bubble immediately!
+      const localId = 'opt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      const displayText = text || `发送了 ${files.length} 个文件`;
+      const attNames = files.map(f => f.name);
+      const optObj = { local_id: localId, user_text: displayText, attNames, statusText: hasFiles ? '上传中…' : '发送中…' };
+      optimisticReplies[cid] = [...(optimisticReplies[cid] || []), optObj];
+
+      inp.value = '';
+      autoGrowReplyInput(inp);
+      clearReplyFiles();
+      toggleAttachTray(false);
+      setStatusMsg(st, '');
+      if (activeConvDetail && activeConvDetail.id === cid) {
+        renderConvDetail(activeConvDetail, true);
+      }
+
+      const url = activeBase + '/api/remote/conversations/' + encodeURIComponent(cid) + '/reply?token=' + encodeURIComponent(token);
+      const t0 = performance.now();
 
       try {
         let status = 0, ok = false, rawText = '';
         if (!hasFiles) {
-          setReplyBar(true, 0.5, 'neutral');
           const res = await fetch(url, {
             method: 'POST',
             headers: { ...authHeaders(), 'Content-Type': 'application/json' },
@@ -1469,25 +1830,20 @@
           ok = res.ok;
           rawText = await res.text();
         } else {
+          setReplyBar(true, 0.15, 'neutral');
           const doCompress = document.getElementById('reply-compress-img')?.checked !== false;
           const fd = new FormData();
           fd.append('text', text);
           fd.append('model', getSelectedModel());
           fd.append('thinking_effort', document.getElementById('effort-sel').value);
           fd.append('security_level', document.getElementById('sec-sel').value);
-          let totalOrig = 0, totalNew = 0;
           for (let i = 0; i < files.length; i++) {
             const item = doCompress ? await compressImageFile(files[i]) : { blob: files[i], name: files[i].name, origSize: files[i].size, newSize: files[i].size };
-            totalOrig += item.origSize;
-            totalNew += item.newSize;
             fd.append('files', item.blob, item.name);
           }
-          const sizeNote = totalNew < totalOrig
-            ? `${(totalOrig / 1048576).toFixed(1)}MB → ${Math.round(totalNew / 1024)}KB`
-            : `${Math.max(1, Math.round(totalNew / 1024))}KB`;
           const up = await uploadFormWithProgress(url, fd, (pct) => {
-            setReplyBar(true, 0.2 + 0.72 * (pct / 100), 'neutral');
-            setStatusMsg(st, pct < 100 ? `上传附件中 ${pct}%（${sizeNote}）` : '附件已落盘，正在原位发送到本会话…');
+            setReplyBar(true, 0.2 + 0.78 * (pct / 100), 'neutral');
+            optObj.statusText = pct < 100 ? `上传 ${pct}%` : '处理中…';
           });
           status = up.status;
           ok = up.ok;
@@ -1497,23 +1853,38 @@
         let data = {};
         try { data = JSON.parse(rawText); } catch { data = {}; }
         if (ok && data.ok) {
-          inp.value = '';
-          if (fileInp) fileInp.value = '';
-          setReplyBar(true, 1, 'ok');
-          setStatusMsg(st, data.message || (data.status === 'delivered' ? '已原位发送到当前会话' : '已加入本会话排队'));
-          // Always stay right inside the exact same conversation (never jump to a new fork unless explicitly requested)
-          void loadConvDetail(activeConvId, true);
+          const ms = Math.max(1, Math.round(performance.now() - t0));
+          optObj.reply_id = data.reply_id || '';
+          optObj.statusText = data.status === 'delivered' ? `已送达 (${ms}ms)` : `已排队 (${ms}ms)`;
+          setReplyBar(false, 1, 'ok');
+          // Instantly splice confirmed item into local pending list so UI settles in 0ms without waiting for a second GET
+          if (activeConvDetail && activeConvDetail.id === cid) {
+            if (data.status !== 'delivered' && data.reply_id) {
+              const curP = Array.isArray(activeConvDetail.pending_replies) ? activeConvDetail.pending_replies : [];
+              if (!curP.some(p => p.reply_id === data.reply_id)) {
+                activeConvDetail.pending_replies = [...curP, {
+                  reply_id: data.reply_id,
+                  user_text: displayText,
+                  attachments: data.attachments || [],
+                  status: 'queued',
+                }];
+              }
+            }
+            activeConvDetail.pane_connected = Boolean(data.pane_connected);
+            renderConvDetail(activeConvDetail, true);
+          }
+          void loadConvDetail(cid, true, true);
         } else {
+          optimisticReplies[cid] = (optimisticReplies[cid] || []).filter(o => o.local_id !== localId);
           setReplyBar(true, 1, 'err');
           setStatusMsg(st, '发送失败：' + (data.detail || `HTTP ${status}`));
+          if (activeConvDetail && activeConvDetail.id === cid) renderConvDetail(activeConvDetail, false);
         }
       } catch (err) {
+        optimisticReplies[cid] = (optimisticReplies[cid] || []).filter(o => o.local_id !== localId);
         setReplyBar(true, 1, 'err');
         setStatusMsg(st, '发送失败：' + (err && err.message ? err.message : String(err)));
-      } finally {
-        isReplying = false;
-        btn.disabled = false;
-        btn.textContent = '发送到本会话';
+        if (activeConvDetail && activeConvDetail.id === cid) renderConvDetail(activeConvDetail, false);
       }
     }
 

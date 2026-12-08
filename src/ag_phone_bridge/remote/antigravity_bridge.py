@@ -81,6 +81,21 @@ class AntigravityClient:
         self.csrf_token = (csrf_token or os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
         self.project_id = (project_id or os.getenv("ANTIGRAVITY_PROJECT_ID") or "").strip()
         self._config_path = config_path
+        self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_loop: Any = None
+
+    def _get_http_client(self, timeout: float) -> httpx.AsyncClient:
+        import asyncio as _asyncio
+
+        loop = _asyncio.get_running_loop()
+        if self._http_client is None or self._http_client.is_closed or self._http_loop is not loop:
+            self._http_client = httpx.AsyncClient(
+                timeout=timeout,
+                trust_env=False,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60.0),
+            )
+            self._http_loop = loop
+        return self._http_client
 
     def _reload_from_config(self) -> bool:
         if not self._config_path or not self._config_path.exists():
@@ -119,13 +134,13 @@ class AntigravityClient:
         for attempt in range(2):
             url = f"http://{self.ls_address}/product.v1.ConversationService/{method}"
             try:
-                async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-                    resp = await client.post(url, headers=self._headers(), json=body)
-                    if resp.status_code in (401, 403) and attempt == 0 and self._reload_from_config():
-                        continue
-                    if resp.status_code >= 400:
-                        raise RuntimeError(f"Antigravity {method} HTTP {resp.status_code}: {resp.text[:300]}")
-                    return resp.json()
+                client = self._get_http_client(timeout)
+                resp = await client.post(url, headers=self._headers(), json=body, timeout=timeout)
+                if resp.status_code in (401, 403) and attempt == 0 and self._reload_from_config():
+                    continue
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"Antigravity {method} HTTP {resp.status_code}: {resp.text[:300]}")
+                return resp.json()
             except httpx.HTTPError:
                 if attempt == 0 and self._reload_from_config():
                     continue
@@ -201,6 +216,9 @@ def _clean_user_transcript_text(raw: str) -> str:
     return txt.strip()
 
 
+_TRANSCRIPT_CACHE: Dict[Tuple[str, int, int, int], Dict[str, Any]] = {}
+
+
 def read_antigravity_transcript(
     conversation_id: str,
     *,
@@ -223,9 +241,15 @@ def read_antigravity_transcript(
 
     messages: List[Dict[str, Any]] = []
     latest_activity = ""
+    cache_key: Optional[Tuple[str, int, int, int]] = None
     try:
+        st = t_path.stat()
+        size = st.st_size
+        cache_key = (str(t_path), int(st.st_mtime_ns), int(size), int(limit))
+        cached = _TRANSCRIPT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
         # Read tail bounded to ~2MB for fast <5ms mobile refresh even on long sessions
-        size = t_path.stat().st_size
         with open(t_path, "rb") as f:
             if size > 2_000_000:
                 f.seek(size - 2_000_000)
@@ -269,11 +293,16 @@ def read_antigravity_transcript(
         elif rtype == "GENERIC" and row.get("status") == "RUNNING":
             latest_activity = latest_activity or "后台工具执行中…"
 
-    return {
+    result = {
         "messages": messages[-limit:],
         "latest_activity": latest_activity,
         "transcript_path": str(t_path),
     }
+    if cache_key is not None:
+        if len(_TRANSCRIPT_CACHE) > 96:
+            _TRANSCRIPT_CACHE.clear()
+        _TRANSCRIPT_CACHE[cache_key] = result
+    return result
 
 
 class RemoteAntigravityBridge:
@@ -296,6 +325,10 @@ class RemoteAntigravityBridge:
         self.reply_queue_path = self.state_dir / "in_session_replies.json"
         self.aux_panes_path = self.state_dir / "aux_panes.json"
         self._job_reply_locks: Dict[str, Any] = {}
+        self._proj_maps_cache: Optional[Tuple[float, Dict[str, str], Dict[str, str]]] = None
+        self._conv_list_cache: Dict[Tuple[int, bool], Tuple[float, Dict[str, Any]]] = {}
+        self._conv_meta_cache: Dict[str, Dict[str, Any]] = {}
+        self._conv_refresh_inflight: Dict[Tuple[int, bool], Any] = {}
 
         persisted = self._load_config()
         resolved_sandbox = sandbox_root
@@ -399,6 +432,8 @@ class RemoteAntigravityBridge:
         if self.custom_harness_cmd:
             payload["custom_harness_cmd"] = self.custom_harness_cmd
         self.cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._proj_maps_cache = None
+        self._conv_list_cache.clear()
         try:
             os.chmod(self.cfg_path, 0o600)
         except Exception:
@@ -751,6 +786,7 @@ class RemoteAntigravityBridge:
         )
         self._jobs[job_id] = rec
         self._save_jobs()
+        self.invalidate_conv_cache()
         try:
             self.power_mgr.notify_work_started(job_id)
         except Exception:
@@ -903,6 +939,9 @@ class RemoteAntigravityBridge:
         return found
 
     def _project_maps(self) -> Tuple[Dict[str, str], Dict[str, str]]:
+        now = time.monotonic()
+        if self._proj_maps_cache is not None and (now - self._proj_maps_cache[0]) < 30.0:
+            return self._proj_maps_cache[1], self._proj_maps_cache[2]
         name_map: Dict[str, str] = {}
         path_map: Dict[str, str] = {}
         for item in self._load_antigravity_projects():
@@ -918,7 +957,12 @@ class RemoteAntigravityBridge:
                     name_map[pid] = str(p["name"])
                 if p.get("path"):
                     path_map[pid] = str(p["path"])
+        self._proj_maps_cache = (now, name_map, path_map)
         return name_map, path_map
+
+    def invalidate_conv_cache(self) -> None:
+        self._conv_list_cache.clear()
+        self._proj_maps_cache = None
 
     def _project_name_map(self) -> Dict[str, str]:
         return self._project_maps()[0]
@@ -1142,13 +1186,45 @@ class RemoteAntigravityBridge:
             staged.append(rec_file)
         return staged, ocr_blocks
 
+    def _overlay_live_queue_meta(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Overlay zero-latency live `pane_connected` & `pending_count` onto a cached conversation list."""
+        connected_convs = self.get_connected_pane_convs()
+        pending_by_conv: Dict[str, int] = {}
+        for p_it in self.list_pending_replies():
+            c_key = str(p_it.get("conv_id") or "")
+            pending_by_conv[c_key] = pending_by_conv.get(c_key, 0) + 1
+        for it in payload.get("conversations") or []:
+            cid = str(it.get("id") or "")
+            if it.get("kind") == "antigravity":
+                it["pane_connected"] = cid in connected_convs
+                it["pending_count"] = pending_by_conv.get(cid, 0)
+        return payload
+
     async def list_live_conversations(
         self,
         limit: int = 50,
         include_archived: bool = False,
         brain_root: Optional[Path] = None,
+        fresh: bool = False,
     ) -> Dict[str, Any]:
-        """List active & recent conversations grouped by desktop project/folder and ordered chronologically by chat time."""
+        """List active & recent conversations grouped by desktop project/folder with sub-ms SWR caching."""
+        import asyncio as _asyncio
+
+        cache_key = (int(limit), bool(include_archived))
+        now = time.monotonic()
+        cached_entry = self._conv_list_cache.get(cache_key)
+        if not fresh and brain_root is None and cached_entry is not None:
+            age = now - cached_entry[0]
+            if age < 2.0:
+                return self._overlay_live_queue_meta(cached_entry[1])
+            if age < 20.0:
+                # Stale-while-revalidate: serve instantly in <0.5ms and refresh asynchronously!
+                if cache_key not in self._conv_refresh_inflight or self._conv_refresh_inflight[cache_key].done():
+                    self._conv_refresh_inflight[cache_key] = _asyncio.create_task(
+                        self.list_live_conversations(limit=limit, include_archived=include_archived, fresh=True)
+                    )
+                return self._overlay_live_queue_meta(cached_entry[1])
+
         proj_names, proj_paths = self._project_maps()
         connected_convs = self.get_connected_pane_convs()
         pending_all = self.list_pending_replies()
@@ -1287,12 +1363,18 @@ class RemoteAntigravityBridge:
         groups.sort(key=lambda g: (0 if g["folder_key"] == "__outside__" else 1, g["latest_updated_at"]), reverse=True)
 
         running_count = sum(1 for x in sliced if x["running"])
-        return {
+        result = {
             "conversations": sliced,
             "groups": groups,
             "running_count": running_count,
             "total": len(sliced),
         }
+        for it in sliced:
+            if it.get("kind") == "antigravity":
+                self._conv_meta_cache[str(it["id"])] = dict(it)
+        if brain_root is None:
+            self._conv_list_cache[cache_key] = (time.monotonic(), result)
+        return result
 
     async def get_conversation_detail(
         self,
@@ -1561,7 +1643,19 @@ class RemoteAntigravityBridge:
             }
 
         # 2. Antigravity conversation: stage files cleanly + deliver DIRECTLY into THIS conversation (queue if running, publish if idle!)
-        detail = await self.get_conversation_detail(raw_id, limit=8, brain_root=brain_root)
+        cached_meta = self._conv_meta_cache.get(raw_id)
+        if cached_meta is not None and not force_new_conversation and brain_root is None:
+            detail: Dict[str, Any] = {
+                "id": str(cached_meta.get("id") or raw_id),
+                "title": str(cached_meta.get("title") or raw_id[:8]),
+                "project_id": str(cached_meta.get("project_id") or ""),
+                "environment_id": str(cached_meta.get("environment_id") or ""),
+                "project_path": str(cached_meta.get("folder_path") or ""),
+                "running": bool(cached_meta.get("running")),
+                "run_state": str(cached_meta.get("run_state") or "RUN_STATE_RUNNING"),
+            }
+        else:
+            detail = await self.get_conversation_detail(raw_id, limit=8, brain_root=brain_root)
         cid = str(detail.get("id") or raw_id)
         proj_path = str(detail.get("project_path") or "").strip()
         if proj_path and Path(proj_path).is_dir():
@@ -1596,6 +1690,7 @@ class RemoteAntigravityBridge:
             )
             new_cid = str(conv.get("id") or "")
             st = conv.get("state") or {}
+            self.invalidate_conv_cache()
             return {
                 "ok": True,
                 "kind": "antigravity",
@@ -1616,27 +1711,30 @@ class RemoteAntigravityBridge:
             delivery_text=delivery_text,
             attachments=staged,
         )
+        self.invalidate_conv_cache()
         try:
             self.power_mgr.notify_work_started(f"ag_{cid}")
         except Exception:
             pass
 
-        # Wait briefly (up to wait_delivery_seconds) for the open `万物协同` aux_pane to deliver immediately via `app.sendMessage()`
-        deadline = time.monotonic() + max(0.0, float(wait_delivery_seconds))
+        # Fast non-blocking wait: ONLY wait (up to 0.7s @ 20ms) when an aux_pane is actually connected!
+        # When no aux_pane is connected, return IMMEDIATELY in <5ms instead of stalling 2.5s.
         delivered = False
-        while time.monotonic() < deadline:
-            cur = self.get_reply_status(queued_item["reply_id"])
-            if cur and cur.get("status") == "delivered":
-                delivered = True
-                break
-            await _asyncio.sleep(0.1)
+        if self.is_aux_pane_connected(cid) and wait_delivery_seconds > 0:
+            deadline = time.monotonic() + min(0.8, max(0.0, float(wait_delivery_seconds)))
+            while time.monotonic() < deadline:
+                cur = self.get_reply_status(queued_item["reply_id"])
+                if cur and cur.get("status") == "delivered":
+                    delivered = True
+                    break
+                await _asyncio.sleep(0.02)
 
         was_running = bool(detail.get("running"))
         pane_live = delivered or self.is_aux_pane_connected(cid)
         if delivered:
             msg_hint = "已加入本会话排队消息（当前轮次完成后自动执行）" if was_running else "已直接发布到当前会话"
         else:
-            msg_hint = "已在本会话排队等待送达（在电脑该会话右侧打开「万物协同」侧栏即自动原位发送，不会另开新对话）"
+            msg_hint = "已在本会话排队等待送达（若未打开该会话右侧「万物协同」侧栏，可点消息下方「立即续聊」直接执行）"
         return {
             "ok": True,
             "kind": "antigravity",
@@ -1652,6 +1750,42 @@ class RemoteAntigravityBridge:
             "attachments": staged,
             "message": msg_hint,
             "run_state": detail.get("run_state") or "RUN_STATE_RUNNING",
+        }
+
+    async def promote_queued_reply(
+        self,
+        conv_id: str,
+        reply_id: str,
+        *,
+        model: str = "default",
+    ) -> Dict[str, Any]:
+        """Promote a stuck queued reply into an immediate Antigravity follow-up conversation on user tap."""
+        item = self.get_reply_status(reply_id)
+        if not item or str(item.get("conv_id") or "") != conv_id:
+            raise KeyError(f"未找到排队消息：{reply_id}")
+        detail = await self.get_conversation_detail(conv_id, limit=4)
+        orig_title = detail.get("title") or conv_id[:8]
+        prompt = (
+            f"{item.get('delivery_text') or item.get('user_text') or ''}\n\n"
+            f"> 承接原对话：[{orig_title}](conversation://{conv_id})（ID: `{conv_id}`）\n"
+        )
+        conv = await self.ag_client.create_conversation(
+            prompt_text=prompt,
+            title=f"💬 续：{orig_title}"[:60],
+            model=model or "default",
+            tags=["remote-phone", "mobile-reply", f"reply-to:{conv_id}"],
+            project_id=detail.get("project_id") or None,
+            environment_id=detail.get("environment_id") or None,
+        )
+        self.cancel_pending_reply(conv_id, reply_id)
+        self.invalidate_conv_cache()
+        new_cid = str(conv.get("id") or "")
+        return {
+            "ok": True,
+            "conversation_id": new_cid,
+            "new_id": new_cid,
+            "original_id": conv_id,
+            "reply_id": reply_id,
         }
 
     async def modify_conversation(
@@ -1687,6 +1821,7 @@ class RemoteAntigravityBridge:
         if not ann:
             raise ValueError("未提供要修改的字段（title / pinned / starred / archived）。")
         updated = await self.ag_client.update_conversation(raw_id, ann)
+        self.invalidate_conv_cache()
         u_ann = updated.get("annotations") or {}
         u_st = updated.get("state") or {}
         return {

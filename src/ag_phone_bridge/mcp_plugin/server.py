@@ -1226,9 +1226,14 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         bound_conv_id: str = "",
         can_send: bool = True,
         include_conversations: bool = False,
+        wait_ms: int = 0,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
-        """Heartbeat from an Antigravity `aux_pane` MCP App and atomically claim the next mobile reply for `app.sendMessage()`."""
+        """Heartbeat from an Antigravity `aux_pane` MCP App and atomically claim the next mobile reply for `app.sendMessage()`.
+
+        Supports optional `wait_ms` long-polling (up to 12000ms) checking `.harness/in_session_replies.json`
+        mtime every 35ms for near-instant (<40ms) mobile-to-conversation delivery!
+        """
         br = _get_bridge(workspace_root)
         cid = (bound_conv_id or "").strip()
         conv_opts: List[Dict[str, Any]] = []
@@ -1252,8 +1257,34 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
                 pass
 
         claimed = br.claim_pending_reply(pane_id=pane_id, bound_conv_id=cid) if can_send else None
+        # Long-poll wakeup: wake within ~35ms the instant a phone message lands!
+        if claimed is None and can_send and wait_ms > 0 and not include_conversations:
+            cap_s = min(12.0, max(0.0, float(wait_ms) / 1000.0))
+            deadline = time.monotonic() + cap_s
+            last_hb = time.monotonic()
+            q_path = br.reply_queue_path
+            try:
+                last_mt = int(q_path.stat().st_mtime_ns) if q_path.exists() else 0
+            except OSError:
+                last_mt = 0
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.035)
+                try:
+                    cur_mt = int(q_path.stat().st_mtime_ns) if q_path.exists() else 0
+                except OSError:
+                    cur_mt = 0
+                if cur_mt != last_mt:
+                    last_mt = cur_mt
+                    claimed = br.claim_pending_reply(pane_id=pane_id, bound_conv_id=cid)
+                    if claimed is not None:
+                        break
+                now_m = time.monotonic()
+                if (now_m - last_hb) >= 4.0:
+                    last_hb = now_m
+                    br.register_aux_pane(pane_id=pane_id, bound_conv_id=cid, can_send=True)
+
         pending_cnt = len(br.list_pending_replies(cid)) if cid else 0
-        rec_poll_ms = 700 if (claimed or pending_cnt > 0) else br.power_mgr.recommended_poll_ms_fast()
+        rec_poll_ms = 60 if (claimed or pending_cnt > 0) else br.power_mgr.recommended_poll_ms_fast()
         payload: Dict[str, Any] = {
             "ok": True,
             "bound_conv_id": cid,

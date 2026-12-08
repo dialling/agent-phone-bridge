@@ -4,17 +4,20 @@ import asyncio
 import base64
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from ag_phone_bridge.remote.android_builder import (
     build_android_http_shortcuts_json,
@@ -105,6 +108,7 @@ def create_remote_app(
     mobile_html_path = Path(__file__).parent / "mobile.html"
 
     app = FastAPI(title="Agent Phone Bridge Remote Gateway", version="0.2.0")
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -115,10 +119,31 @@ def create_remote_app(
     app.state.bridge = remote_bridge
     app.state.asr = asr
     app.state.power_watchdog_task = None
+    mobile_html_cache: Dict[str, Any] = {"mtime_ns": 0, "html": ""}
+
+    def _get_mobile_html() -> str:
+        try:
+            mt = mobile_html_path.stat().st_mtime_ns
+            if mobile_html_cache["html"] and mobile_html_cache["mtime_ns"] == mt:
+                return str(mobile_html_cache["html"])
+            content = mobile_html_path.read_text(encoding="utf-8")
+            mobile_html_cache["mtime_ns"] = mt
+            mobile_html_cache["html"] = content
+            return content
+        except Exception:
+            return mobile_html_path.read_text(encoding="utf-8")
 
     @app.on_event("startup")
     async def _start_power_watchdog() -> None:
         power_mgr.register_gateway_pid(os.getpid())
+
+        async def _warm_convs() -> None:
+            try:
+                await remote_bridge.list_live_conversations(limit=50, fresh=True)
+            except Exception:
+                pass
+
+        asyncio.create_task(_warm_convs())
 
         async def _loop() -> None:
             delay = 2.0
@@ -160,8 +185,8 @@ def create_remote_app(
     @app.get("/mobile", response_class=HTMLResponse)
     async def serve_mobile() -> HTMLResponse:
         return HTMLResponse(
-            mobile_html_path.read_text(encoding="utf-8"),
-            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            _get_mobile_html(),
+            headers={"Cache-Control": "no-cache"},
         )
 
     @app.get("/api/remote/health")
@@ -458,30 +483,124 @@ def create_remote_app(
     async def list_remote_conversations(
         limit: int = Query(default=50, ge=1, le=80),
         include_archived: bool = Query(default=False),
+        fresh: bool = Query(default=False),
+        if_none_match: Optional[str] = Header(default=None),
         token: Optional[str] = Query(default=None),
         authorization: Optional[str] = Header(default=None),
         x_vh_token: Optional[str] = Header(default=None),
-    ) -> Dict[str, Any]:
+    ) -> Response:
         _require_auth(token, authorization, x_vh_token)
-        data = await remote_bridge.list_live_conversations(limit=limit, include_archived=include_archived)
-        return {"ok": True, **data}
+        data = await remote_bridge.list_live_conversations(
+            limit=limit,
+            include_archived=include_archived,
+            fresh=fresh,
+        )
+        payload = {"ok": True, **data}
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = f'"{hashlib.md5(raw).hexdigest()}"'
+        if if_none_match and if_none_match.strip() == etag:
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(content=raw, media_type="application/json", headers={"ETag": etag, "Cache-Control": "no-cache"})
 
     @app.get("/api/remote/conversations/{conv_id}")
     async def get_remote_conversation_detail(
         conv_id: str,
         limit: int = Query(default=40, ge=1, le=120),
+        if_none_match: Optional[str] = Header(default=None),
         token: Optional[str] = Query(default=None),
         authorization: Optional[str] = Header(default=None),
         x_vh_token: Optional[str] = Header(default=None),
-    ) -> Dict[str, Any]:
+    ) -> Response:
         _require_auth(token, authorization, x_vh_token)
         try:
             detail = await remote_bridge.get_conversation_detail(conv_id, limit=limit)
-            return {"ok": True, "conversation": detail}
+            payload = {"ok": True, "conversation": detail}
+            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            etag = f'"{hashlib.md5(raw).hexdigest()}"'
+            if if_none_match and if_none_match.strip() == etag:
+                return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+            return Response(content=raw, media_type="application/json", headers={"ETag": etag, "Cache-Control": "no-cache"})
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/remote/conversations/{conv_id}/events")
+    async def stream_remote_conversation_events(
+        conv_id: str,
+        request: Request,
+        limit: int = Query(default=40, ge=1, le=120),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> StreamingResponse:
+        """Ultra-low-latency SSE push stream for live conversation replies, tool progress, and queue delivery."""
+        _require_auth(token, authorization, x_vh_token)
+        brain_transcript = (
+            Path.home() / ".gemini" / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+        )
+
+        def _stat_sig() -> Tuple[int, int, int, int]:
+            def _m(p: Path) -> int:
+                try:
+                    return int(p.stat().st_mtime_ns)
+                except OSError:
+                    return 0
+
+            def _sz(p: Path) -> int:
+                try:
+                    return int(p.stat().st_size)
+                except OSError:
+                    return 0
+
+            return (
+                _m(brain_transcript),
+                _sz(brain_transcript),
+                _m(remote_bridge.reply_queue_path),
+                _m(remote_bridge.aux_panes_path),
+            )
+
+        async def _gen() -> AsyncIterator[bytes]:
+            last_hash = ""
+            last_fs = (-1, -1, -1, -1)
+            last_ping = time.monotonic()
+            last_full_check = 0.0
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    now = time.monotonic()
+                    fs_now = _stat_sig()
+                    # Check immediately whenever transcript/queue/pane files change, or every 2.5s for run_state
+                    if fs_now != last_fs or (now - last_full_check) >= 2.5:
+                        last_fs = fs_now
+                        last_full_check = now
+                        try:
+                            detail = await remote_bridge.get_conversation_detail(conv_id, limit=limit)
+                            raw = json.dumps({"ok": True, "conversation": detail}, ensure_ascii=False, separators=(",", ":"))
+                            h = hashlib.md5(raw.encode("utf-8")).hexdigest()
+                            if h != last_hash:
+                                last_hash = h
+                                yield f"event: update\ndata: {raw}\n\n".encode("utf-8")
+                                last_ping = now
+                        except Exception:
+                            pass
+                    if (now - last_ping) >= 14.0:
+                        last_ping = now
+                        yield b": ping\n\n"
+                    await asyncio.sleep(0.18)
+            except asyncio.CancelledError:
+                return
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.post("/api/remote/conversations/{conv_id}/reply")
     async def reply_remote_conversation(
@@ -550,6 +669,29 @@ def create_remote_app(
         _require_auth(token, authorization, x_vh_token)
         ok = remote_bridge.cancel_pending_reply(conv_id, reply_id)
         return {"ok": ok, "reply_id": reply_id}
+
+    @app.post("/api/remote/conversations/{conv_id}/queue/{reply_id}/promote")
+    async def promote_remote_queued_reply(
+        conv_id: str,
+        reply_id: str,
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        model = "default"
+        try:
+            body = await request.json()
+            model = str(body.get("model") or "default").strip()
+        except Exception:
+            pass
+        try:
+            return await remote_bridge.promote_queued_reply(conv_id, reply_id, model=model)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.patch("/api/remote/conversations/{conv_id}")
     @app.post("/api/remote/conversations/{conv_id}/update")
