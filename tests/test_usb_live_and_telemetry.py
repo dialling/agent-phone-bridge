@@ -90,7 +90,11 @@ async def test_live_stream_manager_continuous_android_video_session(tmp_path: Pa
     sess = await mgr.start_stream(fps=12.0, max_width=360, record_video=True, ocr_timeline=False)
     assert sess.status == "streaming"
 
-    await asyncio.sleep(0.35)
+    for _ in range(40):
+        await asyncio.sleep(0.05)
+        st_cur = mgr.get_status(sess.session_id, include_preview_b64=False)
+        if st_cur.get("frame_count", 0) >= 2:
+            break
     status = mgr.get_status(sess.session_id, include_preview_b64=True)
     assert status["active"] is True
     assert status["preview_data_uri"].startswith("data:image/jpeg;base64,")

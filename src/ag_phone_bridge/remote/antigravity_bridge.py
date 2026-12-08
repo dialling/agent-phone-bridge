@@ -328,6 +328,7 @@ class RemoteAntigravityBridge:
         self._proj_maps_cache: Optional[Tuple[float, Dict[str, str], Dict[str, str]]] = None
         self._conv_list_cache: Dict[Tuple[int, bool], Tuple[float, Dict[str, Any]]] = {}
         self._conv_meta_cache: Dict[str, Dict[str, Any]] = {}
+        self._conv_rpc_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._conv_refresh_inflight: Dict[Tuple[int, bool], Any] = {}
 
         persisted = self._load_config()
@@ -962,6 +963,7 @@ class RemoteAntigravityBridge:
 
     def invalidate_conv_cache(self) -> None:
         self._conv_list_cache.clear()
+        self._conv_rpc_cache.clear()
         self._proj_maps_cache = None
 
     def _project_name_map(self) -> Dict[str, str]:
@@ -1426,10 +1428,19 @@ class RemoteAntigravityBridge:
                 "messages": msgs[-limit:],
             }
 
-        # Antigravity conversation
+        # Antigravity conversation: cache GetConversation RPC for 1.5s while ALWAYS reading mtime-cached transcript + live queue/pane!
         if not (self.ag_client.is_configured or self.ag_client._reload_from_config()):
             raise RuntimeError("未连接到本地 Antigravity。")
-        conv = await self.ag_client.get_conversation(raw_id)
+        now_m = time.monotonic()
+        rpc_hit = self._conv_rpc_cache.get(raw_id) if brain_root is None else None
+        if rpc_hit is not None and (now_m - rpc_hit[0]) < 1.5:
+            conv = rpc_hit[1]
+        else:
+            conv = await self.ag_client.get_conversation(raw_id)
+            if brain_root is None:
+                if len(self._conv_rpc_cache) > 64:
+                    self._conv_rpc_cache.clear()
+                self._conv_rpc_cache[raw_id] = (now_m, conv)
         meta = conv.get("metadata") or {}
         ann = conv.get("annotations") or {}
         st = conv.get("state") or {}

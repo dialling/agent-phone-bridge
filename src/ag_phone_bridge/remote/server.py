@@ -120,6 +120,34 @@ def create_remote_app(
     app.state.asr = asr
     app.state.power_watchdog_task = None
     mobile_html_cache: Dict[str, Any] = {"mtime_ns": 0, "html": ""}
+    health_cache: Dict[str, Any] = {"ts": 0.0, "payload": None}
+
+    def _invalidate_health_cache() -> None:
+        health_cache["ts"] = 0.0
+        health_cache["payload"] = None
+
+    def _compute_health() -> Dict[str, Any]:
+        import platform as _platform
+
+        harnesses_info = remote_bridge.list_harnesses()
+        any_ready = any(bool(h.get("available")) for h in harnesses_info["harnesses"])
+        m_name = get_machine_name()
+        m_id = hashlib.sha256(f"{m_name}|{remote_bridge.sandbox_root}".encode("utf-8")).hexdigest()[:10]
+        return {
+            "ok": True,
+            "machine_name": m_name,
+            "machine_id": m_id,
+            "platform": f"{_platform.system()} {_platform.machine()}",
+            "workspace_root": str(remote_bridge.workspace_root),
+            "sandbox_root": str(remote_bridge.sandbox_root),
+            "antigravity_connected": remote_bridge.ag_client.is_configured,
+            "any_harness_ready": any_ready,
+            "default_harness": harnesses_info["default_harness"],
+            "harnesses": harnesses_info["harnesses"],
+            "project_id": remote_bridge.ag_client.project_id,
+            "lan_ip": get_lan_ip(),
+            "keep_awake": power_mgr.status(),
+        }
 
     def _get_mobile_html() -> str:
         try:
@@ -139,6 +167,8 @@ def create_remote_app(
 
         async def _warm_convs() -> None:
             try:
+                health_cache["payload"] = await asyncio.to_thread(_compute_health)
+                health_cache["ts"] = time.monotonic()
                 await remote_bridge.list_live_conversations(limit=50, fresh=True)
             except Exception:
                 pass
@@ -196,27 +226,15 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
-        import platform as _platform
-
-        harnesses_info = remote_bridge.list_harnesses()
-        any_ready = any(bool(h.get("available")) for h in harnesses_info["harnesses"])
-        m_name = get_machine_name()
-        m_id = hashlib.sha256(f"{m_name}|{remote_bridge.sandbox_root}".encode("utf-8")).hexdigest()[:10]
-        return {
-            "ok": True,
-            "machine_name": m_name,
-            "machine_id": m_id,
-            "platform": f"{_platform.system()} {_platform.machine()}",
-            "workspace_root": str(remote_bridge.workspace_root),
-            "sandbox_root": str(remote_bridge.sandbox_root),
-            "antigravity_connected": remote_bridge.ag_client.is_configured,
-            "any_harness_ready": any_ready,
-            "default_harness": harnesses_info["default_harness"],
-            "harnesses": harnesses_info["harnesses"],
-            "project_id": remote_bridge.ag_client.project_id,
-            "lan_ip": get_lan_ip(),
-            "keep_awake": power_mgr.status(),
-        }
+        now_m = time.monotonic()
+        cached = health_cache.get("payload")
+        if cached is not None and (now_m - float(health_cache.get("ts") or 0.0)) < 3.0:
+            if cached.get("project_id") == remote_bridge.ag_client.project_id and cached.get("default_harness") == remote_bridge.default_harness:
+                return cached
+        payload = await asyncio.to_thread(_compute_health)
+        health_cache["payload"] = payload
+        health_cache["ts"] = time.monotonic()
+        return payload
 
     @app.get("/api/remote/power")
     async def get_remote_power(
@@ -235,6 +253,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         action = str(body.get("action") or "").strip().lower()
         gui_ready = bool(body["gui_ready"]) if "gui_ready" in body and body["gui_ready"] is not None else None
@@ -286,6 +305,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         hid = str(body.get("harness") or body.get("default_harness") or "").strip()
         custom_cmd = body.get("custom_harness_cmd")
@@ -320,6 +340,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         raw_name = str(body.get("name") or "").strip()
         try:
@@ -341,6 +362,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         pid = str(body.get("project_id") or "").strip()
         sb = Path(str(body["sandbox_root"])) if body.get("sandbox_root") else None
@@ -703,6 +725,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         try:
             return await remote_bridge.modify_conversation(
@@ -728,6 +751,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         target_harness = str(body.get("target_harness") or body.get("harness") or "").strip()
         instruction = str(body.get("instruction") or body.get("text") or "").strip()
@@ -769,6 +793,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         target_harness = str(body.get("target_harness") or body.get("harness") or "").strip()
         task = str(body.get("task") or body.get("instruction") or body.get("text") or "").strip()
@@ -951,6 +976,7 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
         body = await request.json()
         text = str(body.get("text") or body.get("instruction") or "").strip()
         uploaded: List[Tuple[str, bytes]] = []
