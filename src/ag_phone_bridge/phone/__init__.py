@@ -5,6 +5,11 @@ from .ios_screen_ocr import (
     ocr_image_async,
     ocr_image_sync,
 )
+from .live_stream import (
+    FrameStreamRecorder,
+    LiveStreamSession,
+    PhoneLiveStreamManager,
+)
 from .usb_bridge import (
     PhoneDeviceInfo,
     PhoneFileEntry,
@@ -14,8 +19,11 @@ from .usb_bridge import (
 )
 
 __all__ = [
+    "FrameStreamRecorder",
+    "LiveStreamSession",
     "PhoneDeviceInfo",
     "PhoneFileEntry",
+    "PhoneLiveStreamManager",
     "PulledFileResult",
     "USBPhoneBridge",
     "USBPhoneError",

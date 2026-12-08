@@ -129,6 +129,14 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         os.environ.setdefault("AG_PHONE_WORKSPACE_ROOT", str(default_workspace_root.resolve()))
 
     phone = USBPhoneBridge()
+    stream_mgr_holder: Dict[str, Any] = {"mgr": None}
+
+    def _get_stream_mgr() -> Any:
+        if stream_mgr_holder["mgr"] is None:
+            from ag_phone_bridge.phone.live_stream import PhoneLiveStreamManager
+
+            stream_mgr_holder["mgr"] = PhoneLiveStreamManager(phone)
+        return stream_mgr_holder["mgr"]
 
     # In-memory caches for <1ms zero-I/O panel open + SSR boot injection
     html_cache: Dict[str, Any] = {"path": "", "mtime_ns": 0, "content": ""}
@@ -503,6 +511,205 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             return _result(txt, pulled.to_dict())
         except (USBPhoneError, TaskFolderError) as exc:
             return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="phone_live_stream",
+        title="Type-C 手机实时连贯演示视频流（开始/查看/停止）",
+        description=(
+            "Control a continuous real-time USB Type-C video stream of the connected iPhone or Android screen "
+            "(hardware CoreMediaIO H.264 MP4 + live JPEG stream + continuous deduplicated OCR timeline). "
+            "action: 'start' | 'status' | 'stop'. While streaming, call 'status' anytime to read the continuous screen-change timeline; "
+            "call 'stop' to finalize `live.mp4` so you can watch the full continuous demo video via read_file."
+        ),
+    )
+    async def phone_live_stream(
+        action: str = "status",
+        fps: float = 10.0,
+        max_width: int = 720,
+        record_video: bool = True,
+        ocr_timeline: bool = True,
+        serial: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> types.CallToolResult:
+        mgr = _get_stream_mgr()
+        act = (action or "status").strip().lower()
+        try:
+            if act == "start":
+                sess = await mgr.start_stream(
+                    serial=serial,
+                    fps=fps,
+                    max_width=max_width,
+                    record_video=record_video,
+                    ocr_timeline=ocr_timeline,
+                )
+                data = mgr.get_status(sess.session_id, include_preview_b64=False)
+                txt = (
+                    f"已开启 Type-C 实时连贯视频流（会话 `{sess.session_id}`，设备：{sess.device.get('model')}，"
+                    f"{sess.fps} FPS，连续视频：`{sess.video_path}`，文字时间线：`{sess.timeline_md_path}`）。"
+                )
+                return _result(txt, {"ok": True, **data})
+            if act == "stop":
+                sess = await mgr.stop_stream()
+                if sess is None:
+                    return _result("当前没有运行中的实时视频流。", {"ok": True, "active": False, "session": None})
+                data = mgr.get_status(sess.session_id, include_preview_b64=False, max_timeline=50)
+                txt = (
+                    f"已结束实时视频录制（时长 {sess.elapsed_seconds}s，总帧数 {sess.frame_count}，"
+                    f"画面变化关键帧 {sess.keyframe_count}）。\n"
+                    f"- 连续演示视频：`{sess.video_path}`（可直接用 read_file 观看连贯视频）\n"
+                    f"- 连续文字时间线：`{sess.timeline_md_path}`"
+                )
+                return _result(txt, {"ok": True, **data})
+
+            data = mgr.get_status(session_id, include_preview_b64=False, max_timeline=30)
+            s = data.get("session")
+            if not s:
+                return _result("当前未开启实时视频流（可用 action='start' 或 phone_watch_live_video 启动）。", {"ok": True, **data})
+            txt = (
+                f"实时视频流 [{s['status']}]：已录制 {s['elapsed_seconds']}s / {s['frame_count']} 帧 / "
+                f"{s['keyframe_count']} 个变化关键帧（时间线：{s['timeline_md_path']}，视频：{s['video_path']}）"
+            )
+            return _result(txt, {"ok": True, **data})
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="phone_watch_live_video",
+        title="连贯观看手机 Type-C 实时演示视频（N 秒）",
+        description=(
+            "Continuously watch and record the USB Type-C phone screen for `duration_seconds` (default 10s, 2–120s) "
+            "as a smooth real H.264 `.mp4` video plus a continuous deduplicated OCR timeline (`TIMELINE.md`). "
+            "After it finishes, read `video_path` with read_file to watch the uninterrupted demo video directly."
+        ),
+    )
+    async def phone_watch_live_video(
+        duration_seconds: float = 10.0,
+        fps: float = 10.0,
+        max_width: int = 720,
+        ocr_timeline: bool = True,
+        serial: Optional[str] = None,
+    ) -> types.CallToolResult:
+        mgr = _get_stream_mgr()
+        try:
+            sess = await mgr.watch_video(
+                duration_seconds=duration_seconds,
+                fps=fps,
+                max_width=max_width,
+                ocr_timeline=ocr_timeline,
+                serial=serial,
+            )
+            data = mgr.get_status(sess.session_id, include_preview_b64=False, max_timeline=60)
+            tl_preview = ""
+            if sess.timeline_md_path and Path(sess.timeline_md_path).exists():
+                tl_preview = Path(sess.timeline_md_path).read_text(encoding="utf-8", errors="replace")[:4000]
+            txt = (
+                f"已完成 {sess.elapsed_seconds}s 手机实时演示视频采集（{sess.frame_count} 帧，{sess.keyframe_count} 个画面变化节点）。\n"
+                f"- **连续演示视频**：`{sess.video_path}`（可直接用 `read_file` 观看连续视频）\n"
+                f"- **连续文字时间线**：`{sess.timeline_md_path}`\n\n"
+                + tl_preview
+            )
+            return _result(txt, {"ok": True, **data})
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="phone_inspect_system",
+        title="深度读取手机内存、存储、进程、电池与系统日志",
+        description=(
+            "Inspect deep real-time phone telemetry over USB Type-C: RAM memory & top memory-using processes, "
+            "ROM storage breakdown & largest folders, battery health/cycles/temperature, running processes, "
+            "foreground app, Wi-Fi network, live system logs (`logcat`/iOS `syslog`), and crash reports. "
+            "sections: list of any of ['hardware','memory','storage','battery','processes','foreground','network','logs','crashes','all']."
+        ),
+    )
+    async def phone_inspect_system(
+        sections: Optional[List[str]] = None,
+        log_lines: int = 60,
+        log_filter: str = "",
+        serial: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            data = await phone.inspect_device_data(
+                serial=serial,
+                sections=sections,
+                log_lines=log_lines,
+                log_filter=log_filter,
+            )
+            return _result(json.dumps(data, ensure_ascii=False, indent=2), {"ok": True, **data})
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="phone_browse_storage",
+        title="按目录树自由浏览手机内存与存储文件",
+        description=(
+            "Browse any authorized directory on the USB Type-C phone (Android `/sdcard/...` or iOS AFC `/` & App container `/Documents`), "
+            "returning subfolders and files sorted by 'size' (largest first), 'mtime', or 'name'."
+        ),
+    )
+    async def phone_browse_storage(
+        path: str = "",
+        sort_by: str = "size",
+        limit: int = 60,
+        bundle_id: Optional[str] = None,
+        serial: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            data = await phone.browse_storage(
+                path=path,
+                serial=serial,
+                bundle_id=bundle_id,
+                sort_by=sort_by,
+                limit=limit,
+            )
+            lines = []
+            for e in data["entries"][:30]:
+                tag = "[目录]" if e["is_dir"] else f"{e['size_bytes']} B"
+                lines.append(f"- {e['name']} ({tag}) -> `{e['path']}`")
+            txt = f"目录 `{data['path']}` 共 {data['count']} 项：\n" + ("\n".join(lines) if lines else "（空目录）")
+            return _result(txt, {"ok": True, **data})
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+
+    @mcp.tool(name="app_phone_stream_action", meta=APP_ONLY_META)
+    async def app_phone_stream_action(
+        action: str = "status",
+        fps: float = 10.0,
+        max_width: int = 640,
+        include_preview: bool = True,
+        serial: Optional[str] = None,
+    ) -> types.CallToolResult:
+        mgr = _get_stream_mgr()
+        act = (action or "status").strip().lower()
+        try:
+            if act == "start":
+                sess = await mgr.start_stream(serial=serial, fps=fps, max_width=max_width, record_video=True, ocr_timeline=True)
+                data = mgr.get_status(sess.session_id, include_preview_b64=include_preview, max_timeline=12)
+                return _result("实时视频流已启动", {"ok": True, **data})
+            if act == "stop":
+                sess = await mgr.stop_stream()
+                data = mgr.get_status(sess.session_id if sess else None, include_preview_b64=include_preview, max_timeline=20)
+                return _result("实时视频流已停止", {"ok": True, **data})
+            data = mgr.get_status(None, include_preview_b64=include_preview, max_timeline=12)
+            return _result("ok", {"ok": True, **data})
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+
+    @mcp.tool(name="app_phone_inspect_system", meta=APP_ONLY_META)
+    async def app_phone_inspect_system(
+        sections: Optional[List[str]] = None,
+        log_lines: int = 40,
+        serial: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            data = await phone.inspect_device_data(
+                serial=serial,
+                sections=sections or ["hardware", "memory", "storage", "battery", "processes", "foreground", "network", "crashes"],
+                log_lines=log_lines,
+            )
+            return _result("ok", {"ok": True, **data})
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
 
     # ------------------------------------------------------------------
     # Module 2: Isolated Sandbox Task Folders

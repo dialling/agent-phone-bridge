@@ -11,9 +11,10 @@
    - **多台电脑自由切换**：顶部 **「执行电脑」** 支持添加并切换多台 Mac / 电脑（`+ 添加电脑` 粘贴对应配对链接即可，支持 CORS 跨机调度与独立 Token）。
    - **9 大执行引擎与完整控制项**：手机端直接选择 **执行引擎（AgentHarness）**、**工作文件夹（独立沙盘 / 新建目录 / 电脑已有项目）**、**模型类型**（如 `Gemini 4 Neon/Carbon/Hydrogen`、`DeepSeek Reasoner/Chat`、`WorkBuddy Deep/Primary/Balanced/Fast`、`GPT-5.4` 等）、**思考强度** 与 **安全限制**。
    - **顶部直达 iPhone / Android 快捷工具**：点击网页顶部 **`iPhone`** 直达 Apple 签名快捷指令安装页（轻点背面截屏 OCR、Siri 语音指挥、微信共享传文件、蓝牙耳机查进度）；点击 **`Android`** 直达开源 HTTP Shortcuts 一键导入包、Termux 命令行脚本与免 App 桌面 PWA。
-2. **Type-C 有线手机数据与屏幕 OCR（全 MCP 互通）**
-   - 标准 stdio MCP 服务 + Skill，一键非破坏性注册到本机已安装的全部 AgentHarness（自动扫描 `nvm` / `fnm` / `volta` / `mise` / `pnpm` / Homebrew 及 macOS `.app` 内置 CLI）。
-   - 支持 **一键截取手机当前屏幕并离线中英文 OCR**（iPhone CoreMediaIO + Apple Vision / Android ADB），按分类浏览并经 SHA-256 校验拉取微信、文档、哔哩哔哩（含 `entry.json` 标题解析）、抖音、游戏、小说与已装应用至独立沙盘目录。
+2. **Type-C 有线实时连贯视频流 & 手机内存/系统数据深度读取（全 MCP 互通）**
+   - **真正的实时演示视频流（不再是一张张孤立截图）**：支持 iPhone 原生 CoreMediaIO + `AVAssetWriter` 硬件 H.264 连续录制与 Android `ADB screenrecord H.264` 实时管线（`phone_live_stream` / `phone_watch_live_video` / HTTP `/api/usb/stream.mjpeg`），边在桌面「万物协同」侧边栏实时播放手机画面、边录制连贯 `live.mp4` 视频并基于 16×16 亮度感知差分自动提取画面变化关键帧与去重连续文字时间线 `TIMELINE.md`，AI 可直接读取连续视频看懂完整操作流程。
+   - **深度读取手机内存、存储与系统运行数据（`phone_inspect_system` / `phone_browse_storage`）**：一键读取 **RAM 运行内存与 Top 进程占用**、**ROM 机身存储容量与大目录分布**、**电池健康度 / 循环次数 / 温度**、**运行进程列表与前台应用**、**Wi-Fi 网络状态**、**实时系统日志（`logcat` / iOS `OsTrace syslog`）** 与 **App 崩溃报告**，并支持按目录树自由浏览与按体积排序排查大文件。
+   - **多应用文件与单帧 OCR**：标准 stdio MCP 服务 + Skill，一键非破坏性注册到本机已安装的全部 AgentHarness；按分类浏览并经 SHA-256 校验拉取微信、文档、哔哩哔哩（含 `entry.json` 标题解析）、抖音、游戏、小说与已装应用至独立沙盘目录。
    - **MacBook 息屏/合盖低能耗待机 & 双模式支持（含 GUI 桌面自动化）**：桌面「万物协同」面板内置一键 **「息屏不关机」** 电源管理，支持两种合盖模式随时切换（均搭配 `pmset -a disablesleep 1 lowpowermode 1` + 收到手机任务自动唤醒工作、空闲自动回落低能耗待机）：
      - **合盖锁屏低能耗（更安全）**：合盖自动 `pmset displaysleepnow` 灭屏并触发锁屏，适合代码/命令行/API/网页任务；
      - **合盖黑屏 · GUI 可用（支持 `computer-use` / 截屏 / 桌面键鼠）**：合盖自动调用 macOS `DisplayServicesSetBrightness(0.0)` 将硬件背光归零彻底黑屏省电护屏，同时保持桌面会话解锁，使桌面键鼠点击、截屏、客户端自动化在合盖状态依然 100% 可用，开盖 2 秒内自动恢复原屏幕亮度。
@@ -91,6 +92,10 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
 # 跨 Agent 协作示例：指挥 WorkBuddy 在当前项目写代码，或一字不差交接对话给 DeepSeek Harness
 .venv/bin/agent-phone delegate --to workbuddy --dir /path/to/repo "实现并测试用户认证模块"
 .venv/bin/agent-phone handoff --from <conversation_id> --to deepseek-harness --dir /path/to/repo "承接上方全部对话继续完成剩余步骤"
+
+# Type-C 实时连贯演示视频（10 秒 MP4 + 连续文字时间线）与手机内存/系统数据深度诊断
+.venv/bin/agent-phone watch --seconds 10 --fps 10
+.venv/bin/agent-phone inspect --sections memory,storage,battery,processes,logs
 ```
 
 ### 3. 启动远程服务并扫码配对

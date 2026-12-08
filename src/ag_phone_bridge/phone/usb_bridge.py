@@ -1054,3 +1054,584 @@ class USBPhoneBridge:
             if not alt.exists():
                 return alt
         raise USBPhoneError(f"Too many conflicting files named {safe_name} in {dest_dir}")
+
+    # ------------------------------------------------------------------
+    # 6. Deep Device Telemetry: RAM Memory, Storage, Processes, Battery, Logs & Crashes
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _parse_android_meminfo(raw_proc_meminfo: str, raw_dumpsys_mem: str = "") -> Dict[str, Any]:
+        kv: Dict[str, int] = {}
+        for ln in (raw_proc_meminfo or "").splitlines():
+            m = re.match(r"^([A-Za-z0-9_()]+):\s+(\d+)\s*kB", ln.strip())
+            if m:
+                kv[m.group(1)] = int(m.group(2))
+        total_kb = kv.get("MemTotal", 0)
+        avail_kb = kv.get("MemAvailable", kv.get("MemFree", 0) + kv.get("Cached", 0))
+        used_kb = max(0, total_kb - avail_kb) if total_kb else 0
+        used_pct = round((used_kb / total_kb) * 100.0, 1) if total_kb else 0.0
+
+        top_apps: List[Dict[str, Any]] = []
+        in_pss = False
+        for ln in (raw_dumpsys_mem or "").splitlines():
+            s = ln.strip()
+            if s.startswith("Total PSS by process"):
+                in_pss = True
+                continue
+            if in_pss:
+                if not s or s.startswith("Total PSS by") or s.startswith("Total RAM:"):
+                    if top_apps:
+                        break
+                    continue
+                m = re.match(r"^([\d,]+)K:\s+(.+?)\s+\(pid\s+(\d+)", s)
+                if m:
+                    pss_kb = int(m.group(1).replace(",", ""))
+                    top_apps.append(
+                        {
+                            "process": m.group(2).strip(),
+                            "pid": int(m.group(3)),
+                            "pss_mb": round(pss_kb / 1024.0, 1),
+                        }
+                    )
+                    if len(top_apps) >= 15:
+                        break
+
+        return {
+            "total_mb": round(total_kb / 1024.0, 1),
+            "used_mb": round(used_kb / 1024.0, 1),
+            "available_mb": round(avail_kb / 1024.0, 1),
+            "cached_mb": round(kv.get("Cached", 0) / 1024.0, 1),
+            "swap_total_mb": round(kv.get("SwapTotal", 0) / 1024.0, 1),
+            "swap_free_mb": round(kv.get("SwapFree", 0) / 1024.0, 1),
+            "used_percent": used_pct,
+            "top_processes_by_ram": top_apps,
+        }
+
+    @staticmethod
+    def _parse_android_df(raw_df: str) -> Dict[str, Any]:
+        volumes: List[Dict[str, Any]] = []
+        seen_mounts: set[str] = set()
+        for ln in (raw_df or "").splitlines():
+            parts = ln.split()
+            if len(parts) < 6 or parts[0] == "Filesystem":
+                continue
+            mount = parts[5]
+            if mount in seen_mounts:
+                continue
+            try:
+                total_kb = int(parts[1])
+                used_kb = int(parts[2])
+                avail_kb = int(parts[3])
+            except ValueError:
+                continue
+            seen_mounts.add(mount)
+            used_pct = round((used_kb / total_kb) * 100.0, 1) if total_kb else 0.0
+            volumes.append(
+                {
+                    "mount": mount,
+                    "total_gb": round(total_kb / (1024.0 * 1024.0), 2),
+                    "used_gb": round(used_kb / (1024.0 * 1024.0), 2),
+                    "available_gb": round(avail_kb / (1024.0 * 1024.0), 2),
+                    "used_percent": used_pct,
+                }
+            )
+        primary = volumes[0] if volumes else {}
+        return {
+            "total_gb": primary.get("total_gb", 0.0),
+            "used_gb": primary.get("used_gb", 0.0),
+            "available_gb": primary.get("available_gb", 0.0),
+            "used_percent": primary.get("used_percent", 0.0),
+            "volumes": volumes,
+        }
+
+    @staticmethod
+    def _parse_android_battery(raw_batt: str) -> Dict[str, Any]:
+        kv: Dict[str, str] = {}
+        for ln in (raw_batt or "").splitlines():
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                kv[k.strip().lower()] = v.strip()
+        level = int(kv["level"]) if kv.get("level", "").isdigit() else None
+        temp_raw = int(kv["temperature"]) if kv.get("temperature", "").lstrip("-").isdigit() else None
+        volt = int(kv["voltage"]) if kv.get("voltage", "").isdigit() else None
+        charging = any(kv.get(k, "").lower() == "true" for k in ("usb powered", "ac powered", "wireless powered"))
+        return {
+            "level_percent": level,
+            "charging": charging,
+            "temperature_c": round(temp_raw / 10.0, 1) if temp_raw is not None else None,
+            "voltage_mv": volt,
+            "status_code": kv.get("status", ""),
+            "technology": kv.get("technology", ""),
+        }
+
+    @staticmethod
+    def _parse_android_top(raw_top: str, limit: int = 15) -> List[Dict[str, Any]]:
+        procs: List[Dict[str, Any]] = []
+        for ln in (raw_top or "").splitlines():
+            parts = ln.strip().split()
+            if len(parts) < 10 or not parts[0].isdigit():
+                continue
+            # Standard toybox top: PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ ARGS...
+            try:
+                pid = int(parts[0])
+                cpu = float(parts[8].rstrip("%"))
+                mem = float(parts[9].rstrip("%"))
+                cmd = " ".join(parts[11:]) if len(parts) > 11 else parts[-1]
+            except (ValueError, IndexError):
+                continue
+            procs.append({"pid": pid, "user": parts[1], "cpu_percent": cpu, "mem_percent": mem, "name": cmd})
+            if len(procs) >= limit:
+                break
+        return procs
+
+    async def inspect_device_data(
+        self,
+        serial: Optional[str] = None,
+        *,
+        sections: Optional[List[str]] = None,
+        log_lines: int = 60,
+        log_filter: str = "",
+    ) -> Dict[str, Any]:
+        """Read deep system telemetry over USB Type-C: RAM memory, ROM storage, battery, running processes, foreground app, network, logs & crashes."""
+        dev = await self.resolve_device(serial)
+        default_secs = ["hardware", "memory", "storage", "battery", "processes", "foreground", "network"]
+        wanted = {s.strip().lower() for s in (sections or default_secs) if s and s.strip()}
+        if "all" in wanted:
+            wanted = {"hardware", "memory", "storage", "battery", "processes", "foreground", "network", "logs", "crashes"}
+
+        if dev.platform == "android":
+            return await self._android_inspect_data(dev, wanted=wanted, log_lines=log_lines, log_filter=log_filter)
+        return await self._ios_inspect_data(dev, wanted=wanted, log_lines=log_lines, log_filter=log_filter)
+
+    async def _android_inspect_data(
+        self,
+        dev: PhoneDeviceInfo,
+        *,
+        wanted: set[str],
+        log_lines: int,
+        log_filter: str,
+    ) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "device": dev.to_dict(),
+            "platform": "android",
+            "collected_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        async def _sh(cmd_args: List[str], timeout: float = 8.0) -> str:
+            rc, stdout, _ = await self._run_adb(["shell", *cmd_args], serial=dev.serial, timeout=timeout)
+            return stdout.decode("utf-8", errors="replace") if rc == 0 else ""
+
+        if "hardware" in wanted:
+            props_raw = await _sh(
+                [
+                    "sh",
+                    "-c",
+                    "echo model=$(getprop ro.product.model); "
+                    "echo brand=$(getprop ro.product.brand); "
+                    "echo abi=$(getprop ro.product.cpu.abi); "
+                    "echo sdk=$(getprop ro.build.version.sdk); "
+                    "echo release=$(getprop ro.build.version.release); "
+                    "echo cores=$(nproc 2>/dev/null || echo 0); "
+                    "wm size 2>/dev/null; wm density 2>/dev/null",
+                ]
+            )
+            hw: Dict[str, Any] = {}
+            for ln in props_raw.splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    hw[k.strip()] = v.strip()
+                elif "Physical size:" in ln:
+                    hw["screen_size"] = ln.split(":", 1)[1].strip()
+                elif "Physical density:" in ln:
+                    hw["screen_density"] = ln.split(":", 1)[1].strip()
+            out["hardware"] = hw
+
+        if "memory" in wanted:
+            proc_mem, dump_mem = await asyncio.gather(
+                _sh(["cat", "/proc/meminfo"]),
+                _sh(["dumpsys", "meminfo", "--local"], timeout=10.0),
+            )
+            out["memory"] = self._parse_android_meminfo(proc_mem, dump_mem)
+
+        if "storage" in wanted:
+            df_raw, du_raw = await asyncio.gather(
+                _sh(["df", "-k", "/data", "/sdcard"]),
+                _sh(
+                    [
+                        "sh",
+                        "-c",
+                        "for d in /sdcard/DCIM /sdcard/Download /sdcard/Documents /sdcard/Pictures /sdcard/Movies /sdcard/Android/data/com.tencent.mm /sdcard/Android/data/tv.danmaku.bili; "
+                        "do [ -d \"$d\" ] && du -sk \"$d\" 2>/dev/null; done",
+                    ],
+                    timeout=10.0,
+                ),
+            )
+            storage = self._parse_android_df(df_raw)
+            folder_sizes: List[Dict[str, Any]] = []
+            for ln in du_raw.splitlines():
+                parts = ln.split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    folder_sizes.append({"path": parts[1].strip(), "size_mb": round(int(parts[0]) / 1024.0, 1)})
+            folder_sizes.sort(key=lambda x: x["size_mb"], reverse=True)
+            storage["top_folders"] = folder_sizes
+            out["storage"] = storage
+
+        if "battery" in wanted:
+            batt_raw = await _sh(["dumpsys", "battery"])
+            out["battery"] = self._parse_android_battery(batt_raw)
+
+        if "processes" in wanted:
+            top_raw = await _sh(["top", "-n", "1", "-b", "-m", "15"], timeout=8.0)
+            out["processes"] = self._parse_android_top(top_raw, limit=15)
+
+        if "foreground" in wanted:
+            win_raw = await _sh(["sh", "-c", "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp|mAwake' | head -n 6"])
+            m_pkg = re.search(r"([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)", win_raw)
+            out["foreground"] = {
+                "package": m_pkg.group(1) if m_pkg else "",
+                "activity": m_pkg.group(2) if m_pkg else "",
+                "raw": win_raw.strip()[:300],
+            }
+
+        if "network" in wanted:
+            net_raw = await _sh(["sh", "-c", "ip -f inet addr show wlan0 2>/dev/null; dumpsys wifi 2>/dev/null | grep -m 1 'mWifiInfo'"])
+            m_ip = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", net_raw)
+            m_ssid = re.search(r'SSID:\s*"?([^",]+)"?', net_raw)
+            out["network"] = {
+                "wifi_ip": m_ip.group(1) if m_ip else "",
+                "wifi_ssid": m_ssid.group(1).strip() if m_ssid else "",
+            }
+
+        if "logs" in wanted:
+            cap = max(10, min(300, int(log_lines)))
+            raw_log = await _sh(["logcat", "-d", "-t", str(cap)], timeout=8.0)
+            lines = raw_log.splitlines()
+            if log_filter.strip():
+                flt = log_filter.strip().lower()
+                lines = [ln for ln in lines if flt in ln.lower()]
+            out["logs"] = lines[-cap:]
+
+        if "crashes" in wanted:
+            crash_raw = await _sh(["logcat", "-b", "crash", "-d", "-t", "50"], timeout=6.0)
+            out["crashes"] = [ln for ln in crash_raw.splitlines() if ln.strip()][-50:]
+
+        return out
+
+    async def _ios_inspect_data(
+        self,
+        dev: PhoneDeviceInfo,
+        *,
+        wanted: set[str],
+        log_lines: int,
+        log_filter: str,
+    ) -> Dict[str, Any]:
+        from pymobiledevice3.lockdown import create_using_usbmux
+
+        out: Dict[str, Any] = {
+            "device": dev.to_dict(),
+            "platform": "ios",
+            "collected_at": datetime.now(timezone.utc).isoformat(),
+        }
+        lockdown = await create_using_usbmux(serial=dev.serial, autopair=False)
+        try:
+            all_vals = lockdown.all_values or {}
+            if "hardware" in wanted:
+                out["hardware"] = {
+                    "device_name": str(all_vals.get("DeviceName") or ""),
+                    "product_type": str(all_vals.get("ProductType") or ""),
+                    "hardware_model": str(all_vals.get("HardwareModel") or ""),
+                    "cpu_architecture": str(all_vals.get("CPUArchitecture") or ""),
+                    "ios_version": str(all_vals.get("ProductVersion") or ""),
+                    "build_version": str(all_vals.get("BuildVersion") or ""),
+                    "region": str(all_vals.get("RegionInfo") or ""),
+                }
+
+            if "storage" in wanted:
+                try:
+                    disk = await _maybe_await(lockdown.get_value(domain="com.apple.disk_usage")) or {}
+                    total_b = int(disk.get("TotalDataCapacity") or disk.get("TotalDiskCapacity") or 0)
+                    avail_b = int(disk.get("TotalDataAvailable") or disk.get("AmountDataAvailable") or 0)
+                    used_b = max(0, total_b - avail_b) if total_b else 0
+                    gb = 1024.0 ** 3
+                    out["storage"] = {
+                        "total_gb": round(total_b / gb, 2),
+                        "used_gb": round(used_b / gb, 2),
+                        "available_gb": round(avail_b / gb, 2),
+                        "used_percent": round((used_b / total_b) * 100.0, 1) if total_b else 0.0,
+                        "disk_total_gb": round(int(disk.get("TotalDiskCapacity") or total_b) / gb, 2),
+                        "photos_gb": round(int(disk.get("PhotoUsage") or 0) / gb, 2),
+                        "apps_gb": round(int(disk.get("MobileApplicationUsage") or 0) / gb, 2),
+                        "camera_gb": round(int(disk.get("CameraUsage") or 0) / gb, 2),
+                    }
+                except Exception as exc:
+                    out["storage"] = {"error": str(exc)}
+
+            if "battery" in wanted or "network" in wanted:
+                diag = None
+                try:
+                    from pymobiledevice3.services.diagnostics import DiagnosticsService
+
+                    diag = DiagnosticsService(lockdown=lockdown)
+                    if hasattr(diag, "connect"):
+                        try:
+                            await _maybe_await(diag.connect())
+                        except Exception:
+                            pass
+                    if "battery" in wanted:
+                        b_lock = await _maybe_await(lockdown.get_value(domain="com.apple.mobile.battery")) or {}
+                        b_diag = {}
+                        try:
+                            b_diag = (await _maybe_await(diag.get_battery())) or {}
+                        except Exception:
+                            pass
+                        design_cap = b_diag.get("DesignCapacity")
+                        nom_cap = b_diag.get("NominalChargeCapacity") or b_diag.get("AppleRawMaxCapacity")
+                        health_pct = (
+                            round((float(nom_cap) / float(design_cap)) * 100.0, 1)
+                            if design_cap and nom_cap and float(design_cap) > 0
+                            else None
+                        )
+                        raw_temp = b_diag.get("Temperature")
+                        temp_c = round(float(raw_temp) / 100.0, 1) if isinstance(raw_temp, (int, float)) else None
+                        out["battery"] = {
+                            "level_percent": b_lock.get("BatteryCurrentCapacity", b_diag.get("CurrentCapacity")),
+                            "charging": bool(b_lock.get("BatteryIsCharging", b_diag.get("IsCharging", False))),
+                            "external_connected": bool(b_lock.get("ExternalConnected", b_diag.get("ExternalConnected", False))),
+                            "cycle_count": b_diag.get("CycleCount"),
+                            "temperature_c": temp_c,
+                            "voltage_mv": b_diag.get("Voltage"),
+                            "design_capacity_mah": design_cap,
+                            "max_capacity_mah": nom_cap,
+                            "health_percent": health_pct,
+                        }
+                    if "network" in wanted:
+                        wifi = {}
+                        try:
+                            wifi = (await _maybe_await(diag.get_wifi())) or {}
+                        except Exception:
+                            pass
+                        out["network"] = {
+                            "wifi_address": str(all_vals.get("WiFiAddress") or ""),
+                            "wifi_status": wifi,
+                        }
+                except Exception as exc:
+                    if "battery" in wanted and "battery" not in out:
+                        out["battery"] = {"error": str(exc)}
+                finally:
+                    if diag is not None and hasattr(diag, "close"):
+                        try:
+                            await _maybe_await(diag.close())
+                        except Exception:
+                            pass
+
+            if "processes" in wanted or "memory" in wanted or "logs" in wanted:
+                try:
+                    from pymobiledevice3.services.os_trace import OsTraceService
+
+                    ost = OsTraceService(lockdown=lockdown)
+                    if hasattr(ost, "connect"):
+                        try:
+                            await _maybe_await(ost.connect())
+                        except Exception:
+                            pass
+                    try:
+                        if "processes" in wanted or "memory" in wanted:
+                            pid_payload = await asyncio.wait_for(_maybe_await(ost.get_pid_list()), timeout=4.0)
+                            raw_map = (pid_payload or {}).get("Payload", pid_payload) if isinstance(pid_payload, dict) else {}
+                            proc_list: List[Dict[str, Any]] = []
+                            if isinstance(raw_map, dict):
+                                for pid_k, meta in raw_map.items():
+                                    pname = meta.get("ProcessName", str(meta)) if isinstance(meta, dict) else str(meta)
+                                    try:
+                                        pid_i = int(pid_k)
+                                    except ValueError:
+                                        pid_i = 0
+                                    proc_list.append({"pid": pid_i, "name": str(pname)})
+                            proc_list.sort(key=lambda x: x["pid"], reverse=True)
+                            if "processes" in wanted:
+                                out["processes"] = proc_list[:60]
+                            if "memory" in wanted:
+                                out["memory"] = {
+                                    "running_process_count": len(proc_list),
+                                    "note": "iOS 经官方 USB Lockdown/OsTrace 已读取全量运行进程表；按进程 RSS 需开发者模式 DVT 通道。",
+                                    "recent_processes": proc_list[:20],
+                                }
+                        if "logs" in wanted:
+                            cap = max(10, min(200, int(log_lines)))
+                            collected: List[str] = []
+                            flt = log_filter.strip().lower()
+                            try:
+                                async def _grab_logs() -> None:
+                                    stream = ost.syslog()
+                                    if hasattr(stream, "__aiter__"):
+                                        async for entry in stream:
+                                            line = f"[{getattr(entry, 'filename', '') or getattr(entry, 'process_name', '')}] {getattr(entry, 'message', str(entry))}"
+                                            if not flt or flt in line.lower():
+                                                collected.append(line[:300])
+                                                if len(collected) >= cap:
+                                                    break
+                                    else:
+                                        for entry in stream:
+                                            line = f"[{getattr(entry, 'filename', '') or getattr(entry, 'process_name', '')}] {getattr(entry, 'message', str(entry))}"
+                                            if not flt or flt in line.lower():
+                                                collected.append(line[:300])
+                                                if len(collected) >= cap:
+                                                    break
+                                await asyncio.wait_for(_grab_logs(), timeout=2.5)
+                            except asyncio.TimeoutError:
+                                pass
+                            out["logs"] = collected
+                    finally:
+                        if hasattr(ost, "close"):
+                            try:
+                                await _maybe_await(ost.close())
+                            except Exception:
+                                pass
+                except Exception as exc:
+                    if "processes" in wanted:
+                        out["processes"] = []
+                    if "memory" in wanted and "memory" not in out:
+                        out["memory"] = {"error": str(exc)}
+
+            if "crashes" in wanted:
+                try:
+                    from pymobiledevice3.services.crash_reports import CrashReportsManager
+
+                    cm = CrashReportsManager(lockdown=lockdown)
+                    try:
+                        entries = await asyncio.wait_for(_maybe_await(cm.ls(depth=2)), timeout=4.0)
+                        out["crashes"] = [str(e) for e in (entries or [])][-30:]
+                    finally:
+                        if hasattr(cm, "aclose"):
+                            try:
+                                await _maybe_await(cm.aclose())
+                            except Exception:
+                                pass
+                except Exception as exc:
+                    out["crashes"] = [f"读取崩溃日志失败：{exc}"]
+        finally:
+            try:
+                await _maybe_await(lockdown.close())
+            except Exception:
+                pass
+        return out
+
+    # ------------------------------------------------------------------
+    # 7. Arbitrary Storage Directory Browser (Android /sdcard & iOS AFC / App Container)
+    # ------------------------------------------------------------------
+    async def browse_storage(
+        self,
+        path: str = "",
+        *,
+        serial: Optional[str] = None,
+        bundle_id: Optional[str] = None,
+        sort_by: str = "size",
+        limit: int = 60,
+    ) -> Dict[str, Any]:
+        """Browse any authorized phone storage directory with sizes, timestamps, and subfolder navigation."""
+        dev = await self.resolve_device(serial)
+        cap = max(1, min(200, int(limit)))
+
+        if dev.platform == "android":
+            target = (path or "/sdcard").strip() or "/sdcard"
+            q_target = shlex.quote(target)
+            # Emit `D|F <size> <mtime> <name>` safely across Android toybox/busybox
+            script = (
+                f"if [ ! -d {q_target} ]; then echo '__NOT_DIR__'; exit 2; fi; "
+                f"for f in {q_target}/* {q_target}/.*; do "
+                "b=$(basename \"$f\"); [ \"$b\" = \".\" ] || [ \"$b\" = \"..\" ] || [ ! -e \"$f\" ] && continue; "
+                "if [ -d \"$f\" ]; then t=D; sz=0; else t=F; sz=$(stat -c %s \"$f\" 2>/dev/null || wc -c < \"$f\" 2>/dev/null || echo 0); fi; "
+                "mt=$(stat -c %Y \"$f\" 2>/dev/null || echo 0); "
+                "printf '%s\\t%s\\t%s\\t%s\\n' \"$t\" \"$sz\" \"$mt\" \"$b\"; "
+                "done"
+            )
+            rc, out_b, err_b = await self._run_adb(["shell", "sh", "-c", script], serial=dev.serial, timeout=12.0)
+            txt = out_b.decode("utf-8", errors="replace")
+            if "__NOT_DIR__" in txt or rc != 0:
+                raise USBPhoneError(f"无法浏览目录 `{target}`：{err_b.decode('utf-8', errors='replace').strip() or '目录不存在或无权限'}")
+            items: List[Dict[str, Any]] = []
+            for ln in txt.splitlines():
+                parts = ln.split("\t", 3)
+                if len(parts) != 4:
+                    continue
+                kind_c, sz_s, mt_s, name = parts
+                if name.startswith("."):
+                    continue
+                sz = int(sz_s) if sz_s.isdigit() else 0
+                mt = int(mt_s) if mt_s.isdigit() else 0
+                full_p = f"{target.rstrip('/')}/{name}"
+                items.append(
+                    {
+                        "name": name,
+                        "path": full_p,
+                        "is_dir": kind_c == "D",
+                        "size_bytes": sz,
+                        "mtime": mt,
+                        "modified_hint": datetime.fromtimestamp(mt, tz=timezone.utc).strftime("%Y-%m-%d %H:%M") if mt else "",
+                    }
+                )
+        else:
+            from pymobiledevice3.lockdown import create_using_usbmux
+            from pymobiledevice3.services.afc import AfcService
+            from pymobiledevice3.services.house_arrest import HouseArrestService
+
+            target = (path or ("/Documents" if bundle_id else "/")).strip() or "/"
+            lockdown = await create_using_usbmux(serial=dev.serial, autopair=False)
+            svc = (
+                await HouseArrestService.create(lockdown=lockdown, bundle_id=bundle_id, documents_only=True)
+                if bundle_id
+                else AfcService(lockdown=lockdown)
+            )
+            if not bundle_id and hasattr(svc, "connect"):
+                try:
+                    await _maybe_await(svc.connect())
+                except Exception:
+                    pass
+            items = []
+            try:
+                names = await _maybe_await(svc.listdir(target))
+                for name in names or []:
+                    if name in {".", ".."} or name.startswith("."):
+                        continue
+                    full_p = f"{target.rstrip('/')}/{name}" if target != "/" else f"/{name}"
+                    try:
+                        st = await _maybe_await(svc.stat(full_p)) or {}
+                    except Exception:
+                        st = {}
+                    is_dir = st.get("st_ifmt") == "S_IFDIR"
+                    sz = int(st.get("st_size") or 0)
+                    raw_mt = st.get("st_mtime")
+                    mt_ts = int(raw_mt.timestamp()) if hasattr(raw_mt, "timestamp") else int(raw_mt or 0)
+                    items.append(
+                        {
+                            "name": name,
+                            "path": full_p,
+                            "is_dir": is_dir,
+                            "size_bytes": sz,
+                            "mtime": mt_ts,
+                            "modified_hint": datetime.fromtimestamp(mt_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M") if mt_ts else "",
+                        }
+                    )
+            finally:
+                try:
+                    await _maybe_await(svc.close())
+                except Exception:
+                    pass
+                try:
+                    await _maybe_await(lockdown.close())
+                except Exception:
+                    pass
+
+        if sort_by == "name":
+            items.sort(key=lambda x: (0 if x["is_dir"] else 1, x["name"].lower()))
+        elif sort_by == "mtime":
+            items.sort(key=lambda x: (0 if x["is_dir"] else 1, -x["mtime"], x["name"].lower()))
+        else:
+            items.sort(key=lambda x: (0 if x["is_dir"] else 1, -x["size_bytes"], x["name"].lower()))
+
+        return {
+            "device": dev.to_dict(),
+            "path": target,
+            "bundle_id": bundle_id or "",
+            "count": len(items),
+            "entries": items[:cap],
+        }

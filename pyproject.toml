@@ -10,9 +10,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
+  "av>=12.0.0",
   "fastapi>=0.115.0",
   "httpx>=0.28.0",
   "mcp>=2.0.0",
+  "pillow>=10.0.0",
   "pydantic>=2.10.0",
   "pymobiledevice3>=11.0.0",
   "python-multipart>=0.0.20",

@@ -8,11 +8,16 @@ description: >-
 
 # Agent Phone Bridge 使用指南
 
-## 1. Type-C 有线手机多应用与屏幕读取
+## 1. Type-C 有线手机实时连贯视频流、内存系统数据与文件读取
 1. 调用 `phone_detect_usb` 检测已连接的 Android (`adb`) 或 iPhone/iPad (`pymobiledevice3`)。
-2. 调用 `phone_read_context(mode="screen")` 直接截取当前手机屏幕并执行离线中文/英文 OCR（支持 iPhone CoreMediaIO + Apple Vision 与 Android ADB），快速读取微信聊天/抖音/小说当前画面。
-3. 按分类调用 `phone_list_files`（支持 `wechat`、`documents`、`bilibili`、`douyin`、`games`、`novels`、`media`、`all`），或用 `phone_list_apps` 查找任意游戏/阅读器包名与 iOS 文件共享 App。
-4. 先用 `sandbox_open_task_folder` 建立独立沙盘目录，再调用 `phone_pull_file` 将指定文件校验 SHA-256 拉入 `inbound/`。
+2. **连贯观看手机实时演示视频（而非孤立单张截屏）**：
+   - 用户说「看我演示」「看我操作手机」时，调用 `phone_watch_live_video(duration_seconds=10, fps=10, ocr_timeline=True)`（或调用 `phone_live_stream(action="start"|"status"|"stop")` 持续开启/随时查看/结束）。
+   - 该工具经原生 CoreMediaIO (iPhone) / ADB H.264 (Android) 持续录制连贯 `live.mp4` 视频并同步生成去重后的画面变化文字时间线 `TIMELINE.md`。完成后直接对 `video_path` 调用 `read_file` 观看连续视频！
+3. **深度读取手机内存、存储与系统数据**：
+   - 调用 `phone_inspect_system(sections=["hardware","memory","storage","battery","processes","foreground","network","logs","crashes"])` 实时读取 RAM 内存占用与 Top 进程 PSS、ROM 存储空间与大目录分布、电池健康度/循环次数/温度、运行进程列表、实时系统日志与崩溃报告。
+   - 调用 `phone_browse_storage(path="/sdcard", sort_by="size")` 自由浏览任意授权目录树，按大小/时间查找文件。
+4. 按分类调用 `phone_list_files`（支持 `wechat`、`documents`、`bilibili`、`douyin`、`games`、`novels`、`media`、`all`），或用 `phone_list_apps` 查找任意游戏/阅读器包名与 iOS 文件共享 App；需要单帧快速识别时也可调用 `phone_read_context(mode="screen")`。
+5. 先用 `sandbox_open_task_folder` 建立独立沙盘目录，再调用 `phone_pull_file` 将指定文件校验 SHA-256 拉入 `inbound/`。
 
 ## 2. 桌面扫码配对与离机远程指挥（iPhone & Android）
 - 打开侧边栏 **万物协同 → 手机配对** 分栏即可直接展示 iPhone 与 Android 实时安装二维码、一键导出到访达（隔空投送）或调用 `phone_push_android_plugin` 经 Type-C ADB 直接推送安卓配置包。

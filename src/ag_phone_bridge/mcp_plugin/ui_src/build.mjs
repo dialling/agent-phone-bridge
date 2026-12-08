@@ -476,6 +476,87 @@ const html = `<!doctype html>
       gap: 6px;
       flex-shrink: 0;
     }
+    .live-stage {
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      background: var(--surface-1);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .live-stage[hidden] { display: none; }
+    .live-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .live-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+    }
+    .rec-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--err);
+      animation: recBlink 1.1s ease-in-out infinite;
+    }
+    .rec-dot[data-live="false"] { background: var(--ok); animation: none; }
+    @keyframes recBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+    .live-viewport {
+      display: flex;
+      justify-content: center;
+      background: #090b0e;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      min-height: 160px;
+      max-height: 360px;
+    }
+    .live-viewport img {
+      display: block;
+      max-width: 100%;
+      max-height: 360px;
+      object-fit: contain;
+    }
+    .live-tl {
+      font-size: 11px;
+      color: var(--ink-2);
+      max-height: 96px;
+      overflow-y: auto;
+      border-top: 1px solid var(--line);
+      padding-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .tel-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .tel-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface-1);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .tel-k { font-size: 11px; color: var(--ink-2); }
+    .tel-v { font-size: 13px; font-weight: 600; color: var(--ink-1); font-variant-numeric: tabular-nums; }
+    .tel-sub { font-size: 11px; color: var(--ink-2); }
+    .tel-bar { height: 4px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+    .tel-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -536,12 +617,29 @@ const html = `<!doctype html>
       </div>
 
       <div class="toolbar">
-        <button id="btn-phone-screen" class="btn-primary">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
-          <span>看当前手机屏幕（截屏+OCR）</span>
+        <button id="btn-phone-live" class="btn-primary">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>实时演示视频</span>
         </button>
+        <button id="btn-phone-inspect" class="btn-ghost">内存与系统数据</button>
+        <button id="btn-phone-screen" class="btn-ghost">截屏+OCR</button>
         <button id="btn-phone-apps" class="btn-ghost">已装应用</button>
-        <button id="btn-phone-notif" class="btn-ghost">手机通知</button>
+        <button id="btn-phone-notif" class="btn-ghost">通知</button>
+      </div>
+
+      <div id="live-stage" class="live-stage" hidden>
+        <div class="live-head">
+          <div class="live-meta">
+            <span id="live-rec-dot" class="rec-dot" data-live="true"></span>
+            <span id="live-meta-text">正在连接 Type-C 实时视频流…</span>
+          </div>
+          <div class="row-actions">
+            <button id="btn-live-send" class="btn-primary btn-sm">停止并交给我看视频</button>
+            <button id="btn-live-stop" class="btn-ghost btn-sm">停止</button>
+          </div>
+        </div>
+        <div class="live-viewport"><img id="live-img" alt="Type-C 手机实时画面" /></div>
+        <div id="live-timeline" class="live-tl"></div>
       </div>
 
       <div class="chip-bar" role="group" aria-label="手机文件分类">

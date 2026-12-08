@@ -420,6 +420,87 @@ align-items: center;
 gap: 6px;
 flex-shrink: 0;
 }
+.live-stage {
+border: 1px solid var(--line);
+border-radius: var(--radius-md);
+background: var(--surface-1);
+padding: 10px;
+display: flex;
+flex-direction: column;
+gap: 8px;
+}
+.live-stage[hidden] { display: none; }
+.live-head {
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 8px;
+flex-wrap: wrap;
+}
+.live-meta {
+display: flex;
+align-items: center;
+gap: 6px;
+font-size: 12px;
+color: var(--ink-2);
+font-variant-numeric: tabular-nums;
+}
+.rec-dot {
+width: 7px;
+height: 7px;
+border-radius: 50%;
+background: var(--err);
+animation: recBlink 1.1s ease-in-out infinite;
+}
+.rec-dot[data-live="false"] { background: var(--ok); animation: none; }
+@keyframes recBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.live-viewport {
+display: flex;
+justify-content: center;
+background: #090b0e;
+border-radius: 8px;
+overflow: hidden;
+border: 1px solid var(--line);
+min-height: 160px;
+max-height: 360px;
+}
+.live-viewport img {
+display: block;
+max-width: 100%;
+max-height: 360px;
+object-fit: contain;
+}
+.live-tl {
+font-size: 11px;
+color: var(--ink-2);
+max-height: 96px;
+overflow-y: auto;
+border-top: 1px solid var(--line);
+padding-top: 6px;
+display: flex;
+flex-direction: column;
+gap: 4px;
+}
+.tel-grid {
+display: grid;
+grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+gap: 8px;
+margin-bottom: 10px;
+}
+.tel-card {
+border: 1px solid var(--line);
+border-radius: 8px;
+background: var(--surface-1);
+padding: 8px 10px;
+display: flex;
+flex-direction: column;
+gap: 5px;
+}
+.tel-k { font-size: 11px; color: var(--ink-2); }
+.tel-v { font-size: 13px; font-weight: 600; color: var(--ink-1); font-variant-numeric: tabular-nums; }
+.tel-sub { font-size: 11px; color: var(--ink-2); }
+.tel-bar { height: 4px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.tel-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
 @media (prefers-reduced-motion: reduce) {
 *, *::before, *::after { transition: none !important; animation: none !important; }
 }
@@ -474,12 +555,28 @@ flex-shrink: 0;
 <div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），或切到「手机配对」扫码无线远程使用。</p></div>
 </div>
 <div class="toolbar">
-<button id="btn-phone-screen" class="btn-primary">
-<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
-<span>看当前手机屏幕（截屏+OCR）</span>
+<button id="btn-phone-live" class="btn-primary">
+<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+<span>实时演示视频</span>
 </button>
+<button id="btn-phone-inspect" class="btn-ghost">内存与系统数据</button>
+<button id="btn-phone-screen" class="btn-ghost">截屏+OCR</button>
 <button id="btn-phone-apps" class="btn-ghost">已装应用</button>
-<button id="btn-phone-notif" class="btn-ghost">手机通知</button>
+<button id="btn-phone-notif" class="btn-ghost">通知</button>
+</div>
+<div id="live-stage" class="live-stage" hidden>
+<div class="live-head">
+<div class="live-meta">
+<span id="live-rec-dot" class="rec-dot" data-live="true"></span>
+<span id="live-meta-text">正在连接 Type-C 实时视频流…</span>
+</div>
+<div class="row-actions">
+<button id="btn-live-send" class="btn-primary btn-sm">停止并交给我看视频</button>
+<button id="btn-live-stop" class="btn-ghost btn-sm">停止</button>
+</div>
+</div>
+<div class="live-viewport"><img id="live-img" alt="Type-C 手机实时画面" /></div>
+<div id="live-timeline" class="live-tl"></div>
 </div>
 <div class="chip-bar" role="group" aria-label="手机文件分类">
 <button class="chip active" data-cat="wechat">微信/最新</button>
@@ -534,13 +631,13 @@ flex-shrink: 0;
 </section>
 </main>
 <script>window.__BOOT=/*__BOOT__*/null;</script>
-  <script>(()=>{function I(e){let n=document.documentElement;n.setAttribute("data-theme",e),n.style.colorScheme=e}function A(e){let n=document.documentElement.style;for(let[o,l]of Object.entries(e))l!==void 0&&n.setProperty(o,l)}var M=class{appInfo;pending=new Map;nextId=1;hostCapabilities;hostContext;connected=!1;ontoolinput;ontoolresult;ontoolcancelled;onhostcontextchanged;onteardown;constructor(n){this.appInfo=n}getHostCapabilities(){return this.hostCapabilities}getHostContext(){return this.hostContext}post(n){window.parent.postMessage(n,"*")}handleMessage=n=>{if(n.source&&n.source!==window.parent)return;let o=n.data;if(!(!o||typeof o!="object"||o.jsonrpc!=="2.0")){if(o.id!==void 0&&o.method===void 0){let l=Number(o.id),d=this.pending.get(l);if(!d)return;if(this.pending.delete(l),clearTimeout(d.timer),o.error){let t=typeof o.error.message=="string"?o.error.message:JSON.stringify(o.error);d.reject(new Error(t))}else d.resolve(o.result);return}if(o.id!==void 0&&typeof o.method=="string"){if(o.method==="ping"){this.post({jsonrpc:"2.0",id:o.id,result:{}});return}if(o.method==="ui/resource-teardown"){Promise.resolve(this.onteardown?.()).finally(()=>{this.post({jsonrpc:"2.0",id:o.id,result:{}})});return}this.post({jsonrpc:"2.0",id:o.id,error:{code:-32601,message:`Method not found: ${o.method}`}});return}if(typeof o.method=="string"){let l=o.params??{};switch(o.method){case"ui/notifications/tool-input":this.ontoolinput?.(l);break;case"ui/notifications/tool-result":this.ontoolresult?.(l);break;case"ui/notifications/tool-cancelled":this.ontoolcancelled?.(l);break;case"ui/notifications/host-context-changed":this.hostContext={...this.hostContext||{},...l},this.onhostcontextchanged?.(l);break}}}};request(n,o=3e4){let l=this.nextId++;return new Promise((d,t)=>{let s=setTimeout(()=>{this.pending.delete(l),t(new Error(`Request timeout: ${n.method}`))},o);this.pending.set(l,{resolve:d,reject:t,timer:s}),this.post({jsonrpc:"2.0",id:l,method:n.method,params:n.params??{}})})}notify(n,o={}){this.post({jsonrpc:"2.0",method:n,params:o})}async connect(){if(this.connected)return;this.connected=!0,window.addEventListener("message",this.handleMessage);let n=await this.request({method:"ui/initialize",params:{appCapabilities:{},appInfo:this.appInfo,protocolVersion:"2026-01-26"}});this.hostCapabilities=n?.hostCapabilities,this.hostContext=n?.hostContext,this.notify("ui/notifications/initialized",{});try{this.notify("ui/notifications/size-changed",{width:Math.ceil(window.innerWidth||0),height:Math.ceil(document.documentElement.scrollHeight||0)})}catch{}}callServerTool(n){return this.request({method:"tools/call",params:n})}sendMessage(n){return this.request({method:"ui/message",params:n})}};var m=new M({name:"Antigravity Phone Bridge",version:"0.2.2"}),p={},b=null,O="phone",D="iphone",H="wechat",S=!1,T=!1,q=!1,_=[],k=[],h="",$="",u=e=>document.getElementById(e);function f(e){return String(e||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}function U(e){return e?e<1024?`${e} B`:e<1024*1024?`${(e/1024).toFixed(1)} KB`:`${(e/(1024*1024)).toFixed(2)} MB`:"0 B"}function a(e,n="neutral"){let o=u("status-msg");o.textContent=e,o.dataset.tone=n}function G(e){O=e,document.querySelectorAll("[data-tab]").forEach(n=>{let o=n.dataset.tab===e;n.setAttribute("aria-selected",o?"true":"false"),n.classList.toggle("active",o)}),document.querySelectorAll("[data-panel]").forEach(n=>{n.hidden=n.dataset.panel!==e}),e==="pair"&&(b?E():L())}function E(){let e=u("pair-content");if(!b){e.innerHTML='<div class="empty-state"><p class="empty-sub">正在准备配对二维码</p></div>';return}let n=u("pair-base-url");n.value||(n.value=b.base_url);let o=u("gw-status");o.textContent=b.gateway_running?"远程服务运行中":"远程服务未启动",o.dataset.tone=b.gateway_running?"ok":"warn";let l=document.getElementById("btn-start-gw");l&&(l.hidden=b.gateway_running),document.querySelectorAll("[data-os]").forEach(t=>{t.classList.toggle("active",t.dataset.os===D)}),D==="iphone"?(e.innerHTML=`
+  <script>(()=>{function j(e){let n=document.documentElement;n.setAttribute("data-theme",e),n.style.colorScheme=e}function D(e){let n=document.documentElement.style;for(let[s,l]of Object.entries(e))l!==void 0&&n.setProperty(s,l)}var C=class{appInfo;pending=new Map;nextId=1;hostCapabilities;hostContext;connected=!1;ontoolinput;ontoolresult;ontoolcancelled;onhostcontextchanged;onteardown;constructor(n){this.appInfo=n}getHostCapabilities(){return this.hostCapabilities}getHostContext(){return this.hostContext}post(n){window.parent.postMessage(n,"*")}handleMessage=n=>{if(n.source&&n.source!==window.parent)return;let s=n.data;if(!(!s||typeof s!="object"||s.jsonrpc!=="2.0")){if(s.id!==void 0&&s.method===void 0){let l=Number(s.id),d=this.pending.get(l);if(!d)return;if(this.pending.delete(l),clearTimeout(d.timer),s.error){let i=typeof s.error.message=="string"?s.error.message:JSON.stringify(s.error);d.reject(new Error(i))}else d.resolve(s.result);return}if(s.id!==void 0&&typeof s.method=="string"){if(s.method==="ping"){this.post({jsonrpc:"2.0",id:s.id,result:{}});return}if(s.method==="ui/resource-teardown"){Promise.resolve(this.onteardown?.()).finally(()=>{this.post({jsonrpc:"2.0",id:s.id,result:{}})});return}this.post({jsonrpc:"2.0",id:s.id,error:{code:-32601,message:`Method not found: ${s.method}`}});return}if(typeof s.method=="string"){let l=s.params??{};switch(s.method){case"ui/notifications/tool-input":this.ontoolinput?.(l);break;case"ui/notifications/tool-result":this.ontoolresult?.(l);break;case"ui/notifications/tool-cancelled":this.ontoolcancelled?.(l);break;case"ui/notifications/host-context-changed":this.hostContext={...this.hostContext||{},...l},this.onhostcontextchanged?.(l);break}}}};request(n,s=3e4){let l=this.nextId++;return new Promise((d,i)=>{let c=setTimeout(()=>{this.pending.delete(l),i(new Error(`Request timeout: ${n.method}`))},s);this.pending.set(l,{resolve:d,reject:i,timer:c}),this.post({jsonrpc:"2.0",id:l,method:n.method,params:n.params??{}})})}notify(n,s={}){this.post({jsonrpc:"2.0",method:n,params:s})}async connect(){if(this.connected)return;this.connected=!0,window.addEventListener("message",this.handleMessage);let n=await this.request({method:"ui/initialize",params:{appCapabilities:{},appInfo:this.appInfo,protocolVersion:"2026-01-26"}});this.hostCapabilities=n?.hostCapabilities,this.hostContext=n?.hostContext,this.notify("ui/notifications/initialized",{});try{this.notify("ui/notifications/size-changed",{width:Math.ceil(window.innerWidth||0),height:Math.ceil(document.documentElement.scrollHeight||0)})}catch{}}callServerTool(n){return this.request({method:"tools/call",params:n})}sendMessage(n){return this.request({method:"ui/message",params:n})}};var b=new C({name:"Antigravity Phone Bridge",version:"0.2.2"}),g={},h=null,K="phone",G="iphone",A="wechat",B=!1,S=!1,N=!1,y=[],T=[],v="",P="",_=null,M=!1,R=null,te=null,m=e=>document.getElementById(e);function f(e){return String(e||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}function be(e){return e?e<1024?`${e} B`:e<1024*1024?`${(e/1024).toFixed(1)} KB`:`${(e/(1024*1024)).toFixed(2)} MB`:"0 B"}function a(e,n="neutral"){let s=m("status-msg");s.textContent=e,s.dataset.tone=n}function ne(e){K=e,document.querySelectorAll("[data-tab]").forEach(n=>{let s=n.dataset.tab===e;n.setAttribute("aria-selected",s?"true":"false"),n.classList.toggle("active",s)}),document.querySelectorAll("[data-panel]").forEach(n=>{n.hidden=n.dataset.panel!==e}),e==="pair"&&(h?H():q())}function H(){let e=m("pair-content");if(!h){e.innerHTML='<div class="empty-state"><p class="empty-sub">正在准备配对二维码</p></div>';return}let n=m("pair-base-url");n.value||(n.value=h.base_url);let s=m("gw-status");s.textContent=h.gateway_running?"远程服务运行中":"远程服务未启动",s.dataset.tone=h.gateway_running?"ok":"warn";let l=document.getElementById("btn-start-gw");l&&(l.hidden=h.gateway_running),document.querySelectorAll("[data-os]").forEach(i=>{i.classList.toggle("active",i.dataset.os===G)}),G==="iphone"?(e.innerHTML=`
       <div class="pair-grid">
-        <div class="qr-frame" aria-label="手机网页控制台二维码">${b.mobile_qr_svg}</div>
+        <div class="qr-frame" aria-label="手机网页控制台二维码">${h.mobile_qr_svg}</div>
         <div class="pair-info">
           <p class="pair-title">扫码直达手机网页控制台（顶部可切 iPhone 快捷指令）</p>
           <p class="pair-desc">用手机相机或微信扫码即开控制台；点页面顶部「iPhone」可一键安装 4 个 Apple 官方签名快捷指令（轻点背面截屏 OCR、Siri 语音、微信分享、查进度）。</p>
-          <code class="pair-url">${f(b.mobile_url)}</code>
+          <code class="pair-url">${f(h.mobile_url)}</code>
           <div class="pair-actions">
             <button id="btn-export-iphone" class="btn-primary btn-sm">导出 .shortcut 并在访达打开（隔空投送）</button>
             <button id="btn-save-qr" class="btn-ghost btn-sm">保存二维码</button>
@@ -555,13 +652,13 @@ flex-shrink: 0;
             <div class="progress-track"><div id="export-progress-fill" class="progress-fill"></div></div>
           </div>
         </div>
-      </div>`,u("btn-export-iphone").onclick=()=>void z("iphone"),u("btn-save-qr").onclick=()=>void B("save","mobile"),u("btn-copy-qr").onclick=()=>void B("copy","mobile"),u("btn-copy-url").onclick=()=>void F(b.mobile_url)):(e.innerHTML=`
+      </div>`,m("btn-export-iphone").onclick=()=>void ee("iphone"),m("btn-save-qr").onclick=()=>void I("save","mobile"),m("btn-copy-qr").onclick=()=>void I("copy","mobile"),m("btn-copy-url").onclick=()=>void Z(h.mobile_url)):(e.innerHTML=`
       <div class="pair-grid">
-        <div class="qr-frame" aria-label="手机网页控制台二维码">${b.mobile_qr_svg}</div>
+        <div class="qr-frame" aria-label="手机网页控制台二维码">${h.mobile_qr_svg}</div>
         <div class="pair-info">
           <p class="pair-title">扫码直达手机网页控制台（顶部可切 Android 插件与命令行）</p>
           <p class="pair-desc">用安卓手机扫码直达控制台；点页面顶部「Android」可获取 HTTP Shortcuts 配置包、Termux 命令行脚本与免 App 桌面 PWA。</p>
-          <code class="pair-url">${f(b.mobile_url)}</code>
+          <code class="pair-url">${f(h.mobile_url)}</code>
           <div class="pair-actions">
             <button id="btn-push-android" class="btn-primary btn-sm">经 Type-C 一键推送到已连安卓手机</button>
             <button id="btn-export-android" class="btn-ghost btn-sm">导出配置包并在访达打开</button>
@@ -577,55 +674,85 @@ flex-shrink: 0;
             <div class="progress-track"><div id="export-progress-fill" class="progress-fill"></div></div>
           </div>
         </div>
-      </div>`,u("btn-push-android").onclick=()=>void J(),u("btn-export-android").onclick=()=>void z("android"),u("btn-save-qr").onclick=()=>void B("save","mobile"),u("btn-copy-qr").onclick=()=>void B("copy","mobile"),u("btn-copy-url").onclick=()=>void F(b.mobile_url));let d=document.getElementById("harness-strip");if(d){let t=(b.harnesses||[]).filter(s=>s.detected||s.mcp_installed);d.innerHTML=t.length?t.map(s=>`<span class="badge" data-tone="${s.mcp_installed?"ok":"warn"}" title="${f(s.config_path)}">${f(s.name)} · ${s.mcp_installed?"已接入":"待接入"}</span>`).join(""):'<span class="muted">仅检测到 Antigravity</span>'}}async function F(e){try{await navigator.clipboard.writeText(e),a("已复制安装链接","ok")}catch{a("请手动选中上方链接复制","neutral")}}async function B(e,n="mobile"){let o=document.getElementById(e==="save"?"btn-save-qr":"btn-copy-qr");o&&(o.disabled=!0),a(e==="save"?"正在保存二维码 PNG":"正在复制二维码图片","neutral");try{let l=u("pair-base-url").value.trim(),d=await m.callServerTool({name:"app_qr_action",arguments:{action:e,target:n,custom_base_url:l,reveal_in_finder:e==="save",...p.workspace_root?{workspace_root:p.workspace_root}:{}}}),t=d.structuredContent||{};if(d.isError||t.ok===!1)throw new Error(String(t.error||"操作失败"));if(e==="save"){a(`已保存二维码至 ${String(t.saved_path||"下载目录")}`,"ok");return}if(t.copied_native){a("已复制二维码图片，可直接 ⌘V 粘贴","ok");return}let s=String(t.png_base64||"");if(s&&navigator.clipboard&&typeof ClipboardItem<"u"){let c=atob(s),r=new Uint8Array(c.length);for(let g=0;g<c.length;g++)r[g]=c.charCodeAt(g);let i=new Blob([r],{type:"image/png"});await navigator.clipboard.write([new ClipboardItem({"image/png":i})]),a("已复制二维码图片","ok")}else a("请点「保存二维码」获取图片文件","warn")}catch(l){a(`${e==="save"?"保存":"复制"}二维码失败：${String(l)}`,"err")}finally{o&&(o.disabled=!1)}}async function L(e=""){a("更新二维码","neutral");try{let n=await m.callServerTool({name:"app_get_pairing_info",arguments:{custom_base_url:e,...p.workspace_root?{workspace_root:p.workspace_root}:{}}});n.structuredContent&&(b=n.structuredContent,E(),a(b.gateway_running?"配对就绪":"请启动远程网关",b.gateway_running?"ok":"warn"))}catch(n){a(`加载配对信息失败：${String(n)}`,"err")}}function y(e,n=0,o="",l="neutral"){let d=document.getElementById("export-progress"),t=document.getElementById("export-progress-label"),s=document.getElementById("export-progress-pct"),c=document.getElementById("export-progress-fill");if(!d||!t||!s||!c)return;d.hidden=!e;let r=Math.max(0,Math.min(1,n));t.textContent=o,s.textContent=`${Math.round(r*100)}%`,c.style.transform=`scaleX(${r})`,c.dataset.tone=l}var V={screen:"截屏发给 Antigravity",voice:"语音指挥 Antigravity",share:"发送文件到 Antigravity",status:"查 Antigravity 进度"};async function z(e){let n=document.getElementById(e==="iphone"?"btn-export-iphone":"btn-export-android");n&&(n.disabled=!0);let o=u("pair-base-url").value.trim(),l=p.workspace_root?{workspace_root:p.workspace_root}:{};try{if(e==="android"){a("正在导出安卓配置包","warn"),y(!0,.35,"正在生成安卓快捷指令 JSON 与 Termux 脚本…","neutral");let g=(await m.callServerTool({name:"app_export_client_bundle",arguments:{target:"android",custom_base_url:o,open_finder:!0,...l}})).structuredContent||{};y(!0,1,"已导出并打开访达目录","ok"),a(`已导出至 ${String(g.out_dir||"下载目录")}`,"ok");return}a("检查本地签名缓存","neutral"),y(!0,.12,"正在检查已签发的 Apple 快捷指令缓存…","neutral");let t=(await m.callServerTool({name:"app_export_client_bundle",arguments:{target:"iphone",custom_base_url:o,open_finder:!0,step_key:"check",...l}})).structuredContent||{},s=Number(t.total||4),c=Number(t.cached_count||0),r=t.missing||[];if(t.complete||r.length===0){y(!0,1,`已从缓存导出 ${s}/${s} 个官方签名快捷指令，已打开访达`,"ok"),a(`已导出至 ${String(t.out_dir||"下载目录")}`,"ok");return}a(`正在签发 ${r.length} 个快捷指令`,"warn");for(let i of r){let g=V[i]||i;y(!0,Math.max(.15,(c+.35)/s),`正在向 Apple 签发 (${c+1}/${s})：${g}…`,"neutral");let v=await m.callServerTool({name:"app_export_client_bundle",arguments:{target:"iphone",custom_base_url:o,open_finder:!1,step_key:i,...l}}),C=v.structuredContent||{};if(v.isError||C.signed===!1)throw new Error(`${g} 签名失败`);c+=1,y(!0,c/s,`已签发 ${c}/${s}：${g}`,c>=s?"ok":"neutral")}await m.callServerTool({name:"app_export_client_bundle",arguments:{target:"iphone",custom_base_url:o,open_finder:!0,step_key:"open_only",...l}}),y(!0,1,`全部 ${s}/${s} 个快捷指令已签发并打开访达`,"ok"),a(`已导出至 ${String(t.out_dir||"下载目录")}`,"ok")}catch(d){y(!0,1,`导出失败：${String(d)}`,"err"),a(`导出失败：${String(d)}`,"err")}finally{n&&(n.disabled=!1)}}async function J(){a("正在通过 Type-C 推送安卓快捷包","warn");try{let e=u("pair-base-url").value.trim(),n=await m.callServerTool({name:"phone_push_android_plugin",arguments:{base_url:e,...p.workspace_root?{workspace_root:p.workspace_root}:{}}}),o=n.structuredContent||{};n.isError||o.error?a(String(o.error||"推送失败"),"err"):a(`已推送至手机 ${String(o.remote_dir||"/sdcard/Download/Antigravity")}`,"ok")}catch(e){a(`推送失败：${String(e)}`,"err")}}function N(e){p={...p,...e},e.pairing&&(b=e.pairing),w(),O==="pair"&&b&&E()}function K(){let e=document.getElementById("awake-bar"),n=document.getElementById("awake-badge"),o=document.getElementById("awake-sub"),l=document.getElementById("btn-awake-toggle"),d=document.getElementById("btn-awake-lid"),t=document.getElementById("btn-awake-gui");if(!e||!n||!o||!l)return;let s=p.keep_awake||{enabled:!1,mode:"off",label:"未开启"},c=!!s.enabled,r=!!s.lid_close_awake,i=!!s.low_power_mode,g=!!s.gui_ready;e.dataset.active=c?"true":"false",n.textContent=s.label||(r?g?"合盖黑屏 · GUI 可用":i?"合盖锁屏低能耗":"合盖运行中":c?"息屏保活中":"未开启"),n.dataset.tone=s.screen_locked&&g?"warn":r?"ok":c?"warn":"neutral",o.textContent=s.detail||(r?"合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作（装包前请关闭）":c?"锁屏/息屏后可继续工作；如需合盖低能耗待机请点「授权合盖」":"开启后合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作"),l.textContent=c?"关闭":"开启",l.className=c?"btn-ghost btn-sm":"btn-primary btn-sm",t&&(r?(t.hidden=!1,t.textContent=g?"切回锁屏":"黑屏可用桌面",t.title=g?"当前合盖后背光归零且不锁屏（支持 computer-use/截屏），点击切回更安全的锁屏模式":"切换为合盖 0% 背光黑屏但不锁屏，让键鼠/截屏/computer-use 在合盖时也能正常运行"):t.hidden=!0),d&&(c&&!r?(d.hidden=!1,d.textContent="授权合盖"):r&&!i?(d.hidden=!1,d.textContent="开启低能耗"):d.hidden=!0)}async function P(e,n=!0,o=!0,l){let d=document.getElementById("btn-awake-toggle"),t=document.getElementById("btn-awake-lid"),s=document.getElementById("btn-awake-gui");d&&(d.disabled=!0),t&&(t.disabled=!0),s&&(s.disabled=!0),a(e?"正在更新合盖电源策略…":"正在关闭息屏不关机","warn");try{let c={enabled:e,lid_close:n,low_power_mode:o,...p.workspace_root?{workspace_root:p.workspace_root}:{}};typeof l=="boolean"&&(c.gui_ready=l);let i=(await m.callServerTool({name:"app_set_keep_awake",arguments:c})).structuredContent||{};p.keep_awake=i,K();let g=i.lid_close_awake?"ok":i.enabled?"warn":i.ok===!1?"err":"ok";a(String(i.message||i.label||"已更新电源状态"),g)}catch(c){a(`设置失败：${String(c)}`,"err")}finally{d&&(d.disabled=!1),t&&(t.disabled=!1),s&&(s.disabled=!1)}}function w(){K();let e=(p.devices||[]).length,n=(p.task_folders||[]).length;u("tab-phone-count").textContent=e>0?String(e):"",u("tab-tasks-count").textContent=n>0?String(n):"";let o=u("sandbox-path");o&&p.sandbox_root&&(o.textContent=p.sandbox_root);let l=u("devices-strip"),d=p.devices||[];d.length===0?l.innerHTML='<div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），或切到「手机配对」扫码无线远程使用。</p></div>':l.innerHTML=d.map(r=>`
+      </div>`,m("btn-push-android").onclick=()=>void he(),m("btn-export-android").onclick=()=>void ee("android"),m("btn-save-qr").onclick=()=>void I("save","mobile"),m("btn-copy-qr").onclick=()=>void I("copy","mobile"),m("btn-copy-url").onclick=()=>void Z(h.mobile_url));let d=document.getElementById("harness-strip");if(d){let i=(h.harnesses||[]).filter(c=>c.detected||c.mcp_installed);d.innerHTML=i.length?i.map(c=>`<span class="badge" data-tone="${c.mcp_installed?"ok":"warn"}" title="${f(c.config_path)}">${f(c.name)} · ${c.mcp_installed?"已接入":"待接入"}</span>`).join(""):'<span class="muted">仅检测到 Antigravity</span>'}}async function Z(e){try{await navigator.clipboard.writeText(e),a("已复制安装链接","ok")}catch{a("请手动选中上方链接复制","neutral")}}async function I(e,n="mobile"){let s=document.getElementById(e==="save"?"btn-save-qr":"btn-copy-qr");s&&(s.disabled=!0),a(e==="save"?"正在保存二维码 PNG":"正在复制二维码图片","neutral");try{let l=m("pair-base-url").value.trim(),d=await b.callServerTool({name:"app_qr_action",arguments:{action:e,target:n,custom_base_url:l,reveal_in_finder:e==="save",...g.workspace_root?{workspace_root:g.workspace_root}:{}}}),i=d.structuredContent||{};if(d.isError||i.ok===!1)throw new Error(String(i.error||"操作失败"));if(e==="save"){a(`已保存二维码至 ${String(i.saved_path||"下载目录")}`,"ok");return}if(i.copied_native){a("已复制二维码图片，可直接 ⌘V 粘贴","ok");return}let c=String(i.png_base64||"");if(c&&navigator.clipboard&&typeof ClipboardItem<"u"){let u=atob(c),o=new Uint8Array(u.length);for(let r=0;r<u.length;r++)o[r]=u.charCodeAt(r);let t=new Blob([o],{type:"image/png"});await navigator.clipboard.write([new ClipboardItem({"image/png":t})]),a("已复制二维码图片","ok")}else a("请点「保存二维码」获取图片文件","warn")}catch(l){a(`${e==="save"?"保存":"复制"}二维码失败：${String(l)}`,"err")}finally{s&&(s.disabled=!1)}}async function q(e=""){a("更新二维码","neutral");try{let n=await b.callServerTool({name:"app_get_pairing_info",arguments:{custom_base_url:e,...g.workspace_root?{workspace_root:g.workspace_root}:{}}});n.structuredContent&&(h=n.structuredContent,H(),a(h.gateway_running?"配对就绪":"请启动远程网关",h.gateway_running?"ok":"warn"))}catch(n){a(`加载配对信息失败：${String(n)}`,"err")}}function E(e,n=0,s="",l="neutral"){let d=document.getElementById("export-progress"),i=document.getElementById("export-progress-label"),c=document.getElementById("export-progress-pct"),u=document.getElementById("export-progress-fill");if(!d||!i||!c||!u)return;d.hidden=!e;let o=Math.max(0,Math.min(1,n));i.textContent=s,c.textContent=`${Math.round(o*100)}%`,u.style.transform=`scaleX(${o})`,u.dataset.tone=l}var fe={screen:"截屏发给 Antigravity",voice:"语音指挥 Antigravity",share:"发送文件到 Antigravity",status:"查 Antigravity 进度"};async function ee(e){let n=document.getElementById(e==="iphone"?"btn-export-iphone":"btn-export-android");n&&(n.disabled=!0);let s=m("pair-base-url").value.trim(),l=g.workspace_root?{workspace_root:g.workspace_root}:{};try{if(e==="android"){a("正在导出安卓配置包","warn"),E(!0,.35,"正在生成安卓快捷指令 JSON 与 Termux 脚本…","neutral");let r=(await b.callServerTool({name:"app_export_client_bundle",arguments:{target:"android",custom_base_url:s,open_finder:!0,...l}})).structuredContent||{};E(!0,1,"已导出并打开访达目录","ok"),a(`已导出至 ${String(r.out_dir||"下载目录")}`,"ok");return}a("检查本地签名缓存","neutral"),E(!0,.12,"正在检查已签发的 Apple 快捷指令缓存…","neutral");let i=(await b.callServerTool({name:"app_export_client_bundle",arguments:{target:"iphone",custom_base_url:s,open_finder:!0,step_key:"check",...l}})).structuredContent||{},c=Number(i.total||4),u=Number(i.cached_count||0),o=i.missing||[];if(i.complete||o.length===0){E(!0,1,`已从缓存导出 ${c}/${c} 个官方签名快捷指令，已打开访达`,"ok"),a(`已导出至 ${String(i.out_dir||"下载目录")}`,"ok");return}a(`正在签发 ${o.length} 个快捷指令`,"warn");for(let t of o){let r=fe[t]||t;E(!0,Math.max(.15,(u+.35)/c),`正在向 Apple 签发 (${u+1}/${c})：${r}…`,"neutral");let p=await b.callServerTool({name:"app_export_client_bundle",arguments:{target:"iphone",custom_base_url:s,open_finder:!1,step_key:t,...l}}),k=p.structuredContent||{};if(p.isError||k.signed===!1)throw new Error(`${r} 签名失败`);u+=1,E(!0,u/c,`已签发 ${u}/${c}：${r}`,u>=c?"ok":"neutral")}await b.callServerTool({name:"app_export_client_bundle",arguments:{target:"iphone",custom_base_url:s,open_finder:!0,step_key:"open_only",...l}}),E(!0,1,`全部 ${c}/${c} 个快捷指令已签发并打开访达`,"ok"),a(`已导出至 ${String(i.out_dir||"下载目录")}`,"ok")}catch(d){E(!0,1,`导出失败：${String(d)}`,"err"),a(`导出失败：${String(d)}`,"err")}finally{n&&(n.disabled=!1)}}async function he(){a("正在通过 Type-C 推送安卓快捷包","warn");try{let e=m("pair-base-url").value.trim(),n=await b.callServerTool({name:"phone_push_android_plugin",arguments:{base_url:e,...g.workspace_root?{workspace_root:g.workspace_root}:{}}}),s=n.structuredContent||{};n.isError||s.error?a(String(s.error||"推送失败"),"err"):a(`已推送至手机 ${String(s.remote_dir||"/sdcard/Download/Antigravity")}`,"ok")}catch(e){a(`推送失败：${String(e)}`,"err")}}function J(e){g={...g,...e},e.pairing&&(h=e.pairing),x(),K==="pair"&&h&&H()}function se(){let e=document.getElementById("awake-bar"),n=document.getElementById("awake-badge"),s=document.getElementById("awake-sub"),l=document.getElementById("btn-awake-toggle"),d=document.getElementById("btn-awake-lid"),i=document.getElementById("btn-awake-gui");if(!e||!n||!s||!l)return;let c=g.keep_awake||{enabled:!1,mode:"off",label:"未开启"},u=!!c.enabled,o=!!c.lid_close_awake,t=!!c.low_power_mode,r=!!c.gui_ready;e.dataset.active=u?"true":"false",n.textContent=c.label||(o?r?"合盖黑屏 · GUI 可用":t?"合盖锁屏低能耗":"合盖运行中":u?"息屏保活中":"未开启"),n.dataset.tone=c.screen_locked&&r?"warn":o?"ok":u?"warn":"neutral",s.textContent=c.detail||(o?"合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作（装包前请关闭）":u?"锁屏/息屏后可继续工作；如需合盖低能耗待机请点「授权合盖」":"开启后合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作"),l.textContent=u?"关闭":"开启",l.className=u?"btn-ghost btn-sm":"btn-primary btn-sm",i&&(o?(i.hidden=!1,i.textContent=r?"切回锁屏":"黑屏可用桌面",i.title=r?"当前合盖后背光归零且不锁屏（支持 computer-use/截屏），点击切回更安全的锁屏模式":"切换为合盖 0% 背光黑屏但不锁屏，让键鼠/截屏/computer-use 在合盖时也能正常运行"):i.hidden=!0),d&&(u&&!o?(d.hidden=!1,d.textContent="授权合盖"):o&&!t?(d.hidden=!1,d.textContent="开启低能耗"):d.hidden=!0)}async function O(e,n=!0,s=!0,l){let d=document.getElementById("btn-awake-toggle"),i=document.getElementById("btn-awake-lid"),c=document.getElementById("btn-awake-gui");d&&(d.disabled=!0),i&&(i.disabled=!0),c&&(c.disabled=!0),a(e?"正在更新合盖电源策略…":"正在关闭息屏不关机","warn");try{let u={enabled:e,lid_close:n,low_power_mode:s,...g.workspace_root?{workspace_root:g.workspace_root}:{}};typeof l=="boolean"&&(u.gui_ready=l);let t=(await b.callServerTool({name:"app_set_keep_awake",arguments:u})).structuredContent||{};g.keep_awake=t,se();let r=t.lid_close_awake?"ok":t.enabled?"warn":t.ok===!1?"err":"ok";a(String(t.message||t.label||"已更新电源状态"),r)}catch(u){a(`设置失败：${String(u)}`,"err")}finally{d&&(d.disabled=!1),i&&(i.disabled=!1),c&&(c.disabled=!1)}}function x(){se();let e=(g.devices||[]).length,n=(g.task_folders||[]).length;m("tab-phone-count").textContent=e>0?String(e):"",m("tab-tasks-count").textContent=n>0?String(n):"";let s=m("sandbox-path");s&&g.sandbox_root&&(s.textContent=g.sandbox_root);let l=m("devices-strip"),d=g.devices||[];d.length===0?l.innerHTML='<div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），或切到「手机配对」扫码无线远程使用。</p></div>':l.innerHTML=d.map(o=>`
       <div class="device-row">
         <div class="device-main">
-          <span class="device-name">${f(r.model||r.serial)}</span>
-          <span class="device-os">${f(r.os_version)}</span>
+          <span class="device-name">${f(o.model||o.serial)}</span>
+          <span class="device-os">${f(o.os_version)}</span>
         </div>
-        <span class="badge" data-tone="${r.state==="ready"?"ok":"warn"}">${r.state==="ready"?"已连接":f(r.state)}</span>
-        <p class="device-hint">${f(r.hint)}</p>
-      </div>`).join("");let t=u("phone-results");if(k.length>0)t.innerHTML=k.map((r,i)=>{let g=r.bundle_id||r.package||"",v=r.name||g,C=!r.file_sharing||r.file_sharing==="True";return`
+        <span class="badge" data-tone="${o.state==="ready"?"ok":"warn"}">${o.state==="ready"?"已连接":f(o.state)}</span>
+        <p class="device-hint">${f(o.hint)}</p>
+      </div>`).join("");let i=m("phone-results");if(T.length>0)i.innerHTML=T.map((o,t)=>{let r=o.bundle_id||o.package||"",p=o.name||r,k=!o.file_sharing||o.file_sharing==="True";return`
       <div class="list-row">
         <div class="list-main">
-          <span class="row-title">${f(v)}</span>
-          <span class="row-sub">${f(g)}</span>
+          <span class="row-title">${f(p)}</span>
+          <span class="row-sub">${f(r)}</span>
         </div>
         <div class="row-actions">
-          ${C?`<button class="btn-ghost btn-sm" data-app-idx="${i}">浏览文件</button>`:'<span class="badge" data-tone="neutral">系统沙箱</span>'}
+          ${k?`<button class="btn-ghost btn-sm" data-app-idx="${t}">浏览文件</button>`:'<span class="badge" data-tone="neutral">系统沙箱</span>'}
         </div>
-      </div>`}).join(""),t.querySelectorAll("button[data-app-idx]").forEach(r=>{r.onclick=()=>{let i=k[Number(r.dataset.appIdx)];i&&j({bundle_id:i.bundle_id,package_name:i.package,category:"all"})}});else if(_.length>0)t.innerHTML=_.map((r,i)=>{let g=r.metadata?.title?`《${r.metadata.title}》`:"",v=[r.source,r.modified_hint,U(r.size_bytes)].filter(Boolean).join("  ");return`
-      <div class="list-row">
-        <div class="list-main">
-          <div class="row-head">
-            <span class="row-title">${f(g?`${g} ${r.name}`:r.name)}</span>
-          </div>
-          <span class="row-sub">${f(v)}</span>
-        </div>
-        <div class="row-actions">
-          <button class="btn-ghost btn-sm" data-pull-idx="${i}" ${S?"":"disabled"}>拉取并处理</button>
-        </div>
-      </div>`}).join(""),t.querySelectorAll("button[data-pull-idx]").forEach(r=>{r.onclick=()=>{let i=_[Number(r.dataset.pullIdx)];if(!i||!S)return;let g=`请从 Type-C 连接的手机拉取文件 \`${i.remote_path}\``+(i.bundle_id?`（bundle_id="${i.bundle_id}"）`:"")+"到独立沙盘任务目录中，并读取整理该文件内容。";m.sendMessage({role:"user",content:[{type:"text",text:g}]}),a(`已发送拉取指令：${i.name}`,"ok")}});else if(h){let r=S?'<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 Antigravity 分析此屏幕内容</button></div>':"";t.innerHTML=`${r}<pre class="context-pre">${f(h)}</pre>`;let i=document.getElementById("btn-send-screen");i&&(i.onclick=()=>{let g=$?`
-
-> 手机截屏原图：\`${$}\`（可用 read_file 查看原图）`:"",v=`请根据我当前手机屏幕上的内容帮我整理并提取关键信息：
-
-${h.slice(0,2200)}${g}`;m.sendMessage({role:"user",content:[{type:"text",text:v}]}),a("已将手机屏幕内容发给 Antigravity","ok")})}else t.innerHTML='<div class="empty-state"><p class="empty-sub">点上方「看当前手机屏幕」可直接抓取正在查看的微信/小说/视频界面并做中文识别，或点击分类标签按最新时间浏览文件。</p></div>';let s=u("folders-list"),c=p.task_folders||[];c.length===0?s.innerHTML='<div class="empty-state"><p class="empty-title">暂无沙盘任务目录</p><p class="empty-sub">通过 iPhone 快捷指令或安卓插件远程下达任务后，会自动在独立沙盘中建立隔离目录。</p></div>':(s.innerHTML=c.map((r,i)=>`
+      </div>`}).join(""),i.querySelectorAll("button[data-app-idx]").forEach(o=>{o.onclick=()=>{let t=T[Number(o.dataset.appIdx)];t&&U({bundle_id:t.bundle_id,package_name:t.package,category:"all"})}});else if(y.length>0)i.innerHTML=y.map((o,t)=>{let r=o.metadata?.title?`《${o.metadata.title}》`:"",p=[o.source,o.modified_hint,be(o.size_bytes)].filter(Boolean).join("  ");return`
       <div class="list-row">
         <div class="list-main">
           <div class="row-head">
-            <span class="row-title">${f(r.name)}</span>
-            <span class="badge" data-tone="${r.status==="COMMITTED"?"ok":"warn"}">${r.status==="COMMITTED"?"已固化":"进行中"}</span>
+            <span class="row-title">${f(r?`${r} ${o.name}`:o.name)}</span>
           </div>
-          <span class="row-sub">${f(r.requirement||r.folder_path)}</span>
+          <span class="row-sub">${f(p)}</span>
         </div>
         <div class="row-actions">
-          <button class="btn-ghost btn-sm" data-open-idx="${i}">打开</button>
-          ${r.status!=="COMMITTED"?`<button class="btn-ghost btn-sm" data-commit-idx="${i}">固化</button>`:""}
-          <button class="btn-ghost btn-sm btn-danger-text" data-discard-idx="${i}">清理</button>
+          <button class="btn-ghost btn-sm" data-pull-idx="${t}" ${B?"":"disabled"}>拉取并处理</button>
         </div>
-      </div>`).join(""),s.querySelectorAll("button[data-open-idx]").forEach(r=>{r.onclick=async()=>{let i=c[Number(r.dataset.openIdx)];if(i)try{await m.request({method:"com.google.antigravity/toggle-aux-pane",params:{tabType:"fileView",uri:i.file_uri}})}catch{a(`目录路径：${i.folder_path}`,"neutral")}}}),s.querySelectorAll("button[data-commit-idx]").forEach(r=>{r.onclick=async()=>{let i=c[Number(r.dataset.commitIdx)];i&&(await m.callServerTool({name:"sandbox_finalize_task_folder",arguments:{task_dir:i.folder_path,action:"commit",workspace_root:p.workspace_root}}),a(`已固化 ${i.name}`,"ok"),await x(!1))}}),s.querySelectorAll("button[data-discard-idx]").forEach(r=>{r.onclick=async()=>{let i=c[Number(r.dataset.discardIdx)];i&&(await m.callServerTool({name:"sandbox_finalize_task_folder",arguments:{task_dir:i.folder_path,action:"discard",workspace_root:p.workspace_root}}),a(`已清理 ${i.name}`,"warn"),await x(!1))}}))}async function x(e=!1){if(!q){q=!0,e||a("同步中","neutral");try{let n=await m.callServerTool({name:"app_get_dashboard_state",arguments:{fresh:!0,...p.workspace_root?{workspace_root:p.workspace_root}:{}}});if(n.structuredContent&&(N(n.structuredContent),e||a("已就绪","ok")),!e&&O==="pair"){let o=u("pair-base-url").value.trim();o&&o!==b?.base_url&&await L(o)}}catch(n){e||a(`刷新失败：${String(n)}`,"err")}finally{q=!1}}}async function j(e={}){let n=e.category||H,o=u("phone-query").value.trim();a("扫描中","warn"),k=[];let l={category:n,query:o,max_results:30};e.bundle_id&&(l.bundle_id=e.bundle_id),e.package_name&&(l.package_name=e.package_name);let d=await m.callServerTool({name:"phone_list_files",arguments:l}),t=d.structuredContent||{};d.isError||t.error?(_=[],h=String(t.error||"读取失败"),a("读取失败","err")):(_=t.files||[],h=_.length?"":"该分类下未匹配到文件。",a(`已列出 ${_.length} 个文件`,"ok")),w()}function W(){document.querySelectorAll("[data-tab]").forEach(t=>{t.onclick=()=>G(t.dataset.tab)}),document.querySelectorAll("[data-os]").forEach(t=>{t.onclick=()=>{D=t.dataset.os||"iphone",E()}}),u("btn-update-qr").onclick=()=>{L(u("pair-base-url").value.trim())};let e=document.getElementById("btn-start-gw");e&&(e.onclick=async()=>{e.disabled=!0,a("正在启动本地远程网关…","warn");try{let t=await m.callServerTool({name:"app_start_remote_gateway",arguments:{...p.workspace_root?{workspace_root:p.workspace_root}:{}}}),s=t.structuredContent||{};t.isError||s.ok===!1?a("启动失败，请查看日志或终端运行 ag-phone remote","err"):(a("远程网关已启动，可立即扫码配对","ok"),await L(u("pair-base-url").value.trim()))}catch(t){a(`启动失败：${String(t)}`,"err")}finally{e.disabled=!1}});let n=document.getElementById("btn-sync-harnesses");n&&(n.onclick=async()=>{n.disabled=!0,a("正在同步 MCP 到其他 AgentHarness","warn");try{let s=(await m.callServerTool({name:"app_install_all_harnesses",arguments:{target:"all",...p.workspace_root?{workspace_root:p.workspace_root}:{}}})).structuredContent||{};b&&Array.isArray(s.harnesses)&&(b.harnesses=s.harnesses,E()),a("已同步注册到全部已检测 AgentHarness","ok")}catch(t){a(`同步失败：${String(t)}`,"err")}finally{n.disabled=!1}}),document.querySelectorAll("[data-cat]").forEach(t=>{t.onclick=()=>{H=t.dataset.cat||"all",document.querySelectorAll("[data-cat]").forEach(s=>{s.classList.toggle("active",s===t)}),j({category:H})}}),u("phone-query").addEventListener("keydown",t=>{t.key==="Enter"&&j({category:H})}),u("btn-refresh").onclick=()=>void x(!1);let o=document.getElementById("btn-awake-toggle");o&&(o.onclick=()=>{let t=!!p.keep_awake?.enabled;P(!t,!0)});let l=document.getElementById("btn-awake-lid");l&&(l.onclick=()=>void P(!0,!0,!0));let d=document.getElementById("btn-awake-gui");d&&(d.onclick=()=>{let t=!p.keep_awake?.gui_ready,s=!!p.keep_awake?.low_power_mode;P(!0,!0,s,t)}),u("btn-open-sandbox").onclick=async()=>{try{let s=(await m.callServerTool({name:"app_open_sandbox_dir",arguments:p.workspace_root?{workspace_root:p.workspace_root}:{}})).structuredContent||{};a(`已打开 ${String(s.sandbox_root||"独立沙盘目录")}`,"ok")}catch(t){a(`打开失败：${String(t)}`,"err")}},u("btn-phone-apps").onclick=async()=>{a("读取应用列表","warn"),_=[],h="";let t=u("phone-query").value.trim(),s=await m.callServerTool({name:"phone_list_apps",arguments:{query:t}}),c=s.structuredContent||{};s.isError||c.error?(h=String(c.error||"读取失败"),a("读取失败","err")):(k=c.apps||[],a(`共 ${k.length} 个应用`,"ok")),w()},u("btn-phone-screen").onclick=async()=>{a("正在抓取手机屏幕并做中文 OCR","warn"),_=[],k=[],$="";let t=await m.callServerTool({name:"phone_read_context",arguments:{mode:"screen"}}),s=t.structuredContent||{};if(t.isError||s.error)h=String(s.error||"读取失败"),a("未捕获到屏幕","err");else{$=String(s.local_path||"");let c=s.visible_texts||[];h=c.length?c.join(`
-`):String(s.ocr_text||"")||JSON.stringify(s,null,2),a(`已提取 ${c.length} 行屏幕文字`,"ok")}w()},u("btn-phone-notif").onclick=async()=>{a("读取手机通知","warn"),_=[],k=[];let t=u("phone-query").value.trim(),s=await m.callServerTool({name:"phone_read_context",arguments:{mode:"notifications",app_filter:t}}),c=s.structuredContent||{};if(s.isError||c.error)h=String(c.error||"读取失败"),a("读取失败","err");else{let r=c.notifications||[];h=r.length?r.map(i=>`[${i.package}] ${i.title}: ${i.text}`).join(`
-`):JSON.stringify(c,null,2),a(`已读取 ${r.length} 条通知`,"ok")}w()}}m.ontoolresult=e=>{if(e.structuredContent){T=!0;let n=e.structuredContent;N(n),a("已就绪","ok"),n.devices_stale&&x(!0)}};m.onhostcontextchanged=e=>{e.theme&&I(e.theme),e.styles?.variables&&A(e.styles.variables)};W();G("phone");var R=window.__BOOT;R&&typeof R=="object"&&(T=!0,N(R),a("已就绪","ok"));async function Q(){await m.connect();let e=m.getHostContext();e?.theme&&I(e.theme),e?.styles?.variables&&A(e.styles.variables),S=!!m.getHostCapabilities()?.message,T&&_.length>0&&w(),T||setTimeout(()=>{T||x(!0)},120)}Q();})();
+      </div>`}).join(""),i.querySelectorAll("button[data-pull-idx]").forEach(o=>{o.onclick=()=>{let t=y[Number(o.dataset.pullIdx)];if(!t||!B)return;let r=`请从 Type-C 连接的手机拉取文件 \`${t.remote_path}\``+(t.bundle_id?`（bundle_id="${t.bundle_id}"）`:"")+"到独立沙盘任务目录中，并读取整理该文件内容。";b.sendMessage({role:"user",content:[{type:"text",text:r}]}),a(`已发送拉取指令：${t.name}`,"ok")}});else if(_){let o=_.hardware||{},t=_.memory||{},r=_.storage||{},p=_.battery||{},k=_.processes||[],$=_.crashes||[],oe=_.foreground||{},Q=Number(t.used_percent||0),re=t.total_mb?`${t.used_mb} / ${t.total_mb} MB (${Q}%)`:`${Number(t.running_process_count||k.length||0)} 个运行进程`,ae=Number(r.used_percent||0),ie=r.total_gb?`已用 ${r.used_gb} / ${r.total_gb} GB`:"未读取",le=r.available_gb!==void 0?`剩余可用 ${r.available_gb} GB`:"",ce=p.level_percent!==void 0&&p.level_percent!==null?`${p.level_percent}%${p.charging?" · 充电中":""}`:"未知",de=[p.health_percent?`健康度 ${p.health_percent}%`:"",p.cycle_count?`循环 ${p.cycle_count} 次`:"",p.temperature_c!==void 0&&p.temperature_c!==null?`${p.temperature_c}°C`:""].filter(Boolean),X=t.top_processes_by_ram||[],ue=(X.length?X:k.slice(0,12)).map(w=>{let me=String(w.process||w.name||""),ge=w.pss_mb!==void 0?`${w.pss_mb} MB`:w.cpu_percent!==void 0?`CPU ${w.cpu_percent}% · MEM ${w.mem_percent}%`:`PID ${w.pid}`;return`<div class="list-row"><div class="list-main"><span class="row-title">${f(me)}</span><span class="row-sub">PID ${f(String(w.pid||""))}</span></div><span class="badge" data-tone="neutral">${f(ge)}</span></div>`}).join(""),pe=B?'<div class="screen-actions"><button id="btn-send-telemetry" class="btn-primary btn-sm">让 Antigravity 分析手机内存与运行数据</button></div>':"";i.innerHTML=`
+      ${pe}
+      <div class="tel-grid">
+        <div class="tel-card">
+          <span class="tel-k">运行内存 (RAM) / 进程</span>
+          <span class="tel-v">${f(re)}</span>
+          ${t.total_mb?`<div class="tel-bar"><span style="width:${Math.min(100,Q)}%"></span></div>`:""}
+          <span class="tel-sub">${f(String(oe.package||o.product_type||o.model||""))}</span>
+        </div>
+        <div class="tel-card">
+          <span class="tel-k">机身存储 (ROM)</span>
+          <span class="tel-v">${f(ie)}</span>
+          ${r.total_gb?`<div class="tel-bar"><span style="width:${Math.min(100,ae)}%"></span></div>`:""}
+          <span class="tel-sub">${f(le)}</span>
+        </div>
+        <div class="tel-card">
+          <span class="tel-k">电池与温度</span>
+          <span class="tel-v">${f(ce)}</span>
+          <span class="tel-sub">${f(de.join(" · ")||"正常")}</span>
+        </div>
+      </div>
+      ${ue}
+      ${$.length?`<pre class="context-pre">最近崩溃日志 (${$.length}):
+${f($.slice(-6).join(`
+`))}</pre>`:""}`;let Y=document.getElementById("btn-send-telemetry");Y&&(Y.onclick=()=>{let w=`请分析我通过 Type-C 连接的手机实时内存、存储、进程与运行状态数据，给出优化或排查建议：
+
+\`\`\`json
+${JSON.stringify(_,null,2).slice(0,3500)}
+\`\`\``;b.sendMessage({role:"user",content:[{type:"text",text:w}]}),a("已将手机内存与系统数据发给 Antigravity","ok")})}else if(v){let o=B?'<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 Antigravity 分析此屏幕内容</button></div>':"";i.innerHTML=`${o}<pre class="context-pre">${f(v)}</pre>`;let t=document.getElementById("btn-send-screen");t&&(t.onclick=()=>{let r=P?`
+
+> 手机截屏原图：\`${P}\`（可用 read_file 查看原图）`:"",p=`请根据我当前手机屏幕上的内容帮我整理并提取关键信息：
+
+${v.slice(0,2200)}${r}`;b.sendMessage({role:"user",content:[{type:"text",text:p}]}),a("已将手机屏幕内容发给 Antigravity","ok")})}else i.innerHTML='<div class="empty-state"><p class="empty-sub">点上方「看当前手机屏幕」可直接抓取正在查看的微信/小说/视频界面并做中文识别，或点击分类标签按最新时间浏览文件。</p></div>';let c=m("folders-list"),u=g.task_folders||[];u.length===0?c.innerHTML='<div class="empty-state"><p class="empty-title">暂无沙盘任务目录</p><p class="empty-sub">通过 iPhone 快捷指令或安卓插件远程下达任务后，会自动在独立沙盘中建立隔离目录。</p></div>':(c.innerHTML=u.map((o,t)=>`
+      <div class="list-row">
+        <div class="list-main">
+          <div class="row-head">
+            <span class="row-title">${f(o.name)}</span>
+            <span class="badge" data-tone="${o.status==="COMMITTED"?"ok":"warn"}">${o.status==="COMMITTED"?"已固化":"进行中"}</span>
+          </div>
+          <span class="row-sub">${f(o.requirement||o.folder_path)}</span>
+        </div>
+        <div class="row-actions">
+          <button class="btn-ghost btn-sm" data-open-idx="${t}">打开</button>
+          ${o.status!=="COMMITTED"?`<button class="btn-ghost btn-sm" data-commit-idx="${t}">固化</button>`:""}
+          <button class="btn-ghost btn-sm btn-danger-text" data-discard-idx="${t}">清理</button>
+        </div>
+      </div>`).join(""),c.querySelectorAll("button[data-open-idx]").forEach(o=>{o.onclick=async()=>{let t=u[Number(o.dataset.openIdx)];if(t)try{await b.request({method:"com.google.antigravity/toggle-aux-pane",params:{tabType:"fileView",uri:t.file_uri}})}catch{a(`目录路径：${t.folder_path}`,"neutral")}}}),c.querySelectorAll("button[data-commit-idx]").forEach(o=>{o.onclick=async()=>{let t=u[Number(o.dataset.commitIdx)];t&&(await b.callServerTool({name:"sandbox_finalize_task_folder",arguments:{task_dir:t.folder_path,action:"commit",workspace_root:g.workspace_root}}),a(`已固化 ${t.name}`,"ok"),await L(!1))}}),c.querySelectorAll("button[data-discard-idx]").forEach(o=>{o.onclick=async()=>{let t=u[Number(o.dataset.discardIdx)];t&&(await b.callServerTool({name:"sandbox_finalize_task_folder",arguments:{task_dir:t.folder_path,action:"discard",workspace_root:g.workspace_root}}),a(`已清理 ${t.name}`,"warn"),await L(!1))}}))}async function L(e=!1){if(!N){N=!0,e||a("同步中","neutral");try{let n=await b.callServerTool({name:"app_get_dashboard_state",arguments:{fresh:!0,...g.workspace_root?{workspace_root:g.workspace_root}:{}}});if(n.structuredContent&&(J(n.structuredContent),e||a("已就绪","ok")),!e&&K==="pair"){let s=m("pair-base-url").value.trim();s&&s!==h?.base_url&&await q(s)}}catch(n){e||a(`刷新失败：${String(n)}`,"err")}finally{N=!1}}}function W(e){let n=document.getElementById("live-stage");if(!n)return;let s=e.session||null;M=!!e.active,te=s,n.hidden=!s;let l=document.getElementById("btn-phone-live");if(l){let t=l.querySelector("span");t&&(t.textContent=M?"实时视频进行中":"实时演示视频")}if(!s)return;let d=document.getElementById("live-rec-dot");d&&d.setAttribute("data-live",M?"true":"false");let i=document.getElementById("live-meta-text");if(i){let t=M?"实时录制中":"已结束录制";i.textContent=`${t} · ${Number(s.elapsed_seconds||0).toFixed(1)}s · ${Number(s.frame_count||0)} 帧 · ${Number(s.keyframe_count||0)} 画面变化`}let c=document.getElementById("live-img"),u=String(e.preview_data_uri||"");c&&u&&(c.src=u);let o=document.getElementById("live-timeline");if(o){let t=s.timeline||[];t.length?o.innerHTML=t.slice(-5).map(r=>{let p=(r.new_lines||[]).slice(0,2).join(" / ");return`<div>[${Number(r.offset_sec||0).toFixed(1)}s] ${f(p||`关键帧 #${r.index}`)}</div>`}).join(""):o.innerHTML="<span>正在持续监听画面变化与文字时间线…</span>"}}function z(){R!==null&&(window.clearInterval(R),R=null)}function _e(){z();let e=!1;R=window.setInterval(async()=>{if(!(e||!M)){e=!0;try{let s=(await b.callServerTool({name:"app_phone_stream_action",arguments:{action:"status",include_preview:!0}})).structuredContent||{};W(s),s.active||z()}catch{}finally{e=!1}}},180)}async function ve(){a("正在启动 Type-C 实时连贯视频流…","warn");try{let e=await b.callServerTool({name:"app_phone_stream_action",arguments:{action:"start",fps:10,max_width:640,include_preview:!0}}),n=e.structuredContent||{};if(e.isError||n.ok===!1){a(String(n.error||"启动实时视频失败"),"err"),_=null,y=[],T=[],v=String(n.error||"未能启动实时视频流"),x();return}W(n),_e(),a("已开启实时演示视频（后台同步录制连贯 MP4 与文字时间线）","ok")}catch(e){a(`启动实时视频失败：${String(e)}`,"err")}}async function F(e=!1){z(),a("正在封存连贯 MP4 视频…","warn");try{let s=(await b.callServerTool({name:"app_phone_stream_action",arguments:{action:"stop",include_preview:!0}})).structuredContent||{};W(s);let l=s.session||te||{};if(a("实时演示视频已保存","ok"),e&&B&&l.video_path){let d=`请直接观看我刚才通过 Type-C 录制的手机实时连贯演示视频并分析完整操作过程与画面内容：
+- 连贯演示视频：\`${String(l.video_path)}\`（请用 read_file 直接观看视频）
+- 连续文字时间线：\`${String(l.timeline_md_path||"")}\``;b.sendMessage({role:"user",content:[{type:"text",text:d}]}),a("已将连贯演示视频发送给 Antigravity 观看","ok")}}catch(n){a(`停止失败：${String(n)}`,"err")}}async function U(e={}){let n=e.category||A,s=m("phone-query").value.trim();a("扫描中","warn"),T=[],_=null;let l={category:n,query:s,max_results:30};e.bundle_id&&(l.bundle_id=e.bundle_id),e.package_name&&(l.package_name=e.package_name);let d=await b.callServerTool({name:"phone_list_files",arguments:l}),i=d.structuredContent||{};d.isError||i.error?(y=[],v=String(i.error||"读取失败"),a("读取失败","err")):(y=i.files||[],v=y.length?"":"该分类下未匹配到文件。",a(`已列出 ${y.length} 个文件`,"ok")),x()}function ye(){document.querySelectorAll("[data-tab]").forEach(t=>{t.onclick=()=>ne(t.dataset.tab)}),document.querySelectorAll("[data-os]").forEach(t=>{t.onclick=()=>{G=t.dataset.os||"iphone",H()}}),m("btn-update-qr").onclick=()=>{q(m("pair-base-url").value.trim())};let e=document.getElementById("btn-start-gw");e&&(e.onclick=async()=>{e.disabled=!0,a("正在启动本地远程网关…","warn");try{let t=await b.callServerTool({name:"app_start_remote_gateway",arguments:{...g.workspace_root?{workspace_root:g.workspace_root}:{}}}),r=t.structuredContent||{};t.isError||r.ok===!1?a("启动失败，请查看日志或终端运行 ag-phone remote","err"):(a("远程网关已启动，可立即扫码配对","ok"),await q(m("pair-base-url").value.trim()))}catch(t){a(`启动失败：${String(t)}`,"err")}finally{e.disabled=!1}});let n=document.getElementById("btn-sync-harnesses");n&&(n.onclick=async()=>{n.disabled=!0,a("正在同步 MCP 到其他 AgentHarness","warn");try{let r=(await b.callServerTool({name:"app_install_all_harnesses",arguments:{target:"all",...g.workspace_root?{workspace_root:g.workspace_root}:{}}})).structuredContent||{};h&&Array.isArray(r.harnesses)&&(h.harnesses=r.harnesses,H()),a("已同步注册到全部已检测 AgentHarness","ok")}catch(t){a(`同步失败：${String(t)}`,"err")}finally{n.disabled=!1}}),document.querySelectorAll("[data-cat]").forEach(t=>{t.onclick=()=>{A=t.dataset.cat||"all",document.querySelectorAll("[data-cat]").forEach(r=>{r.classList.toggle("active",r===t)}),U({category:A})}}),m("phone-query").addEventListener("keydown",t=>{t.key==="Enter"&&U({category:A})}),m("btn-refresh").onclick=()=>void L(!1);let s=document.getElementById("btn-awake-toggle");s&&(s.onclick=()=>{let t=!!g.keep_awake?.enabled;O(!t,!0)});let l=document.getElementById("btn-awake-lid");l&&(l.onclick=()=>void O(!0,!0,!0));let d=document.getElementById("btn-awake-gui");d&&(d.onclick=()=>{let t=!g.keep_awake?.gui_ready,r=!!g.keep_awake?.low_power_mode;O(!0,!0,r,t)}),m("btn-open-sandbox").onclick=async()=>{try{let r=(await b.callServerTool({name:"app_open_sandbox_dir",arguments:g.workspace_root?{workspace_root:g.workspace_root}:{}})).structuredContent||{};a(`已打开 ${String(r.sandbox_root||"独立沙盘目录")}`,"ok")}catch(t){a(`打开失败：${String(t)}`,"err")}};let i=document.getElementById("btn-phone-live");i&&(i.onclick=()=>{M?F(!1):ve()});let c=document.getElementById("btn-live-stop");c&&(c.onclick=()=>void F(!1));let u=document.getElementById("btn-live-send");u&&(u.onclick=()=>void F(!0));let o=document.getElementById("btn-phone-inspect");o&&(o.onclick=async()=>{a("正在读取手机内存、存储、进程与运行数据…","warn"),y=[],T=[],v="",_=null;let t=await b.callServerTool({name:"app_phone_inspect_system",arguments:{}}),r=t.structuredContent||{};t.isError||r.ok===!1||r.error?(v=String(r.error||"读取系统数据失败"),a("读取失败","err")):(_=r,a("已读取手机实时内存与系统数据","ok")),x()}),m("btn-phone-apps").onclick=async()=>{a("读取应用列表","warn"),y=[],_=null,v="";let t=m("phone-query").value.trim(),r=await b.callServerTool({name:"phone_list_apps",arguments:{query:t}}),p=r.structuredContent||{};r.isError||p.error?(v=String(p.error||"读取失败"),a("读取失败","err")):(T=p.apps||[],a(`共 ${T.length} 个应用`,"ok")),x()},m("btn-phone-screen").onclick=async()=>{a("正在抓取手机屏幕并做中文 OCR","warn"),y=[],T=[],_=null,P="";let t=await b.callServerTool({name:"phone_read_context",arguments:{mode:"screen"}}),r=t.structuredContent||{};if(t.isError||r.error)v=String(r.error||"读取失败"),a("未捕获到屏幕","err");else{P=String(r.local_path||"");let p=r.visible_texts||[];v=p.length?p.join(`
+`):String(r.ocr_text||"")||JSON.stringify(r,null,2),a(`已提取 ${p.length} 行屏幕文字`,"ok")}x()},m("btn-phone-notif").onclick=async()=>{a("读取手机通知","warn"),y=[],T=[],_=null;let t=m("phone-query").value.trim(),r=await b.callServerTool({name:"phone_read_context",arguments:{mode:"notifications",app_filter:t}}),p=r.structuredContent||{};if(r.isError||p.error)v=String(p.error||"读取失败"),a("读取失败","err");else{let k=p.notifications||[];v=k.length?k.map($=>`[${$.package}] ${$.title}: ${$.text}`).join(`
+`):JSON.stringify(p,null,2),a(`已读取 ${k.length} 条通知`,"ok")}x()}}b.ontoolresult=e=>{if(e.structuredContent){S=!0;let n=e.structuredContent;J(n),a("已就绪","ok"),n.devices_stale&&L(!0)}};b.onhostcontextchanged=e=>{e.theme&&j(e.theme),e.styles?.variables&&D(e.styles.variables)};ye();ne("phone");var V=window.__BOOT;V&&typeof V=="object"&&(S=!0,J(V),a("已就绪","ok"));async function we(){await b.connect();let e=b.getHostContext();e?.theme&&j(e.theme),e?.styles?.variables&&D(e.styles.variables),B=!!b.getHostCapabilities()?.message,S&&y.length>0&&x(),S||setTimeout(()=>{S||L(!0)},120)}we();})();
 </script>
 </body>
 </html>

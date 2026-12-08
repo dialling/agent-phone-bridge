@@ -115,6 +115,10 @@ let phoneFiles: PhoneFile[] = [];
 let phoneApps: PhoneApp[] = [];
 let phoneContextText = '';
 let lastScreenCapturePath = '';
+let phoneTelemetry: Record<string, unknown> | null = null;
+let liveActive = false;
+let livePollTimer: number | null = null;
+let liveSessionInfo: Record<string, unknown> | null = null;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -626,6 +630,72 @@ function renderAll() {
         setFeedback(`已发送拉取指令：${file.name}`, 'ok');
       };
     });
+  } else if (phoneTelemetry) {
+    const hw = (phoneTelemetry.hardware || {}) as Record<string, unknown>;
+    const mem = (phoneTelemetry.memory || {}) as Record<string, unknown>;
+    const sto = (phoneTelemetry.storage || {}) as Record<string, unknown>;
+    const bat = (phoneTelemetry.battery || {}) as Record<string, unknown>;
+    const procs = (phoneTelemetry.processes || []) as Array<Record<string, unknown>>;
+    const crashes = (phoneTelemetry.crashes || []) as string[];
+    const fg = (phoneTelemetry.foreground || {}) as Record<string, unknown>;
+
+    const memPct = Number(mem.used_percent || 0);
+    const memVal = mem.total_mb
+      ? `${mem.used_mb} / ${mem.total_mb} MB (${memPct}%)`
+      : `${Number(mem.running_process_count || procs.length || 0)} 个运行进程`;
+    const stoPct = Number(sto.used_percent || 0);
+    const stoVal = sto.total_gb ? `已用 ${sto.used_gb} / ${sto.total_gb} GB` : '未读取';
+    const stoSub = sto.available_gb !== undefined ? `剩余可用 ${sto.available_gb} GB` : '';
+    const batVal = bat.level_percent !== undefined && bat.level_percent !== null ? `${bat.level_percent}%${bat.charging ? ' · 充电中' : ''}` : '未知';
+    const batParts = [
+      bat.health_percent ? `健康度 ${bat.health_percent}%` : '',
+      bat.cycle_count ? `循环 ${bat.cycle_count} 次` : '',
+      bat.temperature_c !== undefined && bat.temperature_c !== null ? `${bat.temperature_c}°C` : '',
+    ].filter(Boolean);
+
+    const topRam = (mem.top_processes_by_ram || []) as Array<Record<string, unknown>>;
+    const procRows = (topRam.length ? topRam : procs.slice(0, 12))
+      .map((p) => {
+        const pname = String(p.process || p.name || '');
+        const right = p.pss_mb !== undefined ? `${p.pss_mb} MB` : p.cpu_percent !== undefined ? `CPU ${p.cpu_percent}% · MEM ${p.mem_percent}%` : `PID ${p.pid}`;
+        return `<div class="list-row"><div class="list-main"><span class="row-title">${escapeHtml(pname)}</span><span class="row-sub">PID ${escapeHtml(String(p.pid || ''))}</span></div><span class="badge" data-tone="neutral">${escapeHtml(right)}</span></div>`;
+      })
+      .join('');
+
+    const sendTelBtn = canSendMessage
+      ? `<div class="screen-actions"><button id="btn-send-telemetry" class="btn-primary btn-sm">让 Antigravity 分析手机内存与运行数据</button></div>`
+      : '';
+    resBox.innerHTML = `
+      ${sendTelBtn}
+      <div class="tel-grid">
+        <div class="tel-card">
+          <span class="tel-k">运行内存 (RAM) / 进程</span>
+          <span class="tel-v">${escapeHtml(memVal)}</span>
+          ${mem.total_mb ? `<div class="tel-bar"><span style="width:${Math.min(100, memPct)}%"></span></div>` : ''}
+          <span class="tel-sub">${escapeHtml(String(fg.package || hw.product_type || hw.model || ''))}</span>
+        </div>
+        <div class="tel-card">
+          <span class="tel-k">机身存储 (ROM)</span>
+          <span class="tel-v">${escapeHtml(stoVal)}</span>
+          ${sto.total_gb ? `<div class="tel-bar"><span style="width:${Math.min(100, stoPct)}%"></span></div>` : ''}
+          <span class="tel-sub">${escapeHtml(stoSub)}</span>
+        </div>
+        <div class="tel-card">
+          <span class="tel-k">电池与温度</span>
+          <span class="tel-v">${escapeHtml(batVal)}</span>
+          <span class="tel-sub">${escapeHtml(batParts.join(' · ') || '正常')}</span>
+        </div>
+      </div>
+      ${procRows}
+      ${crashes.length ? `<pre class="context-pre">最近崩溃日志 (${crashes.length}):\n${escapeHtml(crashes.slice(-6).join('\n'))}</pre>` : ''}`;
+    const tbtn = document.getElementById('btn-send-telemetry') as HTMLButtonElement | null;
+    if (tbtn) {
+      tbtn.onclick = () => {
+        const prompt = `请分析我通过 Type-C 连接的手机实时内存、存储、进程与运行状态数据，给出优化或排查建议：\n\n\`\`\`json\n${JSON.stringify(phoneTelemetry, null, 2).slice(0, 3500)}\n\`\`\``;
+        void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
+        setFeedback('已将手机内存与系统数据发给 Antigravity', 'ok');
+      };
+    }
   } else if (phoneContextText) {
     const sendScreenBtn = canSendMessage
       ? `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 Antigravity 分析此屏幕内容</button></div>`
@@ -742,11 +812,131 @@ async function refreshDashboard(silent = false) {
   }
 }
 
+function renderLiveStage(data: Record<string, unknown>) {
+  const stage = document.getElementById('live-stage') as HTMLDivElement | null;
+  if (!stage) return;
+  const sess = (data.session || null) as Record<string, unknown> | null;
+  liveActive = Boolean(data.active);
+  liveSessionInfo = sess;
+  stage.hidden = !sess;
+  const liveBtn = document.getElementById('btn-phone-live') as HTMLButtonElement | null;
+  if (liveBtn) {
+    const sp = liveBtn.querySelector('span');
+    if (sp) sp.textContent = liveActive ? '实时视频进行中' : '实时演示视频';
+  }
+  if (!sess) return;
+  const dot = document.getElementById('live-rec-dot');
+  if (dot) dot.setAttribute('data-live', liveActive ? 'true' : 'false');
+  const meta = document.getElementById('live-meta-text');
+  if (meta) {
+    const stText = liveActive ? '实时录制中' : '已结束录制';
+    meta.textContent = `${stText} · ${Number(sess.elapsed_seconds || 0).toFixed(1)}s · ${Number(sess.frame_count || 0)} 帧 · ${Number(sess.keyframe_count || 0)} 画面变化`;
+  }
+  const img = document.getElementById('live-img') as HTMLImageElement | null;
+  const uri = String(data.preview_data_uri || '');
+  if (img && uri) img.src = uri;
+  const tlBox = document.getElementById('live-timeline');
+  if (tlBox) {
+    const tl = (sess.timeline || []) as Array<Record<string, unknown>>;
+    if (!tl.length) {
+      tlBox.innerHTML = '<span>正在持续监听画面变化与文字时间线…</span>';
+    } else {
+      tlBox.innerHTML = tl
+        .slice(-5)
+        .map((it) => {
+          const newLns = ((it.new_lines as string[]) || []).slice(0, 2).join(' / ');
+          return `<div>[${Number(it.offset_sec || 0).toFixed(1)}s] ${escapeHtml(newLns || `关键帧 #${it.index}`)}</div>`;
+        })
+        .join('');
+    }
+  }
+}
+
+function stopLivePollLoop() {
+  if (livePollTimer !== null) {
+    window.clearInterval(livePollTimer);
+    livePollTimer = null;
+  }
+}
+
+function startLivePollLoop() {
+  stopLivePollLoop();
+  let busy = false;
+  livePollTimer = window.setInterval(async () => {
+    if (busy || !liveActive) return;
+    busy = true;
+    try {
+      const res = await app.callServerTool({
+        name: 'app_phone_stream_action',
+        arguments: { action: 'status', include_preview: true },
+      });
+      const sc = (res.structuredContent || {}) as Record<string, unknown>;
+      renderLiveStage(sc);
+      if (!sc.active) stopLivePollLoop();
+    } catch {
+      // ignore transient poll hiccup
+    } finally {
+      busy = false;
+    }
+  }, 180);
+}
+
+async function startPhoneLiveStream() {
+  setFeedback('正在启动 Type-C 实时连贯视频流…', 'warn');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_stream_action',
+      arguments: { action: 'start', fps: 10, max_width: 640, include_preview: true },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false) {
+      setFeedback(String(sc.error || '启动实时视频失败'), 'err');
+      phoneTelemetry = null;
+      phoneFiles = [];
+      phoneApps = [];
+      phoneContextText = String(sc.error || '未能启动实时视频流');
+      renderAll();
+      return;
+    }
+    renderLiveStage(sc);
+    startLivePollLoop();
+    setFeedback('已开启实时演示视频（后台同步录制连贯 MP4 与文字时间线）', 'ok');
+  } catch (err) {
+    setFeedback(`启动实时视频失败：${String(err)}`, 'err');
+  }
+}
+
+async function stopPhoneLiveStream(sendToChat = false) {
+  stopLivePollLoop();
+  setFeedback('正在封存连贯 MP4 视频…', 'warn');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_stream_action',
+      arguments: { action: 'stop', include_preview: true },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    renderLiveStage(sc);
+    const sess = (sc.session || liveSessionInfo || {}) as Record<string, unknown>;
+    setFeedback('实时演示视频已保存', 'ok');
+    if (sendToChat && canSendMessage && sess.video_path) {
+      const prompt =
+        `请直接观看我刚才通过 Type-C 录制的手机实时连贯演示视频并分析完整操作过程与画面内容：\n` +
+        `- 连贯演示视频：\`${String(sess.video_path)}\`（请用 read_file 直接观看视频）\n` +
+        `- 连续文字时间线：\`${String(sess.timeline_md_path || '')}\``;
+      void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
+      setFeedback('已将连贯演示视频发送给 Antigravity 观看', 'ok');
+    }
+  } catch (err) {
+    setFeedback(`停止失败：${String(err)}`, 'err');
+  }
+}
+
 async function scanPhoneFiles(opts: { category?: string; bundle_id?: string; package_name?: string } = {}) {
   const category = opts.category || activeCategory;
   const query = $<HTMLInputElement>('phone-query').value.trim();
   setFeedback('扫描中', 'warn');
   phoneApps = [];
+  phoneTelemetry = null;
   const args: Record<string, unknown> = { category, query, max_results: 30 };
   if (opts.bundle_id) args.bundle_id = opts.bundle_id;
   if (opts.package_name) args.package_name = opts.package_name;
@@ -877,9 +1067,46 @@ function bindUI() {
     }
   };
 
+  const btnLive = document.getElementById('btn-phone-live') as HTMLButtonElement | null;
+  if (btnLive) {
+    btnLive.onclick = () => {
+      if (liveActive) {
+        void stopPhoneLiveStream(false);
+      } else {
+        void startPhoneLiveStream();
+      }
+    };
+  }
+  const btnLiveStop = document.getElementById('btn-live-stop') as HTMLButtonElement | null;
+  if (btnLiveStop) btnLiveStop.onclick = () => void stopPhoneLiveStream(false);
+  const btnLiveSend = document.getElementById('btn-live-send') as HTMLButtonElement | null;
+  if (btnLiveSend) btnLiveSend.onclick = () => void stopPhoneLiveStream(true);
+
+  const btnInspect = document.getElementById('btn-phone-inspect') as HTMLButtonElement | null;
+  if (btnInspect) {
+    btnInspect.onclick = async () => {
+      setFeedback('正在读取手机内存、存储、进程与运行数据…', 'warn');
+      phoneFiles = [];
+      phoneApps = [];
+      phoneContextText = '';
+      phoneTelemetry = null;
+      const res = await app.callServerTool({ name: 'app_phone_inspect_system', arguments: {} });
+      const sc = (res.structuredContent || {}) as Record<string, unknown>;
+      if (res.isError || sc.ok === false || sc.error) {
+        phoneContextText = String(sc.error || '读取系统数据失败');
+        setFeedback('读取失败', 'err');
+      } else {
+        phoneTelemetry = sc;
+        setFeedback('已读取手机实时内存与系统数据', 'ok');
+      }
+      renderAll();
+    };
+  }
+
   $<HTMLButtonElement>('btn-phone-apps').onclick = async () => {
     setFeedback('读取应用列表', 'warn');
     phoneFiles = [];
+    phoneTelemetry = null;
     phoneContextText = '';
     const query = $<HTMLInputElement>('phone-query').value.trim();
     const res = await app.callServerTool({ name: 'phone_list_apps', arguments: { query } });
@@ -898,6 +1125,7 @@ function bindUI() {
     setFeedback('正在抓取手机屏幕并做中文 OCR', 'warn');
     phoneFiles = [];
     phoneApps = [];
+    phoneTelemetry = null;
     lastScreenCapturePath = '';
     const res = await app.callServerTool({ name: 'phone_read_context', arguments: { mode: 'screen' } });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
@@ -917,6 +1145,7 @@ function bindUI() {
     setFeedback('读取手机通知', 'warn');
     phoneFiles = [];
     phoneApps = [];
+    phoneTelemetry = null;
     const query = $<HTMLInputElement>('phone-query').value.trim();
     const res = await app.callServerTool({
       name: 'phone_read_context',

@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from ag_phone_bridge.remote.android_builder import (
     build_android_http_shortcuts_json,
@@ -617,6 +617,104 @@ def create_remote_app(
             return {"ok": True, "handoff": rec.to_dict()}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # USB Type-C Live Video Stream (MJPEG) & Deep Device Telemetry APIs
+    # ------------------------------------------------------------------
+    usb_holder: Dict[str, Any] = {"bridge": None, "stream": None}
+
+    def _usb_services() -> Tuple[Any, Any]:
+        if usb_holder["bridge"] is None:
+            from ag_phone_bridge.phone.live_stream import PhoneLiveStreamManager
+            from ag_phone_bridge.phone.usb_bridge import USBPhoneBridge
+
+            ub = USBPhoneBridge()
+            usb_holder["bridge"] = ub
+            usb_holder["stream"] = PhoneLiveStreamManager(ub)
+        return usb_holder["bridge"], usb_holder["stream"]
+
+    @app.post("/api/usb/stream")
+    async def usb_stream_control(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        _, smgr = _usb_services()
+        body = await request.json()
+        action = str(body.get("action") or "status").strip().lower()
+        try:
+            if action == "start":
+                sess = await smgr.start_stream(
+                    serial=body.get("serial"),
+                    fps=float(body.get("fps") or 10.0),
+                    max_width=int(body.get("max_width") or 720),
+                    record_video=bool(body.get("record_video", True)),
+                    ocr_timeline=bool(body.get("ocr_timeline", True)),
+                )
+                return {"ok": True, **smgr.get_status(sess.session_id, include_preview_b64=False)}
+            if action == "stop":
+                sess = await smgr.stop_stream()
+                return {"ok": True, **smgr.get_status(sess.session_id if sess else None, include_preview_b64=False)}
+            return {"ok": True, **smgr.get_status(body.get("session_id"), include_preview_b64=False)}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/usb/stream.mjpeg")
+    async def usb_stream_mjpeg(
+        session_id: Optional[str] = Query(default=None),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> StreamingResponse:
+        _require_auth(token, authorization, x_vh_token)
+        _, smgr = _usb_services()
+        if not smgr.get_status(session_id).get("active"):
+            raise HTTPException(status_code=404, detail="当前未启动 Type-C 实时视频流")
+        return StreamingResponse(
+            smgr.iter_mjpeg(session_id),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store, no-cache"},
+        )
+
+    @app.get("/api/usb/inspect")
+    async def usb_inspect_device(
+        sections: str = Query(default="hardware,memory,storage,battery,processes,foreground,network"),
+        log_lines: int = Query(default=60, ge=10, le=300),
+        log_filter: str = Query(default=""),
+        serial: Optional[str] = Query(default=None),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        ub, _ = _usb_services()
+        sec_list = [s.strip() for s in sections.split(",") if s.strip()]
+        try:
+            data = await ub.inspect_device_data(serial=serial, sections=sec_list, log_lines=log_lines, log_filter=log_filter)
+            return {"ok": True, **data}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/usb/storage")
+    async def usb_browse_storage_api(
+        path: str = Query(default=""),
+        sort_by: str = Query(default="size"),
+        limit: int = Query(default=60, ge=1, le=200),
+        bundle_id: Optional[str] = Query(default=None),
+        serial: Optional[str] = Query(default=None),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        ub, _ = _usb_services()
+        try:
+            data = await ub.browse_storage(path=path, serial=serial, bundle_id=bundle_id, sort_by=sort_by, limit=limit)
+            return {"ok": True, **data}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/remote/jobs/{job_id}/audio")
     async def get_remote_job_audio(

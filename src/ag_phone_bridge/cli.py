@@ -57,6 +57,23 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("usb-detect", help="Detect USB Type-C connected Android/iPhone devices")
 
+    p_watch = sub.add_parser("watch", help="Record continuous USB Type-C live phone demo video (.mp4) + OCR timeline")
+    p_watch.add_argument("--seconds", type=float, default=10.0, help="Recording duration in seconds (default 10)")
+    p_watch.add_argument("--fps", type=float, default=10.0, help="Capture FPS (default 10)")
+    p_watch.add_argument("--max-width", type=int, default=720, help="Max video width in pixels (default 720)")
+    p_watch.add_argument("--no-ocr", action="store_true", help="Disable continuous OCR timeline extraction")
+    p_watch.add_argument("--serial", default=None, help="Optional device serial / UDID")
+
+    p_insp = sub.add_parser("inspect", help="Deeply inspect USB Type-C phone RAM memory, storage, processes, battery & logs")
+    p_insp.add_argument(
+        "--sections",
+        default="hardware,memory,storage,battery,processes,foreground,network",
+        help="Comma-separated sections (hardware,memory,storage,battery,processes,foreground,network,logs,crashes,all)",
+    )
+    p_insp.add_argument("--log-lines", type=int, default=60)
+    p_insp.add_argument("--log-filter", default="")
+    p_insp.add_argument("--serial", default=None)
+
     p_awake = sub.add_parser("keep-awake", help="Toggle MacBook screen-off / lid-close stay-awake mode")
     p_awake.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
     p_awake.add_argument("--no-lid-close", action="store_true", help="Only prevent idle/screen-off sleep without admin pmset")
@@ -146,6 +163,35 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "usb-detect":
         devs = asyncio.run(USBPhoneBridge().detect_devices())
         console.print_json(json.dumps([d.to_dict() for d in devs], ensure_ascii=False))
+        return 0
+
+    if args.command == "watch":
+        from ag_phone_bridge.phone.live_stream import PhoneLiveStreamManager
+
+        mgr = PhoneLiveStreamManager(USBPhoneBridge())
+        sess = asyncio.run(
+            mgr.watch_video(
+                duration_seconds=args.seconds,
+                fps=args.fps,
+                max_width=args.max_width,
+                ocr_timeline=not args.no_ocr,
+                serial=args.serial,
+            )
+        )
+        console.print_json(json.dumps(sess.to_dict(max_timeline=50), ensure_ascii=False))
+        return 0 if sess.status != "error" else 1
+
+    if args.command == "inspect":
+        secs = [s.strip() for s in str(args.sections).split(",") if s.strip()]
+        data = asyncio.run(
+            USBPhoneBridge().inspect_device_data(
+                serial=args.serial,
+                sections=secs,
+                log_lines=args.log_lines,
+                log_filter=args.log_filter,
+            )
+        )
+        console.print_json(json.dumps(data, ensure_ascii=False))
         return 0
 
     if args.command == "keep-awake":

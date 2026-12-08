@@ -15,6 +15,8 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
     assert panel_path.exists()
     html = panel_path.read_text(encoding="utf-8")
     assert "Type-C 手机" in html
+    assert "实时演示视频" in html
+    assert "内存与系统数据" in html
     assert "手机配对" in html
     assert "沙盘任务" in html
     assert "息屏不关机" in html
@@ -34,6 +36,10 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             assert "phone_list_apps" in tools
             assert "phone_read_context" in tools
             assert "phone_pull_file" in tools
+            assert "phone_live_stream" in tools
+            assert "phone_watch_live_video" in tools
+            assert "phone_inspect_system" in tools
+            assert "phone_browse_storage" in tools
             assert "phone_push_android_plugin" in tools
             assert "app_get_pairing_info" in tools
             assert "app_export_client_bundle" in tools
