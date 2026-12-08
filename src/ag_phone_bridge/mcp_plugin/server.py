@@ -567,12 +567,15 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         target: str = "iphone",
         custom_base_url: str = "",
         open_finder: bool = True,
+        step_key: str = "",
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
+        import hashlib
         import shutil
         import subprocess
 
-        info = await _build_pairing_info(workspace_root=workspace_root, custom_base_url=custom_base_url)
+        ws = _resolve_workspace(workspace_root)
+        info = await _build_pairing_info(workspace_root=str(ws), custom_base_url=custom_base_url, allow_cached_gw=True)
         downloads = Path.home() / "Downloads"
         if target == "android":
             from ag_phone_bridge.remote.android_builder import (
@@ -590,19 +593,109 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             )
             p_sh.write_text(build_android_termux_helper(info["base_url"], info["token"]), encoding="utf-8")
             files = [str(p_json), str(p_sh)]
-        else:
-            from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts
+            if open_finder and shutil.which("open"):
+                subprocess.Popen(["open", str(out_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return _result(f"已导出至 {out_dir}", {"ok": True, "complete": True, "target": target, "out_dir": str(out_dir), "files": files})
 
-            out_dir = downloads / "Antigravity-iPhone-Shortcuts"
-            built = await asyncio.to_thread(
-                generate_all_iphone_shortcuts, info["base_url"], info["token"], out_dir, True
+        from ag_phone_bridge.remote.shortcuts_builder import (
+            generate_all_iphone_shortcuts,
+            generate_single_iphone_shortcut,
+            is_apple_signed_shortcut,
+        )
+
+        out_dir = downloads / "Antigravity-iPhone-Shortcuts"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cache_sub = hashlib.sha256(f"{info['base_url']}|{info['token']}".encode("utf-8")).hexdigest()[:10]
+        cache_dir = (ws / ".harness" / "shortcuts_cache" / cache_sub).resolve()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        key_files = {
+            "screen": ("截屏发给Antigravity.shortcut", "截屏发给 Antigravity"),
+            "voice": ("语音指挥Antigravity.shortcut", "语音指挥 Antigravity"),
+            "share": ("发送文件到Antigravity.shortcut", "发送文件到 Antigravity"),
+            "status": ("查Antigravity进度.shortcut", "查 Antigravity 进度"),
+        }
+
+        if step_key == "open_only":
+            if shutil.which("open"):
+                subprocess.Popen(["open", str(out_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return _result(f"已打开 {out_dir}", {"ok": True, "complete": True, "target": target, "out_dir": str(out_dir)})
+
+        if step_key == "check":
+            exported: List[str] = []
+            missing: List[str] = []
+            for k, (fname, _) in key_files.items():
+                cached = cache_dir / fname
+                dest = out_dir / fname
+                if is_apple_signed_shortcut(cached):
+                    shutil.copy2(cached, dest)
+                    exported.append(str(dest))
+                else:
+                    missing.append(k)
+            complete = len(missing) == 0
+            if complete and open_finder and shutil.which("open"):
+                subprocess.Popen(["open", str(out_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return _result(
+                f"缓存命中 {len(exported)}/4",
+                {
+                    "ok": True,
+                    "complete": complete,
+                    "cached_count": len(exported),
+                    "total": len(key_files),
+                    "missing": missing,
+                    "target": target,
+                    "out_dir": str(out_dir),
+                    "files": exported,
+                },
             )
-            files = [str(it.path) for it in built]
 
+        if step_key in key_files:
+            item = await asyncio.to_thread(
+                generate_single_iphone_shortcut,
+                step_key,
+                info["base_url"],
+                info["token"],
+                cache_dir,
+                True,
+                True,
+            )
+            dest = out_dir / item.filename
+            shutil.copy2(item.path, dest)
+            if open_finder and shutil.which("open"):
+                subprocess.Popen(["open", str(out_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return _result(
+                f"已签发 {item.title}",
+                {
+                    "ok": item.signed,
+                    "key": step_key,
+                    "title": item.title,
+                    "signed": item.signed,
+                    "out_dir": str(out_dir),
+                    "file": str(dest),
+                },
+                is_error=not item.signed,
+            )
+
+        # Default full export: reuse cache + sign missing concurrently in parallel
+        built = await asyncio.to_thread(
+            generate_all_iphone_shortcuts,
+            info["base_url"],
+            info["token"],
+            cache_dir,
+            True,
+            True,
+        )
+        files = []
+        for it in built:
+            dest = out_dir / it.filename
+            shutil.copy2(it.path, dest)
+            files.append(str(dest))
         if open_finder and shutil.which("open"):
             subprocess.Popen(["open", str(out_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-        return _result(f"已导出至 {out_dir}", {"ok": True, "target": target, "out_dir": str(out_dir), "files": files})
+        return _result(
+            f"已导出至 {out_dir}",
+            {"ok": True, "complete": True, "target": target, "out_dir": str(out_dir), "files": files},
+        )
 
     return mcp
 

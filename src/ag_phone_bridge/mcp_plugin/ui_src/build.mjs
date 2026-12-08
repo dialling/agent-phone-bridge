@@ -371,6 +371,40 @@ const html = `<!doctype html>
       word-break: break-all;
     }
     .pair-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: 4px; }
+    .export-progress {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .export-progress[hidden] { display: none; }
+    .progress-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: var(--space-2);
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .progress-pct { font-variant-numeric: tabular-nums; color: var(--ink-1); font-weight: 500; }
+    .progress-track {
+      height: 5px;
+      width: 100%;
+      border-radius: var(--radius-pill);
+      background: var(--surface-2);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 100%;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      transform-origin: left center;
+      transform: scaleX(0);
+      transition: transform 180ms ease, background-color 180ms ease;
+    }
+    .progress-fill[data-tone="ok"] { background: var(--ok); }
+    .progress-fill[data-tone="err"] { background: var(--err); }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }

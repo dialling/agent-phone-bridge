@@ -450,16 +450,8 @@ def build_and_sign_shortcut(plist_data: Dict[str, Any], out_path: Path, sign: bo
     return False
 
 
-def generate_all_iphone_shortcuts(
-    base_url: str,
-    token: str,
-    out_dir: Path,
-    sign: bool = True,
-    skip_valid_signed: bool = False,
-) -> List[BuiltShortcut]:
-    """Generate and Apple-sign all 4 iPhone Shortcuts pointing at `base_url` with `token`."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    specs = [
+def _shortcut_specs(base_url: str, token: str) -> List[tuple[str, str, str, str, Dict[str, Any]]]:
+    return [
         (
             "screen",
             "截屏发给Antigravity.shortcut",
@@ -489,16 +481,27 @@ def generate_all_iphone_shortcuts(
             build_check_status_plist(base_url, token),
         ),
     ]
-    built: List[BuiltShortcut] = []
-    for key, fname, title, desc, plist_data in specs:
-        out_path = (out_dir / fname).resolve()
-        if skip_valid_signed and sign and is_apple_signed_shortcut(out_path):
-            is_signed = True
-        else:
-            is_signed = build_and_sign_shortcut(plist_data, out_path, sign=sign)
-        built.append(
-            BuiltShortcut(
-                key=key,
+
+
+def generate_single_iphone_shortcut(
+    key: str,
+    base_url: str,
+    token: str,
+    out_dir: Path,
+    sign: bool = True,
+    skip_valid_signed: bool = True,
+) -> BuiltShortcut:
+    """Generate and Apple-sign a single iPhone Shortcut (`screen` | `voice` | `share` | `status`)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for k, fname, title, desc, plist_data in _shortcut_specs(base_url, token):
+        if k == key:
+            out_path = (out_dir / fname).resolve()
+            if skip_valid_signed and sign and is_apple_signed_shortcut(out_path):
+                is_signed = True
+            else:
+                is_signed = build_and_sign_shortcut(plist_data, out_path, sign=sign)
+            return BuiltShortcut(
+                key=k,
                 filename=fname,
                 title=title,
                 description=desc,
@@ -506,5 +509,40 @@ def generate_all_iphone_shortcuts(
                 path=out_path,
                 size_bytes=out_path.stat().st_size,
             )
+    raise ValueError(f"Unknown shortcut key: {key}")
+
+
+def generate_all_iphone_shortcuts(
+    base_url: str,
+    token: str,
+    out_dir: Path,
+    sign: bool = True,
+    skip_valid_signed: bool = False,
+) -> List[BuiltShortcut]:
+    """Generate and Apple-sign all 4 iPhone Shortcuts concurrently (~4x faster than serial signing)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    specs = _shortcut_specs(base_url, token)
+
+    def _build_one(spec: tuple[str, str, str, str, Dict[str, Any]]) -> BuiltShortcut:
+        key, fname, title, desc, plist_data = spec
+        out_path = (out_dir / fname).resolve()
+        if skip_valid_signed and sign and is_apple_signed_shortcut(out_path):
+            is_signed = True
+        else:
+            is_signed = build_and_sign_shortcut(plist_data, out_path, sign=sign)
+        return BuiltShortcut(
+            key=key,
+            filename=fname,
+            title=title,
+            description=desc,
+            signed=is_signed,
+            path=out_path,
+            size_bytes=out_path.stat().st_size,
         )
-    return built
+
+    if sign and len(specs) > 1:
+        with ThreadPoolExecutor(max_workers=len(specs)) as pool:
+            return list(pool.map(_build_one, specs))
+    return [_build_one(s) for s in specs]

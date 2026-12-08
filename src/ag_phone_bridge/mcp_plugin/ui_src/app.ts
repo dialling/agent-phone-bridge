@@ -157,6 +157,13 @@ function renderPairing() {
             <button id="btn-export-iphone" class="btn-primary btn-sm">导出 .shortcut 并在访达打开（隔空投送）</button>
             <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
           </div>
+          <div id="export-progress" class="export-progress" hidden>
+            <div class="progress-head">
+              <span id="export-progress-label">准备导出</span>
+              <span id="export-progress-pct" class="progress-pct">0%</span>
+            </div>
+            <div class="progress-track"><div id="export-progress-fill" class="progress-fill"></div></div>
+          </div>
         </div>
       </div>`;
     $<HTMLButtonElement>('btn-export-iphone').onclick = () => void exportClientBundle('iphone');
@@ -173,6 +180,13 @@ function renderPairing() {
             <button id="btn-push-android" class="btn-primary btn-sm">经 Type-C 一键推送到已连安卓手机</button>
             <button id="btn-export-android" class="btn-ghost btn-sm">导出配置包并在访达打开</button>
             <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
+          </div>
+          <div id="export-progress" class="export-progress" hidden>
+            <div class="progress-head">
+              <span id="export-progress-label">准备导出</span>
+              <span id="export-progress-pct" class="progress-pct">0%</span>
+            </div>
+            <div class="progress-track"><div id="export-progress-fill" class="progress-fill"></div></div>
           </div>
         </div>
       </div>`;
@@ -211,23 +225,100 @@ async function loadPairingInfo(customBaseUrl = '') {
   }
 }
 
+function setExportProgress(visible: boolean, ratio = 0, label = '', tone: 'neutral' | 'ok' | 'err' = 'neutral') {
+  const wrap = document.getElementById('export-progress');
+  const lbl = document.getElementById('export-progress-label');
+  const pct = document.getElementById('export-progress-pct');
+  const fill = document.getElementById('export-progress-fill');
+  if (!wrap || !lbl || !pct || !fill) return;
+  wrap.hidden = !visible;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  lbl.textContent = label;
+  pct.textContent = `${Math.round(clamped * 100)}%`;
+  fill.style.transform = `scaleX(${clamped})`;
+  fill.dataset.tone = tone;
+}
+
+const SHORTCUT_LABELS: Record<string, string> = {
+  screen: '截屏发给 Antigravity',
+  voice: '语音指挥 Antigravity',
+  share: '发送文件到 Antigravity',
+  status: '查 Antigravity 进度',
+};
+
 async function exportClientBundle(target: 'iphone' | 'android') {
-  setFeedback(target === 'iphone' ? '正在签发并导出 4 个 Apple 快捷指令' : '正在导出安卓快捷配置包', 'warn');
+  const btn = document.getElementById(target === 'iphone' ? 'btn-export-iphone' : 'btn-export-android') as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  const base = $<HTMLInputElement>('pair-base-url').value.trim();
+  const wsArg = state.workspace_root ? { workspace_root: state.workspace_root } : {};
+
   try {
-    const base = $<HTMLInputElement>('pair-base-url').value.trim();
-    const res = await app.callServerTool({
+    if (target === 'android') {
+      setFeedback('正在导出安卓配置包', 'warn');
+      setExportProgress(true, 0.35, '正在生成安卓快捷指令 JSON 与 Termux 脚本…', 'neutral');
+      const res = await app.callServerTool({
+        name: 'app_export_client_bundle',
+        arguments: { target: 'android', custom_base_url: base, open_finder: true, ...wsArg },
+      });
+      const sc = (res.structuredContent || {}) as Record<string, unknown>;
+      setExportProgress(true, 1, '已导出并打开访达目录', 'ok');
+      setFeedback(`已导出至 ${String(sc.out_dir || '下载目录')}`, 'ok');
+      return;
+    }
+
+    // iPhone: check local AEA1 signature cache first (instant <20ms when already signed!)
+    setFeedback('检查本地签名缓存', 'neutral');
+    setExportProgress(true, 0.12, '正在检查已签发的 Apple 快捷指令缓存…', 'neutral');
+    const chk = await app.callServerTool({
       name: 'app_export_client_bundle',
-      arguments: {
-        target,
-        custom_base_url: base,
-        open_finder: true,
-        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
-      },
+      arguments: { target: 'iphone', custom_base_url: base, open_finder: true, step_key: 'check', ...wsArg },
     });
-    const sc = (res.structuredContent || {}) as Record<string, unknown>;
-    setFeedback(`已导出至 ${String(sc.out_dir || '下载目录')} 并在访达打开`, 'ok');
+    const chkSc = (chk.structuredContent || {}) as Record<string, unknown>;
+    const total = Number(chkSc.total || 4);
+    let done = Number(chkSc.cached_count || 0);
+    const missing = (chkSc.missing as string[]) || [];
+
+    if (chkSc.complete || missing.length === 0) {
+      setExportProgress(true, 1, `已从缓存导出 ${total}/${total} 个官方签名快捷指令，已打开访达`, 'ok');
+      setFeedback(`已导出至 ${String(chkSc.out_dir || '下载目录')}`, 'ok');
+      return;
+    }
+
+    // Parallel Apple signing for any uncached shortcuts with live per-item progress
+    setFeedback(`正在并行签发 ${missing.length} 个快捷指令`, 'warn');
+    setExportProgress(true, Math.max(0.18, done / total), `正在向 Apple 并行签发（已完成 ${done}/${total}）…`, 'neutral');
+
+    await Promise.all(
+      missing.map(async (key) => {
+        const r = await app.callServerTool({
+          name: 'app_export_client_bundle',
+          arguments: { target: 'iphone', custom_base_url: base, open_finder: false, step_key: key, ...wsArg },
+        });
+        const rsc = (r.structuredContent || {}) as Record<string, unknown>;
+        if (r.isError || rsc.signed === false) {
+          throw new Error(`${SHORTCUT_LABELS[key] || key} 签名失败`);
+        }
+        done += 1;
+        setExportProgress(
+          true,
+          done / total,
+          `已签发 ${done}/${total}：${SHORTCUT_LABELS[key] || key}`,
+          done >= total ? 'ok' : 'neutral'
+        );
+      })
+    );
+
+    await app.callServerTool({
+      name: 'app_export_client_bundle',
+      arguments: { target: 'iphone', custom_base_url: base, open_finder: true, step_key: 'open_only', ...wsArg },
+    });
+    setExportProgress(true, 1, `全部 ${total}/${total} 个快捷指令已签发并打开访达`, 'ok');
+    setFeedback(`已导出至 ${String(chkSc.out_dir || '下载目录')}`, 'ok');
   } catch (err) {
+    setExportProgress(true, 1, `导出失败：${String(err)}`, 'err');
     setFeedback(`导出失败：${String(err)}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
