@@ -352,6 +352,7 @@ function setExportProgress(visible: boolean, ratio = 0, label = '', tone: 'neutr
 }
 
 const SHORTCUT_LABELS: Record<string, string> = {
+  open: '打开万物协同',
   screen: '截屏发给 Antigravity',
   voice: '语音指挥 Antigravity',
   share: '发送文件到 Antigravity',
@@ -386,7 +387,7 @@ async function exportClientBundle(target: 'iphone' | 'android') {
       arguments: { target: 'iphone', custom_base_url: base, open_finder: true, step_key: 'check', ...wsArg },
     });
     const chkSc = (chk.structuredContent || {}) as Record<string, unknown>;
-    const total = Number(chkSc.total || 4);
+    const total = Number(chkSc.total || 5);
     let done = Number(chkSc.cached_count || 0);
     const missing = (chkSc.missing as string[]) || [];
 

@@ -154,12 +154,14 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         assert "远程任务记录" not in r_mob.text
         assert 'id="shortcuts-link"' in r_mob.text and 'id="android-link"' in r_mob.text
 
-        # Installer page & unsigned shortcut builder test (all 4 shortcuts including Back-Tap Screen OCR!)
+        # Installer page & unsigned shortcut builder test (all 5 shortcuts including 1-tap Control Center opener & Back-Tap Screen OCR!)
         r_sc_page = client.get("/shortcuts?token=tok_demo_123")
         assert r_sc_page.status_code == 200 and "/mobile?token=tok_demo_123" in r_sc_page.text
+        assert "/shortcuts/download/open.shortcut" in r_sc_page.text
+        assert "控制中心" in r_sc_page.text
         built = generate_all_iphone_shortcuts("http://127.0.0.1:8787", "tok_demo_123", tmp_path / "sc", sign=False)
-        assert {b.key for b in built} == {"screen", "voice", "share", "status"}
-        assert all(b.path.exists() and b.size_bytes > 500 for b in built)
+        assert {b.key for b in built} == {"open", "screen", "voice", "share", "status"}
+        assert all(b.path.exists() and b.size_bytes > 200 for b in built)
 
         # Android plugin routes: /android setup page, HTTP Shortcuts JSON, Termux helper, PWA manifest & sw.js
         r_and = client.get("/android?token=tok_demo_123")

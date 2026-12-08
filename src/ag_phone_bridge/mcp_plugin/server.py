@@ -877,6 +877,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         cache_dir.mkdir(parents=True, exist_ok=True)
 
         key_files = {
+            "open": ("打开万物协同.shortcut", "打开万物协同"),
             "screen": ("截屏发给Antigravity.shortcut", "截屏发给 Antigravity"),
             "voice": ("语音指挥Antigravity.shortcut", "语音指挥 Antigravity"),
             "share": ("发送文件到Antigravity.shortcut", "发送文件到 Antigravity"),
@@ -903,7 +904,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             if complete and open_finder and shutil.which("open"):
                 subprocess.Popen(["open", str(out_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return _result(
-                f"缓存命中 {len(exported)}/4",
+                f"缓存命中 {len(exported)}/{len(key_files)}",
                 {
                     "ok": True,
                     "complete": complete,

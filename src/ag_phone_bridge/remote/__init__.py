@@ -27,6 +27,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "push_android_bundle_via_adb": (".android_builder", "push_android_bundle_via_adb"),
     "BuiltShortcut": (".shortcuts_builder", "BuiltShortcut"),
     "build_and_sign_shortcut": (".shortcuts_builder", "build_and_sign_shortcut"),
+    "build_open_console_plist": (".shortcuts_builder", "build_open_console_plist"),
     "build_check_status_plist": (".shortcuts_builder", "build_check_status_plist"),
     "build_share_file_plist": (".shortcuts_builder", "build_share_file_plist"),
     "build_voice_command_plist": (".shortcuts_builder", "build_voice_command_plist"),

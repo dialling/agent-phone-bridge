@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import urllib.parse
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,6 +116,29 @@ def _base_workflow(
         "WFWorkflowActions": actions,
     }
     return wf
+
+
+def build_open_console_plist(base_url: str, token: str) -> Dict[str, Any]:
+    """Shortcut 0: 1-tap open 万物协同 web console directly from iOS 18+ Control Center (下拉屏) / Action Button / Lock Screen."""
+    q_tok = urllib.parse.quote(token, safe="")
+    url = base_url.rstrip("/") + f"/mobile?token={q_tok}"
+    u_url = str(uuid.uuid4()).upper()
+    actions = [
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.url",
+            "WFWorkflowActionParameters": {
+                "UUID": u_url,
+                "WFURLActionURL": url,
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.openurl",
+            "WFWorkflowActionParameters": {
+                "WFInput": _token_attachment(_action_output_ref(u_url, "URL")),
+            },
+        },
+    ]
+    return _base_workflow(actions, glyph=59762, color=463140863)
 
 
 def build_voice_command_plist(base_url: str, token: str) -> Dict[str, Any]:
@@ -476,6 +500,13 @@ def build_and_sign_shortcut(plist_data: Dict[str, Any], out_path: Path, sign: bo
 def _shortcut_specs(base_url: str, token: str) -> List[tuple[str, str, str, str, Dict[str, Any]]]:
     return [
         (
+            "open",
+            "打开万物协同.shortcut",
+            "打开万物协同",
+            "放到 iPhone 下拉屏（控制中心）、锁屏或操作按钮上：在任意界面下拉点一下圆形按钮，秒开「万物协同」控制台，直接发指令、传图或查看进行中对话。",
+            build_open_console_plist(base_url, token),
+        ),
+        (
             "screen",
             "截屏发给Antigravity.shortcut",
             "截屏发给 Antigravity",
@@ -514,7 +545,7 @@ def generate_single_iphone_shortcut(
     sign: bool = True,
     skip_valid_signed: bool = True,
 ) -> BuiltShortcut:
-    """Generate and Apple-sign a single iPhone Shortcut (`screen` | `voice` | `share` | `status`)."""
+    """Generate and Apple-sign a single iPhone Shortcut (`open` | `screen` | `voice` | `share` | `status`)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     for k, fname, title, desc, plist_data in _shortcut_specs(base_url, token):
         if k == key:
@@ -542,7 +573,7 @@ def generate_all_iphone_shortcuts(
     sign: bool = True,
     skip_valid_signed: bool = False,
 ) -> List[BuiltShortcut]:
-    """Generate and Apple-sign all 4 iPhone Shortcuts (serialized so macOS siriactionsd never throttles)."""
+    """Generate and Apple-sign all 5 iPhone Shortcuts (serialized so macOS siriactionsd never throttles)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     specs = _shortcut_specs(base_url, token)
     built: List[BuiltShortcut] = []

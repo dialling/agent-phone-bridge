@@ -933,6 +933,13 @@ def create_remote_app(
     </header>
 
     <section class="item">
+      <h2>打开万物协同（推荐放到 iPhone 下拉控制中心）</h2>
+      <p>在任意 App 或锁屏下拉控制中心，点一下圆形按钮立刻秒开「万物协同」控制台开始使用。</p>
+      <a class="btn" href="{prefix}/shortcuts/download/open.shortcut?token={q_tok}&base_url={q_base}">添加「打开万物协同」快捷指令</a>
+      <p><strong>放到下拉屏（控制中心）方法（iOS 18+）：</strong><br/>1. 先点上方按钮添加到「快捷指令」；<br/>2. 从屏幕右上角下滑打开<strong>控制中心</strong>，点左上角 <strong>+</strong> → 底部<strong>「添加控制」</strong>；<br/>3. 搜索 <strong>快捷指令</strong> → 选<strong>「运行快捷指令」</strong> → 选取<strong>「打开万物协同」</strong>，摆到顺手的位置即可。</p>
+    </section>
+
+    <section class="item">
       <h2>截屏发给 Antigravity（推荐绑定「轻点背面两下」）</h2>
       <p>在看微信聊天、小说、B站、抖音或游戏时，轻敲 iPhone 背面两下立即截屏并由电脑自动做高精度中文 OCR，让 Antigravity 直接看懂你当前屏幕。</p>
       <a class="btn" href="{prefix}/shortcuts/download/screen.shortcut?token={q_tok}&base_url={q_base}">添加「截屏发给 Antigravity」</a>
@@ -980,12 +987,13 @@ def create_remote_app(
     ) -> Response:
         if not remote_bridge.verify_token(token):
             raise HTTPException(status_code=401, detail="Invalid token")
-        if key not in {"screen", "voice", "share", "status"}:
+        if key not in {"open", "screen", "voice", "share", "status"}:
             raise HTTPException(status_code=404, detail="Unknown shortcut key")
         _, effective_base = _proxy_prefix_and_base(request, base_url)
         sub = hashlib.sha256(f"{effective_base}|{remote_bridge.pairing_token}".encode("utf-8")).hexdigest()[:10]
         target_dir = shortcuts_dir / sub
         key_to_file = {
+            "open": "打开万物协同.shortcut",
             "screen": "截屏发给Antigravity.shortcut",
             "voice": "语音指挥Antigravity.shortcut",
             "share": "发送文件到Antigravity.shortcut",
