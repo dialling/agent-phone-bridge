@@ -216,6 +216,8 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         mobile_url = f"{base}/mobile?token={q_tok}"
 
         gateway_running = await _is_gateway_running(port, allow_cached=allow_cached_gw)
+        from ag_phone_bridge.harness_installer import detect_installed_harnesses
+
         return {
             "gateway_running": gateway_running,
             "base_url": base,
@@ -228,6 +230,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             "iphone_qr_svg": _get_qr_cached(iphone_url),
             "android_qr_svg": _get_qr_cached(android_url),
             "mobile_qr_svg": _get_qr_cached(mobile_url),
+            "harnesses": detect_installed_harnesses(),
         }
 
     def _list_folders_fast(ws: Path, sb: Optional[Path]) -> List[Dict[str, Any]]:
@@ -754,6 +757,19 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         if shutil.which("open"):
             subprocess.Popen(["open", str(sb)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return _result(f"已打开独立沙盘目录 {sb}", {"ok": True, "sandbox_root": str(sb)})
+
+    @mcp.tool(name="app_install_all_harnesses", meta=APP_ONLY_META)
+    async def app_install_all_harnesses(
+        target: str = "all",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        from ag_phone_bridge.harness_installer import detect_installed_harnesses, install_harness_integration
+
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
+        res = await asyncio.to_thread(install_harness_integration, target, ws, sb)
+        res["harnesses"] = detect_installed_harnesses()
+        return _result("已同步注册 Phone Bridge MCP 到已检测的 AgentHarness", res)
 
     return mcp
 

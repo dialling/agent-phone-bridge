@@ -1,9 +1,9 @@
 # Antigravity Phone Bridge
 
-将你的手机与运行中的 Mac **Google Antigravity** 打通的两个独立核心能力：
+将你的手机与运行中的 Mac **Antigravity / DeepSeek Harness (`dsh`) / WorkBuddy AI / OpenAI Codex / Claude Code** 等任意 **AgentHarness** 打通的两个独立核心能力：
 
-1. **离机手机远程指挥 Antigravity**：人不在电脑边（Mac 保持开机），通过 **iPhone 快捷指令（含轻点背面一键截屏识字 / Siri / 蓝牙耳机 / 微信共享菜单）**、**Android 安卓插件（一键导入 HTTP Shortcuts 配置包 / PWA 桌面应用与系统分享 / Termux 脚本 / Type-C 一键推送）**、**手机网页控制台** 或 **Telegram 机器人**，直接把语音、文字、截屏或文件推送到电脑上的 Antigravity，在**独立沙盘目录**中隔离执行并回传语音汇报。
-2. **Type-C 有线手机多应用数据与实时屏幕读取**：用 Type-C 数据线连接手机与 Mac，支持 **一键截取当前手机屏幕并离线中英文 OCR（iPhone CoreMediaIO + Apple Vision / Android ADB）**，并按分类过滤系统垃圾文件、经 SHA-256 校验拉取微信、文档、哔哩哔哩缓存（含 `entry.json` 标题解析）、抖音、游戏数据、小说与已装应用。
+1. **离机手机远程指挥多 AgentHarness**：人不在电脑边（Mac 保持开机），通过 **iPhone 快捷指令（含轻点背面一键截屏识字 / Siri / 蓝牙耳机 / 微信共享菜单）**、**Android 安卓插件（一键导入 HTTP Shortcuts 配置包 / PWA 桌面应用与系统分享 / Termux 脚本 / Type-C 一键推送）**、**手机网页控制台（支持自由切换执行引擎、工作文件夹、模型、思考强度、安全限制）** 或 **Telegram 机器人**，直接把语音、文字、截屏或文件推送到电脑上的任意 AgentHarness，在**独立沙盘目录**或电脑已有项目目录中执行并回传语音汇报。
+2. **Type-C 有线手机多应用数据与实时屏幕读取（全 MCP 互通）**：标准 stdio MCP 服务 + Skill，可一键接入 Antigravity、**DeepSeek Harness (`dsh`)**、**WorkBuddy AI / CodeBuddy**、**OpenAI Codex**、**Claude Code**、**Cursor** 等所有支持 MCP 的 AgentHarness，提供 **一键截屏离线中英文 OCR** 与微信/文档/B站/抖音/游戏/小说文件 SHA-256 拉取。
 
 ---
 
@@ -17,10 +17,16 @@
         │  HTTPS / LAN / Tailscale + Bearer Token
         ▼
   ag-phone remote (FastAPI Gateway, :8787)
-        ├── 创建独立沙盘子目录 (<sandbox>/YYYYMMDD_HHMMSS_<短名>/)
+        ├── 创建独立沙盘子目录 (<sandbox>/YYYYMMDD_HHMMSS_<短名>/) 或选中已有项目
         ├── 手机附件 / 截屏 SHA-256 落盘 inbound/（图片自动本地 Vision OCR）
-        └── 调用 Antigravity ConversationService/CreateConversation
-              └── 在指定「沙盘」项目自动执行，写入 RESULT_SUMMARY.txt -> 回传手机朗读
+        └── Pluggable AgentHarness 调度层（手机端可实时切换）
+              ├── Antigravity (`ConversationService/CreateConversation`)
+              ├── DeepSeek Harness (`dsh --profile headless`)
+              ├── WorkBuddy AI / CodeBuddy (`codebuddy -p --output-format text`)
+              ├── OpenAI Codex (`codex exec -C <dir> --sandbox ...`)
+              ├── Claude Code (`claude -p --output-format text`)
+              ├── DeepSeek API 直连 (`DEEPSEEK_API_KEY`)
+              └── 自定义 CLI 模板 (`AG_PHONE_CUSTOM_HARNESS_CMD` -> OpenCode/Gemini CLI/Aider/Goose)
 
 [Type-C 有线与桌面配对模式]
   iPhone (usbmux / AFC / HouseArrest / CoreMediaIO+Vision) | Android (ADB)
@@ -95,6 +101,37 @@ chmod +x scripts/install_antigravity_plugin.sh
 ### 4. 将独立沙盘绑定为 Antigravity 左侧专属项目（可选）
 
 程序默认在任意电脑自动创建独立目录 `$HOME/Antigravity-Phone-Sandbox`，**不会污染你的 `Projects` 或任何现有代码仓库**。如希望在 Antigravity 左侧边栏单独归档手机对话，只需点击左侧 **项目** 旁的添加按钮选中 `$HOME/Antigravity-Phone-Sandbox`，再用 `--project-id <沙盘项目ID>` 绑定即可。
+
+### 5. 一键适配 Codex / DeepSeek Harness (`dsh`) / WorkBuddy AI / Claude Code / Cursor
+
+同时提供**双向适配**：
+- **正向（手机遥控电脑）**：在手机网页 `/mobile` 顶部直接选择 **执行引擎（AgentHarness）**，或通过 `ag-phone remote --harness <id>` / `POST /api/remote/config/harness` 指定默认引擎，自动映射各引擎的模型列表与安全权限级别。
+- **反向（各 AgentHarness 原生调用手机 Type-C MCP 工具 & Skill）**：
+
+```bash
+# 查看本机已检测到的 AgentHarness 与 MCP 接入状态
+.venv/bin/ag-phone harnesses
+
+# 一键非破坏性写入全部已检测到的 AgentHarness（自动备份原配置，保留其他 MCP 与插件）
+chmod +x scripts/install_all_harnesses.sh
+./scripts/install_all_harnesses.sh all
+
+# 或按需安装单个目标（支持 codex / deepseek-harness / workbuddy-ai / workbuddy / claude-code / cursor / generic）
+./scripts/install_all_harnesses.sh deepseek-harness
+./scripts/install_all_harnesses.sh workbuddy-ai
+./scripts/install_all_harnesses.sh codex
+./scripts/install_all_harnesses.sh generic   # 打印通用 JSON / TOML / Cordis YAML 片段
+```
+
+| AgentHarness | 手机遥控调度方式 | MCP & Skill 自动接入位置 |
+| :--- | :--- | :--- |
+| **Antigravity** | Local Connect RPC (`ConversationService`) | `~/.gemini/config/plugins/voiceharness/`（含侧边栏 UI） |
+| **DeepSeek Harness (`dsh`)** | `dsh --profile headless "<task>"` | `~/.dsh/profiles/*/cordis.patch.yml`（`@deepseek-ai/dsh-mcp-client`）+ `~/.dsh/skills/phone-bridge/` |
+| **WorkBuddy AI / CodeBuddy** | `codebuddy -p`（自动复用 macOS `.app` 内置 CLI） | `~/.workbuddy-ai/mcp.json` + `~/.workbuddy-ai/skills/phone-bridge/` |
+| **OpenAI Codex** | `codex exec -C <dir> --sandbox ...` | `~/.codex/config.toml` (`[mcp_servers.phone_bridge]`) + `~/.codex/skills/phone-bridge/` |
+| **Claude Code** | `claude -p --permission-mode ...` | `~/.claude.json` (`mcpServers.phone_bridge`) + `~/.claude/skills/phone-bridge/` |
+| **Cursor / 通用 MCP** | `AG_PHONE_CUSTOM_HARNESS_CMD` 自定义模板 | `~/.cursor/mcp.json` / `ag-phone install-harness --target generic` |
+| **DeepSeek API（免装 CLI）** | 直连 `DEEPSEEK_API_KEY`（`deepseek-reasoner` / `deepseek-chat`） | — |
 
 ---
 

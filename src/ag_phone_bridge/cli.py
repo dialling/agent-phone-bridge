@@ -10,6 +10,7 @@ from pathlib import Path
 import uvicorn
 from rich.console import Console
 
+from ag_phone_bridge.harness_installer import detect_installed_harnesses, install_harness_integration
 from ag_phone_bridge.phone import USBPhoneBridge
 from ag_phone_bridge.remote import RemoteAntigravityBridge, create_remote_app, generate_all_iphone_shortcuts
 from ag_phone_bridge.remote.server import get_lan_ip
@@ -25,12 +26,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="Workspace directory for bridge state")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_remote = sub.add_parser("remote", help="Start remote Phone -> Antigravity gateway & iPhone Shortcuts server")
+    p_remote = sub.add_parser("remote", help="Start remote Phone -> AgentHarness gateway & iPhone/Android installer")
     p_remote.add_argument("--host", default="0.0.0.0")
     p_remote.add_argument("--port", type=int, default=8787)
     p_remote.add_argument("--token", default=None, help="Optional fixed pairing token")
     p_remote.add_argument("--sandbox", type=Path, default=None, help="Dedicated sandbox root directory")
     p_remote.add_argument("--project-id", default=None, help="Target Antigravity left-sidebar projectId")
+    p_remote.add_argument(
+        "--harness",
+        default=None,
+        help="Default AgentHarness (antigravity|deepseek-harness|workbuddy|codex|claude-code|deepseek-api|custom)",
+    )
+
+    sub.add_parser("harnesses", help="List available AgentHarnesses and MCP registration status on this machine")
+
+    p_inst = sub.add_parser("install-harness", help="Register Phone Bridge MCP server & Skill into other AgentHarnesses")
+    p_inst.add_argument(
+        "--target",
+        default="all",
+        help="Target harness: all | codex | deepseek-harness | workbuddy-ai | workbuddy | claude-code | cursor | generic",
+    )
+    p_inst.add_argument("--sandbox", type=Path, default=None, help="Dedicated sandbox root directory")
+    p_inst.add_argument("--dry-run", action="store_true", help="Preview without modifying config files")
 
     p_sc = sub.add_parser("shortcuts", help="Generate Apple-signed iPhone .shortcut files")
     p_sc.add_argument("--base-url", required=True, help="Gateway URL reachable from iPhone (e.g. http://172.20.10.7:8787)")
@@ -49,15 +66,17 @@ def main(argv: list[str] | None = None) -> int:
             pairing_token=args.token,
             sandbox_root=args.sandbox,
             target_project_id=args.project_id,
+            default_harness=args.harness,
         )
         app = create_remote_app(bridge=bridge, workspace_root=ws)
         lan_ip = get_lan_ip()
         tok = bridge.pairing_token
-        console.print("[bold green]Antigravity Phone Bridge 远程网关已启动[/bold green]")
+        ready_names = [h["short_name"] for h in bridge.list_harnesses()["harnesses"] if h["available"]]
+        console.print("[bold green]Phone Bridge 多引擎远程网关已启动[/bold green]")
         console.print(f"  快捷指令一键安装页: http://{lan_ip}:{args.port}/shortcuts?token={tok}")
         console.print(f"  手机网页远程控制台: http://{lan_ip}:{args.port}/mobile?token={tok}")
         console.print(f"  独立沙盘目录:       {bridge.sandbox_root}")
-        console.print(f"  Antigravity 已绑定: {bridge.ag_client.is_configured} (project={bridge.ag_client.project_id or '-'})")
+        console.print(f"  默认执行引擎:       {bridge.default_harness} (就绪: {', '.join(ready_names) or '无'})")
         console.print(f"  配对 Token:         {tok}")
         if os.getenv("TELEGRAM_BOT_TOKEN"):
             from ag_phone_bridge.remote.telegram_poller import TelegramRemotePoller
@@ -71,6 +90,25 @@ def main(argv: list[str] | None = None) -> int:
             console.print("  [cyan]Telegram 5G 免穿透机器人轮询已启用[/cyan]")
         uvicorn.run(app, host=args.host, port=args.port)
         return 0
+
+    if args.command == "harnesses":
+        bridge = RemoteAntigravityBridge(workspace_root=ws)
+        payload = {
+            "dispatch_backends": bridge.list_harnesses(),
+            "mcp_clients": detect_installed_harnesses(),
+        }
+        console.print_json(json.dumps(payload, ensure_ascii=False))
+        return 0
+
+    if args.command == "install-harness":
+        res = install_harness_integration(
+            target=args.target,
+            workspace_root=ws,
+            sandbox_root=args.sandbox,
+            dry_run=args.dry_run,
+        )
+        console.print_json(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
 
     if args.command == "shortcuts":
         built = generate_all_iphone_shortcuts(

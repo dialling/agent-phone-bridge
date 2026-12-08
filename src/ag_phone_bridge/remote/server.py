@@ -131,14 +131,48 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        harnesses_info = remote_bridge.list_harnesses()
+        any_ready = any(bool(h.get("available")) for h in harnesses_info["harnesses"])
         return {
             "ok": True,
             "workspace_root": str(remote_bridge.workspace_root),
             "sandbox_root": str(remote_bridge.sandbox_root),
             "antigravity_connected": remote_bridge.ag_client.is_configured,
+            "any_harness_ready": any_ready,
+            "default_harness": harnesses_info["default_harness"],
+            "harnesses": harnesses_info["harnesses"],
             "project_id": remote_bridge.ag_client.project_id,
             "lan_ip": get_lan_ip(),
         }
+
+    @app.get("/api/remote/harnesses")
+    async def list_remote_harnesses(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        return {"ok": True, **remote_bridge.list_harnesses()}
+
+    @app.post("/api/remote/config/harness")
+    async def update_remote_harness(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        hid = str(body.get("harness") or body.get("default_harness") or "").strip()
+        custom_cmd = body.get("custom_harness_cmd")
+        try:
+            updated = remote_bridge.set_default_harness(
+                harness_id=hid,
+                custom_cmd=str(custom_cmd) if custom_cmd is not None else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **updated}
 
     @app.get("/api/remote/folders")
     async def list_remote_folders(
@@ -219,6 +253,7 @@ def create_remote_app(
         thinking_effort = "medium"
         security_level = "proceed-in-sandbox"
         target_folder = ""
+        harness = ""
         source = "mobile_web"
         transcript = ""
         background = False
@@ -232,6 +267,7 @@ def create_remote_app(
             thinking_effort = str(body.get("thinking_effort") or "medium").strip()
             security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
             target_folder = str(body.get("target_folder") or "").strip()
+            harness = str(body.get("harness") or "").strip()
             source = str(body.get("source") or "shortcut").strip()
             background = str(body.get("background") or "").strip().lower() in {"1", "true", "yes"}
         else:
@@ -242,6 +278,7 @@ def create_remote_app(
             thinking_effort = str(form.get("thinking_effort") or "medium").strip()
             security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
             target_folder = str(form.get("target_folder") or "").strip()
+            harness = str(form.get("harness") or "").strip()
             source = str(form.get("source") or "mobile_web").strip()
             background = str(form.get("background") or "").strip().lower() in {"1", "true", "yes"}
 
@@ -277,15 +314,18 @@ def create_remote_app(
                 uploaded_files=staged_files,
                 background=background,
                 target_folder=target_folder,
+                harness=harness,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        adapter = remote_bridge.harness_registry.get(job.harness)
+        h_label = adapter.short_name if adapter else "Antigravity"
         return {
             "ok": not bool(job.error),
             "transcript": transcript,
             "job": job.to_dict(),
             "spoken_ack": (
-                f"收到！已发给电脑上的 Antigravity，并在沙盘目录建立了 {job.task_rel_path}。"
+                f"收到！已发给电脑上的 {h_label}，并在目录 {job.task_rel_path} 开始执行。"
                 if not job.error
                 else f"派发失败：{job.error}"
             ),
@@ -362,19 +402,26 @@ def create_remote_app(
         model = str(body.get("model") or "default").strip()
         thinking_effort = str(body.get("thinking_effort") or "medium").strip()
         security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+        harness = str(body.get("harness") or "").strip()
+        target_folder = str(body.get("target_folder") or "").strip()
         source = str(body.get("source") or "iphone_shortcut_voice").strip()
         wait_seconds = min(20, max(0, int(body.get("wait_seconds") or 0)))
         background = wait_seconds == 0 and str(body.get("background") or "").strip().lower() in {"1", "true", "yes"}
 
-        job = await remote_bridge.dispatch_task(
-            instruction=text or f"请处理从 iPhone 分享过来的文件 {uploaded[0][0]}",
-            source=source,
-            model=model,
-            thinking_effort=thinking_effort,
-            security_level=security_level,
-            uploaded_files=uploaded,
-            background=background,
-        )
+        try:
+            job = await remote_bridge.dispatch_task(
+                instruction=text or f"请处理从 iPhone 分享过来的文件 {uploaded[0][0]}",
+                source=source,
+                model=model,
+                thinking_effort=thinking_effort,
+                security_level=security_level,
+                uploaded_files=uploaded,
+                background=background,
+                target_folder=target_folder,
+                harness=harness,
+            )
+        except ValueError as exc:
+            return {"ok": False, "spoken_ack": f"派发失败：{exc}"}
         if job.error:
             return {"ok": False, "job": job.to_dict(), "spoken_ack": f"派发失败，{job.error[:80]}"}
 
@@ -385,12 +432,14 @@ def create_remote_app(
                 if job.antigravity_run_state == "RUN_STATE_IDLE":
                     break
 
+        adapter = remote_bridge.harness_registry.get(job.harness)
+        h_label = adapter.short_name if adapter else "Antigravity"
         if job.antigravity_run_state == "RUN_STATE_IDLE" and job.summary:
-            ack = f"电脑上的 Antigravity 已经完成啦！结果如下：{job.summary}"
+            ack = f"电脑上的 {h_label} 已经完成啦！结果如下：{job.summary}"
         elif uploaded:
-            ack = f"收到！已把文件「{uploaded[0][0]}」传给电脑上的 Antigravity，正在独立沙盘处理中。"
+            ack = f"收到！已把文件「{uploaded[0][0]}」传给电脑上的 {h_label}，正在独立沙盘处理中。"
         else:
-            ack = f"收到！已把指令「{text[:24]}」发给电脑上的 Antigravity，正在独立沙盘执行。"
+            ack = f"收到！已把指令「{text[:24]}」发给电脑上的 {h_label}，正在独立沙盘执行。"
         return {"ok": True, "job": job.to_dict(), "spoken_ack": ack}
 
     @app.get("/api/remote/shortcut/latest")

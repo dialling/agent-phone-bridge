@@ -406,6 +406,27 @@ const html = `<!doctype html>
     .progress-fill[data-tone="ok"] { background: var(--ok); }
     .progress-fill[data-tone="err"] { background: var(--err); }
 
+    .harness-box {
+      border-top: 1px solid var(--line);
+      padding-top: var(--space-3);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+    }
+    .harness-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .harness-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
@@ -490,6 +511,14 @@ const html = `<!doctype html>
       <div class="toolbar">
         <input id="pair-base-url" class="search-input" type="url" placeholder="自定义远程地址（如 Tailscale http://100.x.x.x:8787 或 Cloudflare https://...）" />
         <button id="btn-update-qr" class="btn-ghost">更新二维码</button>
+      </div>
+
+      <div class="harness-box">
+        <div class="harness-head">
+          <span>多 AgentHarness MCP 互通（Codex / DeepSeek dsh / WorkBuddy AI / Claude Code / Cursor）</span>
+          <button id="btn-sync-harnesses" class="btn-ghost btn-sm">一键同步接入</button>
+        </div>
+        <div id="harness-strip" class="harness-strip"></div>
       </div>
     </section>
 

@@ -47,6 +47,14 @@ type PhoneApp = {
   file_sharing?: string;
 };
 
+type HarnessClientInfo = {
+  id: string;
+  name: string;
+  detected: boolean;
+  mcp_installed: boolean;
+  config_path: string;
+};
+
 type PairingInfo = {
   gateway_running: boolean;
   base_url: string;
@@ -59,6 +67,7 @@ type PairingInfo = {
   iphone_qr_svg: string;
   android_qr_svg: string;
   mobile_qr_svg: string;
+  harnesses?: HarnessClientInfo[];
 };
 
 type DashboardState = {
@@ -193,6 +202,19 @@ function renderPairing() {
     $<HTMLButtonElement>('btn-push-android').onclick = () => void pushAndroidViaUSB();
     $<HTMLButtonElement>('btn-export-android').onclick = () => void exportClientBundle('android');
     $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.android_url);
+  }
+
+  const hStrip = document.getElementById('harness-strip');
+  if (hStrip) {
+    const hs = (pairing.harnesses || []).filter((h) => h.detected || h.mcp_installed);
+    hStrip.innerHTML = hs.length
+      ? hs
+          .map(
+            (h) =>
+              `<span class="badge" data-tone="${h.mcp_installed ? 'ok' : 'warn'}" title="${escapeHtml(h.config_path)}">${escapeHtml(h.name)} · ${h.mcp_installed ? '已接入' : '待接入'}</span>`
+          )
+          .join('')
+      : '<span class="muted">仅检测到 Antigravity</span>';
   }
 }
 
@@ -595,6 +617,30 @@ function bindUI() {
   $<HTMLButtonElement>('btn-update-qr').onclick = () => {
     void loadPairingInfo($<HTMLInputElement>('pair-base-url').value.trim());
   };
+
+  const btnSyncH = document.getElementById('btn-sync-harnesses') as HTMLButtonElement | null;
+  if (btnSyncH) {
+    btnSyncH.onclick = async () => {
+      btnSyncH.disabled = true;
+      setFeedback('正在同步 MCP 到其他 AgentHarness', 'warn');
+      try {
+        const res = await app.callServerTool({
+          name: 'app_install_all_harnesses',
+          arguments: { target: 'all', ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}) },
+        });
+        const sc = (res.structuredContent || {}) as Record<string, unknown>;
+        if (pairing && Array.isArray(sc.harnesses)) {
+          pairing.harnesses = sc.harnesses as HarnessClientInfo[];
+          renderPairing();
+        }
+        setFeedback('已同步注册到全部已检测 AgentHarness', 'ok');
+      } catch (err) {
+        setFeedback(`同步失败：${String(err)}`, 'err');
+      } finally {
+        btnSyncH.disabled = false;
+      }
+    };
+  }
 
   document.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((chip) => {
     chip.onclick = () => {

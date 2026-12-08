@@ -12,6 +12,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from ag_phone_bridge.remote.harnesses import (
+    AgentHarness,
+    HarnessRegistry,
+    HarnessRunRequest,
+    normalize_harness_id,
+)
 from ag_phone_bridge.sandbox import TaskFolderManager
 
 
@@ -32,6 +38,8 @@ class RemoteJobRecord:
     error: str = ""
     thinking_effort: str = "medium"
     security_level: str = "proceed-in-sandbox"
+    harness: str = "antigravity"
+    response_file: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -164,6 +172,7 @@ class RemoteAntigravityBridge:
         pairing_token: Optional[str] = None,
         sandbox_root: Optional[Path] = None,
         target_project_id: Optional[str] = None,
+        default_harness: Optional[str] = None,
     ) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self.state_dir = (self.workspace_root / ".harness").resolve()
@@ -210,6 +219,9 @@ class RemoteAntigravityBridge:
             os.getenv("AG_PHONE_PUBLIC_URL") or persisted.get("public_base_url") or ""
         ).strip().rstrip("/")
         self.registered_projects: List[Dict[str, str]] = self._normalize_projects(persisted.get("projects"))
+        self.custom_harness_cmd: str = (
+            os.getenv("AG_PHONE_CUSTOM_HARNESS_CMD") or str(persisted.get("custom_harness_cmd") or "")
+        ).strip()
         self.ag_client = ag_client or AntigravityClient(
             ls_address=os.getenv("ANTIGRAVITY_LS_ADDRESS") or persisted.get("ls_address"),
             csrf_token=os.getenv("ANTIGRAVITY_CSRF_TOKEN") or persisted.get("csrf_token"),
@@ -218,6 +230,16 @@ class RemoteAntigravityBridge:
         )
         if target_project_id is not None and ag_client is not None and target_project_id.strip():
             self.ag_client.project_id = target_project_id.strip()
+        self.harness_registry = HarnessRegistry(
+            ag_client=self.ag_client,
+            get_custom_cmd=lambda: self.custom_harness_cmd,
+        )
+        preferred_harness = (
+            default_harness
+            or os.getenv("AG_PHONE_DEFAULT_HARNESS")
+            or str(persisted.get("default_harness") or "")
+        ).strip()
+        self.default_harness: str = self.harness_registry.resolve_default(preferred_harness)
         self._save_config()
         self._jobs: Dict[str, RemoteJobRecord] = self._load_jobs()
 
@@ -246,6 +268,9 @@ class RemoteAntigravityBridge:
             payload["public_base_url"] = self.public_base_url
         if self.registered_projects:
             payload["projects"] = self.registered_projects
+        payload["default_harness"] = self.default_harness
+        if self.custom_harness_cmd:
+            payload["custom_harness_cmd"] = self.custom_harness_cmd
         self.cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         try:
             os.chmod(self.cfg_path, 0o600)
@@ -261,6 +286,27 @@ class RemoteAntigravityBridge:
             self.folder_mgr = TaskFolderManager(self.sandbox_root, tasks_dir_name="")
         self._save_config()
         return {"project_id": self.ag_client.project_id, "sandbox_root": str(self.sandbox_root)}
+
+    def list_harnesses(self) -> Dict[str, Any]:
+        """Return status, availability, and model presets for all supported AgentHarnesses."""
+        items = self.harness_registry.list_statuses()
+        return {
+            "default_harness": self.default_harness,
+            "custom_harness_cmd": self.custom_harness_cmd,
+            "harnesses": items,
+        }
+
+    def set_default_harness(self, harness_id: str, custom_cmd: Optional[str] = None) -> Dict[str, Any]:
+        """Switch the default dispatch AgentHarness and optionally save a custom CLI template."""
+        if custom_cmd is not None:
+            self.custom_harness_cmd = custom_cmd.strip()
+        if harness_id.strip():
+            adapter = self.harness_registry.get(harness_id)
+            if adapter is None:
+                raise ValueError(f"不支持的 AgentHarness：{harness_id}（可选：{', '.join(self.harness_registry.ids())}）")
+            self.default_harness = adapter.harness_id
+        self._save_config()
+        return self.list_harnesses()
 
     @staticmethod
     def _build_short_label(task_name: str, instruction: str) -> str:
@@ -466,19 +512,25 @@ class RemoteAntigravityBridge:
         uploaded_files: Optional[List[Tuple[str, bytes]]] = None,
         background: bool = False,
         target_folder: str = "",
+        harness: str = "",
     ) -> RemoteJobRecord:
-        """Create or reuse a sandbox work folder, stage uploaded phone files, and dispatch to Antigravity.
+        """Create or reuse a sandbox/project work folder, stage uploaded phone files, and dispatch to the chosen AgentHarness.
 
-        When `target_folder` is given (non-empty and not `__auto__`), reuses/creates that named folder
-        inside `self.sandbox_root`; otherwise creates a new timestamped subfolder automatically.
+        Supports Antigravity, DeepSeek Harness (`dsh`), WorkBuddy AI / CodeBuddy, OpenAI Codex,
+        Claude Code, DeepSeek API, and custom CLI AgentHarnesses.
         When `background=True`, stages files and returns immediately (<5ms) while Vision OCR and
-        Antigravity `CreateConversation` run asynchronously in the background.
+        harness execution run asynchronously in the background.
         """
         import asyncio as _asyncio
 
         clean_text = instruction.strip()
         if not clean_text and not uploaded_files:
             raise ValueError("指令文本与上传文件不能同时为空。")
+
+        chosen_harness_id = normalize_harness_id(harness) if harness.strip() else self.default_harness
+        adapter: Optional[AgentHarness] = self.harness_registry.get(chosen_harness_id)
+        if adapter is None:
+            raise ValueError(f"不支持的 AgentHarness：{harness}（可选：{', '.join(self.harness_registry.ids())}）")
 
         effort_key = (thinking_effort or "medium").strip().lower()
         if effort_key not in THINKING_EFFORT_DIRECTIVES:
@@ -562,11 +614,12 @@ class RemoteAntigravityBridge:
             task_rel_path=folder_rel_path,
             conversation_id="",
             antigravity_run_state="RUN_STATE_RUNNING",
-            summary=f"已接收，正在沙盘目录 {folder_rel_path} 启动 Antigravity…",
+            summary=f"已接收，正在目录 {folder_rel_path} 启动 {adapter.short_name}…",
             uploaded_files=staged,
             error="",
             thinking_effort=effort_key,
             security_level=sec_key,
+            harness=adapter.harness_id,
         )
         self._jobs[job_id] = rec
         self._save_jobs()
@@ -600,22 +653,32 @@ class RemoteAntigravityBridge:
             ]
             if staged:
                 names_joined = "、".join(f"`{f['filename']}`" for f in staged)
-                meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`，可直接用 read_file 查看原图或文件）")
+                meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`，可直接读取原图或文件）")
             ag_prompt = f"{user_body}\n\n" + "\n".join(meta_lines)
 
+            req = HarnessRunRequest(
+                prompt=ag_prompt,
+                short_title=short_title,
+                folder_path=folder_path,
+                folder_rel_path=folder_rel_path,
+                inbound_dir=inbound_dir,
+                is_existing_project=is_existing_project,
+                model=clean_model,
+                thinking_effort=effort_key,
+                security_level=sec_key,
+                source=source,
+                explicit_project_id=explicit_project_id,
+            )
             try:
-                conv = await self.ag_client.create_conversation(
-                    prompt_text=ag_prompt,
-                    title=f"📱 {short_title}",
-                    model=clean_model,
-                    tags=["remote-phone", source, f"effort:{effort_key}", f"security:{sec_key}"],
-                    project_id=explicit_project_id,
-                )
-                rec.conversation_id = str(conv.get("id") or "")
-                st = conv.get("state") or {}
-                rec.antigravity_run_state = str(st.get("runState") or "RUN_STATE_RUNNING")
-                rec.summary = str(st.get("summary") or f"已派发到独立沙盘目录 {folder_rel_path}")
-                rec.error = ""
+                res = await adapter.execute(req)
+                rec.conversation_id = res.conversation_id
+                rec.antigravity_run_state = res.run_state
+                rec.response_file = res.response_file
+                if res.summary:
+                    rec.summary = res.summary
+                elif res.ok:
+                    rec.summary = f"已派发到 {adapter.short_name}（目录：{folder_rel_path}）"
+                rec.error = res.error
             except Exception as exc:
                 rec.antigravity_run_state = "DISPATCH_FAILED"
                 rec.error = str(exc)
@@ -633,13 +696,14 @@ class RemoteAntigravityBridge:
         rec = self._jobs.get(job_id)
         if rec is None:
             raise KeyError(f"Unknown remote job_id: {job_id}")
-        if rec.conversation_id and self.ag_client.is_configured:
+        adapter = self.harness_registry.get(rec.harness or "antigravity")
+        if rec.conversation_id and adapter is not None and adapter.supports_native_conversation:
             try:
-                conv = await self.ag_client.get_conversation(rec.conversation_id)
-                st = conv.get("state") or {}
-                rec.antigravity_run_state = str(st.get("runState") or rec.antigravity_run_state)
-                if st.get("summary"):
-                    rec.summary = str(st["summary"])
+                polled = await adapter.poll(rec.conversation_id)
+                if polled is not None:
+                    rec.antigravity_run_state = polled.run_state or rec.antigravity_run_state
+                    if polled.summary:
+                        rec.summary = polled.summary
             except Exception as exc:
                 rec.error = str(exc)
 

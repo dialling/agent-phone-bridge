@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link id="pwa-manifest" rel="manifest" />
-  <title>Antigravity 手机遥控</title>
+  <title>AI 手机遥控</title>
   <style>
     /* hallmark v2.0.0 | scope: mobile-remote | theme: obsidian-studio */
     :root {
@@ -84,7 +84,7 @@
 <body>
   <main>
     <header>
-      <h1>Antigravity 手机遥控</h1>
+      <h1>AI 手机遥控</h1>
       <div class="hdr-right">
         <a id="shortcuts-link" class="link-plain" href="/shortcuts">iPhone</a>
         <a id="android-link" class="link-plain" href="/android">Android</a>
@@ -99,7 +99,7 @@
     </section>
 
     <section class="composer">
-      <textarea id="msg-input" placeholder="输入或口述要交给电脑 Antigravity 的任务，会在独立沙盘目录执行"></textarea>
+      <textarea id="msg-input" placeholder="输入或口述要交给电脑 AgentHarness 的任务（支持 Antigravity / DeepSeek dsh / WorkBuddy AI / Codex / Claude Code）"></textarea>
       <div class="composer-bar">
         <div class="row">
           <button id="btn-rec" style="flex:1" onclick="toggleRecord()">耳机语音录入</button>
@@ -113,6 +113,19 @@
           <input id="compress-img" type="checkbox" checked />
           <span>图片极速压缩上传（6MB 截图压至 ~150KB，提速数十倍且文字清晰）</span>
         </label>
+        <div class="field">
+          <span class="field-lbl">执行引擎（AgentHarness）</span>
+          <select id="harness-sel" onchange="onHarnessChange()">
+            <option value="antigravity">Antigravity</option>
+            <option value="deepseek-harness">DeepSeek Harness (dsh)</option>
+            <option value="workbuddy">WorkBuddy AI / CodeBuddy</option>
+            <option value="codex">OpenAI Codex</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="deepseek-api">DeepSeek API（直连）</option>
+            <option value="custom">自定义 CLI Harness</option>
+          </select>
+          <div id="harness-hint" class="muted" hidden></div>
+        </div>
         <div class="field">
           <span class="field-lbl">工作文件夹</span>
           <div class="folder-bar">
@@ -159,7 +172,7 @@
           </label>
         </div>
         <div id="custom-model-wrap" class="custom-model-wrap" hidden>
-          <input id="custom-model-input" type="text" placeholder="输入 Antigravity 模型 ID（留空则用电脑默认）" oninput="onControlChange()" />
+          <input id="custom-model-input" type="text" placeholder="输入所选引擎的模型 ID（留空则用默认）" oninput="onControlChange()" />
         </div>
         <div class="row">
           <button id="btn-send" class="primary" onclick="sendTask()">发给电脑执行</button>
@@ -186,26 +199,142 @@
     if (urlParams.get('token')) localStorage.setItem('vh_remote_token', urlParams.get('token'));
     let token = localStorage.getItem('vh_remote_token') || '';
     let mediaRec = null, chunks = [], recStream = null, isSending = false;
+    let harnessesCatalog = [];
+    let serverDefaultHarness = 'antigravity';
 
-    const MODEL_LABELS = { pro: 'Gemini 4 Neon', flash: 'Gemini 4 Carbon', flash_lite: 'Gemini 4 Hydrogen', default: '电脑默认模型' };
+    const HARNESS_LABELS = {
+      antigravity: 'Antigravity',
+      'deepseek-harness': 'DeepSeek dsh',
+      workbuddy: 'WorkBuddy AI',
+      codex: 'Codex',
+      'claude-code': 'Claude Code',
+      'deepseek-api': 'DeepSeek API',
+      custom: '自定义 CLI',
+    };
+    const FALLBACK_MODELS = {
+      antigravity: [
+        { value: 'pro', label: 'Gemini 4 Neon' },
+        { value: 'flash', label: 'Gemini 4 Carbon' },
+        { value: 'flash_lite', label: 'Gemini 4 Hydrogen' },
+        { value: 'default', label: '跟随电脑默认' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      'deepseek-harness': [
+        { value: 'default', label: '跟随 dsh 默认模型' },
+        { value: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
+        { value: 'deepseek-chat', label: 'DeepSeek Chat' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      workbuddy: [
+        { value: 'default', label: '跟随 WorkBuddy 默认' },
+        { value: 'deep-model', label: 'Deep Model（深度推理）' },
+        { value: 'primary-model', label: 'Primary Model（主力）' },
+        { value: 'balanced-model', label: 'Balanced Model（均衡）' },
+        { value: 'fast-model', label: 'Fast Model（极速）' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      codex: [
+        { value: 'default', label: '跟随 Codex 默认' },
+        { value: 'gpt-5.4', label: 'GPT-5.4' },
+        { value: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
+        { value: 'o4-mini', label: 'o4-mini' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      'claude-code': [
+        { value: 'default', label: '跟随 Claude 默认' },
+        { value: 'opus', label: 'Claude Opus' },
+        { value: 'sonnet', label: 'Claude Sonnet' },
+        { value: 'haiku', label: 'Claude Haiku' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      'deepseek-api': [
+        { value: 'deepseek-reasoner', label: 'DeepSeek Reasoner (R1)' },
+        { value: 'deepseek-chat', label: 'DeepSeek Chat (V3)' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      custom: [
+        { value: 'default', label: '命令默认模型' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+    };
+    const MODEL_LABELS = {
+      pro: 'Gemini 4 Neon',
+      flash: 'Gemini 4 Carbon',
+      flash_lite: 'Gemini 4 Hydrogen',
+      default: '默认模型',
+      'deep-model': 'Deep Model',
+      'primary-model': 'Primary Model',
+      'balanced-model': 'Balanced Model',
+      'fast-model': 'Fast Model',
+    };
     const EFFORT_LABELS = { xhigh: '极高思考', high: '高思考', medium: '中思考', low: '低思考', off: '关闭思考' };
     const SEC_LABELS = { 'always-proceed': '极速', 'proceed-in-sandbox': '沙盘自动', 'request-review': '询问审核', strict: '严格只读' };
 
+    function escAttr(s) {
+      return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+    }
+    function getHarnessMeta(hid) {
+      return harnessesCatalog.find(h => h.id === hid) || null;
+    }
+    function renderModelsForHarness(hid) {
+      const sel = document.getElementById('model-sel');
+      const meta = getHarnessMeta(hid);
+      const opts = (meta && Array.isArray(meta.models) && meta.models.length) ? meta.models : (FALLBACK_MODELS[hid] || FALLBACK_MODELS.antigravity);
+      sel.innerHTML = opts.map(o => `<option value="${escAttr(o.value)}">${escAttr(o.label)}</option>`).join('');
+      const saved = localStorage.getItem(`ag_pref_model_${hid}`) || (hid === 'antigravity' ? localStorage.getItem('ag_pref_model') : '');
+      const valid = new Set(opts.map(o => o.value));
+      sel.value = valid.has(saved) ? saved : (meta?.default_model && valid.has(meta.default_model) ? meta.default_model : opts[0].value);
+      document.getElementById('custom-model-wrap').hidden = sel.value !== 'custom';
+      const hint = document.getElementById('harness-hint');
+      if (meta && !meta.available) {
+        hint.hidden = false;
+        hint.textContent = `${meta.reason || '当前未就绪'} · ${meta.install_hint || ''}`;
+      } else {
+        hint.hidden = true;
+        hint.textContent = '';
+      }
+    }
+    function renderHarnesses(list, defaultId) {
+      harnessesCatalog = Array.isArray(list) ? list : [];
+      if (defaultId) serverDefaultHarness = defaultId;
+      const sel = document.getElementById('harness-sel');
+      const saved = localStorage.getItem('ag_pref_harness') || serverDefaultHarness || 'antigravity';
+      if (harnessesCatalog.length) {
+        sel.innerHTML = harnessesCatalog.map(h => {
+          HARNESS_LABELS[h.id] = h.short_name || h.name || h.id;
+          const tag = h.available ? '（就绪）' : '（未安装）';
+          return `<option value="${escAttr(h.id)}">${escAttr(h.name || h.id)}${tag}</option>`;
+        }).join('');
+      }
+      const valid = new Set(Array.from(sel.options).map(o => o.value));
+      sel.value = valid.has(saved) ? saved : (valid.has(serverDefaultHarness) ? serverDefaultHarness : 'antigravity');
+      localStorage.setItem('ag_pref_harness', sel.value);
+      renderModelsForHarness(sel.value);
+    }
+    function onHarnessChange() {
+      const hid = document.getElementById('harness-sel').value;
+      localStorage.setItem('ag_pref_harness', hid);
+      renderModelsForHarness(hid);
+    }
     function restoreControls() {
-      const m = localStorage.getItem('ag_pref_model');
+      const h = localStorage.getItem('ag_pref_harness') || 'antigravity';
+      const hSel = document.getElementById('harness-sel');
+      if (hSel && Array.from(hSel.options).some(o => o.value === h)) hSel.value = h;
+      renderModelsForHarness(hSel ? hSel.value : 'antigravity');
       const cm = localStorage.getItem('ag_pref_custom_model') || '';
       const e = localStorage.getItem('ag_pref_effort');
       const s = localStorage.getItem('ag_pref_sec');
-      if (m) document.getElementById('model-sel').value = m;
       document.getElementById('custom-model-input').value = cm;
       if (e) document.getElementById('effort-sel').value = e;
       if (s) document.getElementById('sec-sel').value = s;
       document.getElementById('custom-model-wrap').hidden = document.getElementById('model-sel').value !== 'custom';
     }
     function onControlChange() {
+      const hid = document.getElementById('harness-sel').value || 'antigravity';
       const m = document.getElementById('model-sel').value;
       document.getElementById('custom-model-wrap').hidden = m !== 'custom';
-      localStorage.setItem('ag_pref_model', m);
+      localStorage.setItem(`ag_pref_model_${hid}`, m);
+      if (hid === 'antigravity') localStorage.setItem('ag_pref_model', m);
       localStorage.setItem('ag_pref_custom_model', document.getElementById('custom-model-input').value.trim());
       localStorage.setItem('ag_pref_effort', document.getElementById('effort-sel').value);
       localStorage.setItem('ag_pref_sec', document.getElementById('sec-sel').value);
@@ -318,8 +447,11 @@
         const res = await fetch(BASE + '/api/remote/health', { headers: authHeaders() });
         if (res.status === 401) { pill.textContent = 'Token 无效'; pill.dataset.tone = 'err'; document.getElementById('auth-box').hidden = false; return; }
         const h = await res.json();
-        pill.textContent = h.antigravity_connected ? '已连接' : '未绑定 AGY';
-        pill.dataset.tone = h.antigravity_connected ? 'ok' : 'warn';
+        if (Array.isArray(h.harnesses)) renderHarnesses(h.harnesses, h.default_harness);
+        const readyCnt = Array.isArray(h.harnesses) ? h.harnesses.filter(x => x.available).length : (h.antigravity_connected ? 1 : 0);
+        const okAny = Boolean(h.any_harness_ready || h.antigravity_connected);
+        pill.textContent = okAny ? (readyCnt > 1 ? `已连接 · ${readyCnt} 引擎` : '已连接') : '未就绪';
+        pill.dataset.tone = okAny ? 'ok' : 'warn';
         loadFolders();
         loadJobs();
       } catch { pill.textContent = '离线'; pill.dataset.tone = 'err'; }
@@ -462,6 +594,8 @@
       st.textContent = hasFiles ? '正在压缩并准备文件…' : '极速发送中…';
       const q = '?token=' + encodeURIComponent(token);
       const url = BASE + '/api/remote/dispatch' + q;
+      const harness = document.getElementById('harness-sel').value || serverDefaultHarness || 'antigravity';
+      const harnessLabel = HARNESS_LABELS[harness] || harness;
       const model = getSelectedModel();
       const thinking_effort = document.getElementById('effort-sel').value;
       const security_level = document.getElementById('sec-sel').value;
@@ -477,7 +611,7 @@
             const res = await fetch(url, {
               method: 'POST',
               headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text, model, thinking_effort, security_level, target_folder, source: 'mobile_web', background: true }),
+              body: JSON.stringify({ text, harness, model, thinking_effort, security_level, target_folder, source: 'mobile_web', background: true }),
               signal: ctrl.signal,
             });
             status = res.status;
@@ -490,6 +624,7 @@
           const doCompress = document.getElementById('compress-img')?.checked !== false;
           const fd = new FormData();
           fd.append('text', text);
+          fd.append('harness', harness);
           fd.append('model', model);
           fd.append('thinking_effort', thinking_effort);
           fd.append('security_level', security_level);
@@ -510,7 +645,7 @@
           st.textContent = `已优化体积（${sizeNote}），正在上传…`;
           const up = await uploadFormWithProgress(url, fd, (pct) => {
             setSendBar(true, 0.2 + 0.72 * (pct / 100), 'neutral');
-            st.textContent = pct < 100 ? `上传中 ${pct}%（${sizeNote}）` : '已传到电脑，正在启动 Antigravity…';
+            st.textContent = pct < 100 ? `上传中 ${pct}%（${sizeNote}）` : `已传到电脑，正在启动 ${harnessLabel}…`;
           });
           status = up.status;
           ok = up.ok;
@@ -524,7 +659,7 @@
           document.getElementById('msg-input').value = '';
           document.getElementById('file-input').value = '';
           setSendBar(true, 1, 'ok');
-          st.textContent = `已秒达电脑（${ms}ms）：${data.job?.task_rel_path || '已创建独立目录'}`;
+          st.textContent = `已秒达 ${harnessLabel}（${ms}ms）：${data.job?.task_rel_path || '已创建独立目录'}`;
           loadFolders();
           loadJobs();
           setTimeout(loadJobs, 1800);
@@ -560,10 +695,11 @@
           const tone = running ? 'warn' : (j.error ? 'err' : 'ok');
           const label = running ? '执行中' : (j.error ? '异常' : '已完成');
           const metaTags = [
-            MODEL_LABELS[j.model] || j.model || '电脑默认模型',
+            HARNESS_LABELS[j.harness] || j.harness || 'Antigravity',
+            MODEL_LABELS[j.model] || j.model || '默认模型',
             EFFORT_LABELS[j.thinking_effort] || '',
             SEC_LABELS[j.security_level] || '',
-          ].filter(Boolean).join('  ');
+          ].filter(Boolean).join(' · ');
           return `<div class="job-row">
             <div class="job-top"><span class="job-title">${(j.task_rel_path || j.job_id).replace(/</g,'&lt;')}</span><span class="badge" data-tone="${tone}">${label}</span></div>
             <div>${(j.user_text || '').replace(/</g,'&lt;')}</div>
