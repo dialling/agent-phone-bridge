@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import plistlib
 import shutil
 import subprocess
@@ -407,30 +408,56 @@ def build_check_status_plist(base_url: str, token: str) -> Dict[str, Any]:
     return _base_workflow(actions, glyph=59761, color=1440408063)
 
 
-def build_and_sign_shortcut(plist_data: Dict[str, Any], out_path: Path, sign: bool = True) -> bool:
-    """Write binary plist and sign via macOS `/usr/bin/shortcuts sign --mode anyone` when available."""
+def is_apple_signed_shortcut(path: Path) -> bool:
+    """Return True iff `path` is a valid Apple-signed `.shortcut` (AEA1 container, not unsigned bplist00)."""
+    try:
+        if not path.exists() or path.stat().st_size < 1024:
+            return False
+        head = path.read_bytes()[:8]
+        return head.startswith(b"AEA1") or (not head.startswith(b"bplist00") and head[:4] != b"<?xm")
+    except OSError:
+        return False
+
+
+def build_and_sign_shortcut(plist_data: Dict[str, Any], out_path: Path, sign: bool = True, retries: int = 3) -> bool:
+    """Write binary plist and sign via macOS `/usr/bin/shortcuts sign --mode anyone` with atomic replace & retry."""
+    import time as _time
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     shortcuts_bin = shutil.which("shortcuts")
     if sign and shortcuts_bin:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(dir=out_path.parent) as td:
             unsigned_path = Path(td) / "unsigned.shortcut"
+            signed_tmp = Path(td) / "signed.shortcut"
             with unsigned_path.open("wb") as f:
                 plistlib.dump(plist_data, f, fmt=plistlib.FMT_BINARY)
-            proc = subprocess.run(
-                [shortcuts_bin, "sign", "--mode", "anyone", "--input", str(unsigned_path), "--output", str(out_path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            if proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0:
-                return True
-    # Fallback unsigned plist if running off-macOS or offline signing unavailable
+            for attempt in range(max(1, retries)):
+                if signed_tmp.exists():
+                    signed_tmp.unlink()
+                proc = subprocess.run(
+                    [shortcuts_bin, "sign", "--mode", "anyone", "--input", str(unsigned_path), "--output", str(signed_tmp)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if proc.returncode == 0 and is_apple_signed_shortcut(signed_tmp):
+                    os.replace(signed_tmp, out_path)
+                    return True
+                if attempt + 1 < retries:
+                    _time.sleep(1.0)
+    # Fallback unsigned plist only if running off-macOS or sign=False
     with out_path.open("wb") as f:
         plistlib.dump(plist_data, f, fmt=plistlib.FMT_BINARY)
     return False
 
 
-def generate_all_iphone_shortcuts(base_url: str, token: str, out_dir: Path, sign: bool = True) -> List[BuiltShortcut]:
-    """Generate and Apple-sign all 3 iPhone Shortcuts pointing at `base_url` with `token`."""
+def generate_all_iphone_shortcuts(
+    base_url: str,
+    token: str,
+    out_dir: Path,
+    sign: bool = True,
+    skip_valid_signed: bool = False,
+) -> List[BuiltShortcut]:
+    """Generate and Apple-sign all 4 iPhone Shortcuts pointing at `base_url` with `token`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     specs = [
         (
@@ -465,7 +492,10 @@ def generate_all_iphone_shortcuts(base_url: str, token: str, out_dir: Path, sign
     built: List[BuiltShortcut] = []
     for key, fname, title, desc, plist_data in specs:
         out_path = (out_dir / fname).resolve()
-        is_signed = build_and_sign_shortcut(plist_data, out_path, sign=sign)
+        if skip_valid_signed and sign and is_apple_signed_shortcut(out_path):
+            is_signed = True
+        else:
+            is_signed = build_and_sign_shortcut(plist_data, out_path, sign=sign)
         built.append(
             BuiltShortcut(
                 key=key,

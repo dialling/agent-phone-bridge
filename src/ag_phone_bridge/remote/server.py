@@ -22,7 +22,7 @@ from ag_phone_bridge.remote.android_builder import (
 from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
 from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
 from ag_phone_bridge.remote.net import get_lan_ip
-from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts
+from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts, is_apple_signed_shortcut
 
 
 def decode_audio_to_16k_pcm16(raw_bytes: bytes, filename: str = "voice.webm") -> bytes:
@@ -350,6 +350,7 @@ def create_remote_app(
         return {"ok": True, "has_job": True, "job": top.to_dict(), "spoken_report": report}
 
     shortcuts_dir = (remote_bridge.state_dir / "shortcuts_cache").resolve()
+    shortcuts_sign_lock = asyncio.Lock()
 
     def _proxy_prefix_and_base(request: Request, override_base: Optional[str]) -> Tuple[str, str]:
         raw_prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
@@ -468,16 +469,31 @@ def create_remote_app(
             "status": "查Antigravity进度.shortcut",
         }
         cached_path = target_dir / key_to_file[key]
-        if cached_path.exists() and cached_path.stat().st_size > 0:
+        if is_apple_signed_shortcut(cached_path):
             raw = cached_path.read_bytes()
             fname = cached_path.name
         else:
-            built = await asyncio.to_thread(
-                generate_all_iphone_shortcuts, effective_base, remote_bridge.pairing_token, target_dir, True
-            )
-            match = next(it for it in built if it.key == key)
-            raw = match.path.read_bytes()
-            fname = match.filename
+            async with shortcuts_sign_lock:
+                if is_apple_signed_shortcut(cached_path):
+                    raw = cached_path.read_bytes()
+                    fname = cached_path.name
+                else:
+                    built = await asyncio.to_thread(
+                        generate_all_iphone_shortcuts,
+                        effective_base,
+                        remote_bridge.pairing_token,
+                        target_dir,
+                        True,
+                        True,
+                    )
+                    match = next(it for it in built if it.key == key)
+                    if not match.signed:
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Apple 快捷指令签名服务暂时不可用，请稍后重试（避免下发未签名文件）。",
+                        )
+                    raw = match.path.read_bytes()
+                    fname = match.filename
         encoded_name = urllib.parse.quote(fname)
         return Response(
             content=raw,
