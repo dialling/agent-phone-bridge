@@ -472,15 +472,13 @@ function applyDashboardPayload(payload: DashboardState) {
 function renderKeepAwake() {
   const bar = document.getElementById('awake-bar');
   const badge = document.getElementById('awake-badge');
-  const sub = document.getElementById('awake-sub');
-  const tagsEl = document.getElementById('awake-tags');
   const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
   const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
   const guiBtn = document.getElementById('btn-awake-gui') as HTMLButtonElement | null;
   const ecoBtn = document.getElementById('btn-awake-eco') as HTMLButtonElement | null;
   const scrBtn = document.getElementById('btn-awake-screen-off') as HTMLButtonElement | null;
   const lpmFixBtn = document.getElementById('btn-awake-restore-lpm') as HTMLButtonElement | null;
-  if (!bar || !badge || !sub || !btn) return;
+  if (!bar || !badge || !btn) return;
   const ka = state.keep_awake || { enabled: false, mode: 'off', label: '未开启' };
   const active = Boolean(ka.enabled);
   const lidOn = Boolean(ka.lid_close_awake);
@@ -494,74 +492,49 @@ function renderKeepAwake() {
     (lidOn
       ? guiOn
         ? ecoOn
-          ? '黑屏低能耗 · GUI 可用'
-          : '合盖黑屏 · GUI 可用'
+          ? '黑屏低能耗 · GUI'
+          : '合盖黑屏 · GUI'
         : ecoOn
-        ? '自研低能耗待机'
+        ? '自研低能耗'
         : '合盖运行中'
       : active
       ? ecoOn
-        ? '自研低能耗 · 息屏保活'
+        ? '自研低能耗'
         : '息屏保活中'
       : '未开启');
   badge.dataset.tone = ka.screen_locked && guiOn ? 'warn' : lidOn || ecoOn ? 'ok' : active ? 'warn' : 'neutral';
-  sub.textContent =
-    ka.detail ||
-    (lidOn
-      ? '自研低能耗：合盖/离席自动熄屏 + 空闲节能核待机 + 降频轮询（不改系统低电量模式），后台工作不停'
-      : active
-      ? '熄屏后工作不停；可点「立即息屏」或「授权合盖」'
-      : '开启后启用自研低能耗（合盖/一键熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式），后台工作不停');
-  if (tagsEl) {
-    const strats = Array.isArray(ka.energy_strategies) ? ka.energy_strategies : [];
-    if (active && strats.length) {
-      tagsEl.hidden = false;
-      tagsEl.innerHTML = strats.map((s) => `<span class="awake-tag">${escapeHtml(s)}</span>`).join('');
-    } else {
-      tagsEl.hidden = true;
-      tagsEl.innerHTML = '';
-    }
-  }
+  const strats = Array.isArray(ka.energy_strategies) && ka.energy_strategies.length ? `\n生效策略：${ka.energy_strategies.join(' · ')}` : '';
+  bar.title = (ka.detail || '自研熄屏低能耗，后台工作不停（不改系统低电量模式）') + strats;
   btn.textContent = active ? '关闭' : '开启';
   btn.className = active ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
   if (lpmFixBtn) {
     lpmFixBtn.hidden = !dirtySysLpm;
-    lpmFixBtn.title = '关闭此前旧版开启的 macOS 系统低电量模式（恢复正常电池颜色），此后仅使用自研低能耗';
+    lpmFixBtn.title = '关闭此前旧版开启的 macOS 系统低电量模式（恢复正常电池颜色）';
   }
   if (scrBtn) {
     scrBtn.hidden = !active;
     scrBtn.textContent = dimmed ? '恢复亮屏' : '立即息屏';
-    scrBtn.title = dimmed
-      ? '恢复此前保存的屏幕亮度'
-      : guiOn
-      ? '立即将屏幕背光归零黑屏（桌面解锁、后台工作不停，轻触键鼠自动恢复）'
-      : '立即熄灭屏幕省电（后台 AI 工作与手机通道持续运行，不改系统低电量模式）';
+    scrBtn.title = dimmed ? '恢复屏幕亮度' : '立即熄灭/归零背光，后台工作不停';
   }
   if (ecoBtn) {
     ecoBtn.hidden = !active;
     ecoBtn.textContent = ecoOn ? '关闭低能耗' : '开启低能耗';
     ecoBtn.title = ecoOn
-      ? '当前已启用软件自研低能耗（自动熄屏 + 节能核待机 + 降频轮询，绝不改动系统低电量模式）'
-      : '启用软件自研低能耗（自动熄屏 + 空闲节能核待机 + 释放磁盘锁 + 降频轮询，不改系统低电量模式）';
+      ? '自研低能耗已开启（熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式）'
+      : '启用自研低能耗（熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式）';
   }
   if (guiBtn) {
     if (lidOn) {
       guiBtn.hidden = false;
       guiBtn.textContent = guiOn ? '切回锁屏' : '黑屏可用桌面';
-      guiBtn.title = guiOn
-        ? '当前合盖/息屏后背光归零且不锁屏（支持 computer-use/截屏），点击切回更安全的锁屏模式'
-        : '切换为 0% 背光黑屏但不锁屏，让键鼠/截屏/computer-use 在黑屏时也能正常运行';
+      guiBtn.title = guiOn ? '当前 0% 背光黑屏且桌面解锁，点击切回锁屏模式' : '切换为 0% 背光黑屏但桌面解锁（支持 computer-use/截屏）';
     } else {
       guiBtn.hidden = true;
     }
   }
   if (lidBtn) {
-    if (active && !lidOn) {
-      lidBtn.hidden = false;
-      lidBtn.textContent = '授权合盖';
-    } else {
-      lidBtn.hidden = true;
-    }
+    lidBtn.hidden = !(active && !lidOn);
+    lidBtn.textContent = '授权合盖';
   }
 }
 

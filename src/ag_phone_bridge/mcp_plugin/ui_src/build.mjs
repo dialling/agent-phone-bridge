@@ -438,12 +438,13 @@ const html = `<!doctype html>
       gap: 6px;
     }
 
+    [hidden] { display: none !important; }
     .awake-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: var(--space-3);
-      padding: 9px 12px;
+      gap: 8px 10px;
+      padding: 8px 11px;
       border-radius: var(--radius-md);
       background: var(--surface-1);
       border: 1px solid var(--line);
@@ -455,46 +456,16 @@ const html = `<!doctype html>
     .awake-main {
       display: flex;
       align-items: center;
-      gap: 9px;
+      gap: 7px;
       min-width: 0;
-      flex: 1;
-    }
-    .awake-copy {
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-      min-width: 0;
-    }
-    .awake-title-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
+      flex: 1 1 auto;
     }
     .awake-title {
       font-size: 13px;
       font-weight: 600;
       color: var(--ink-1);
-    }
-    .awake-sub {
-      font-size: 11px;
-      color: var(--ink-2);
-    }
-    .awake-tags {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-      margin-top: 4px;
-    }
-    .awake-tag {
-      font-size: 10px;
-      line-height: 1.2;
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: var(--surface-2);
-      border: 1px solid var(--line);
-      color: var(--ink-2);
       white-space: nowrap;
+      flex-shrink: 0;
     }
     .awake-actions {
       display: flex;
@@ -656,14 +627,8 @@ const html = `<!doctype html>
     <div id="awake-bar" class="awake-bar" data-active="false">
       <div class="awake-main">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
-        <div class="awake-copy">
-          <div class="awake-title-row">
-            <span class="awake-title">息屏不关机</span>
-            <span id="awake-badge" class="badge" data-tone="neutral">未开启</span>
-          </div>
-          <span id="awake-sub" class="awake-sub">开启后启用自研低能耗（合盖/一键熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式），后台工作不停</span>
-          <div id="awake-tags" class="awake-tags" hidden></div>
-        </div>
+        <span class="awake-title">息屏不关机</span>
+        <span id="awake-badge" class="badge" data-tone="neutral">未开启</span>
       </div>
       <div class="awake-actions">
         <button id="btn-awake-restore-lpm" class="btn-ghost btn-sm" hidden>恢复系统电量</button>
