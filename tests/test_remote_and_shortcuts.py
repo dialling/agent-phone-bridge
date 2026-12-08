@@ -127,3 +127,17 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         assert "<svg" in svg and "</svg>" in svg
         assert len(build_android_http_shortcuts_json("http://127.0.0.1:8787", "tok_demo_123")["variables"]) == 2
         assert "android_termux" in build_android_termux_helper("http://127.0.0.1:8787", "tok_demo_123")
+
+        # Subpath reverse-proxy verification (X-Forwarded-Prefix + X-Forwarded-Proto)
+        proxy_hdrs = {"X-Forwarded-Prefix": "/ag-phone", "X-Forwarded-Proto": "https", "Host": "demo.example.com"}
+        r_px_sc = client.get("/shortcuts?token=tok_demo_123", headers=proxy_hdrs)
+        assert r_px_sc.status_code == 200
+        assert "/ag-phone/shortcuts/download/screen.shortcut" in r_px_sc.text
+        assert "https://demo.example.com/ag-phone" in r_px_sc.text
+
+        r_px_mf = client.get("/manifest.webmanifest?token=tok_demo_123", headers=proxy_hdrs).json()
+        assert r_px_mf["start_url"] == "/ag-phone/mobile?token=tok_demo_123"
+        assert r_px_mf["share_target"]["action"] == "/ag-phone/api/remote/dispatch?token=tok_demo_123"
+
+        r_px_and = client.get("/android/download/antigravity-android-shortcuts.json?token=tok_demo_123", headers=proxy_hdrs).json()
+        assert r_px_and["categories"][0]["shortcuts"][0]["url"] == "https://demo.example.com/ag-phone/api/remote/shortcut"

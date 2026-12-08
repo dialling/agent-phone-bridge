@@ -115,23 +115,22 @@
   <audio id="reply-audio" style="display:none"></audio>
 
   <script>
+    const BASE = location.pathname.replace(/\/mobile\/?$/, '').replace(/\/$/, '');
     const urlParams = new URLSearchParams(location.search);
     if (urlParams.get('token')) localStorage.setItem('vh_remote_token', urlParams.get('token'));
     let token = localStorage.getItem('vh_remote_token') || '';
     let mediaRec = null, chunks = [], recStream = null;
 
     function authHeaders() {
-      if (token) {
-        const q = encodeURIComponent(token);
-        document.getElementById('shortcuts-link').href = '/shortcuts?token=' + q;
-        document.getElementById('android-link').href = '/android?token=' + q;
-        const mf = document.getElementById('pwa-manifest');
-        if (mf) mf.setAttribute('href', '/manifest.webmanifest?token=' + q);
-      }
+      const q = token ? '?token=' + encodeURIComponent(token) : '';
+      document.getElementById('shortcuts-link').href = BASE + '/shortcuts' + q;
+      document.getElementById('android-link').href = BASE + '/android' + q;
+      const mf = document.getElementById('pwa-manifest');
+      if (mf) mf.setAttribute('href', BASE + '/manifest.webmanifest' + q);
       return token ? { 'X-VH-Token': token } : {};
     }
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.register(BASE + '/sw.js').catch(() => {});
     }
     function saveToken() {
       token = document.getElementById('token-input').value.trim();
@@ -143,7 +142,7 @@
       const pill = document.getElementById('conn-pill');
       if (!token) { pill.textContent = '待配对'; pill.dataset.tone = 'warn'; document.getElementById('auth-box').hidden = false; return; }
       try {
-        const res = await fetch('/api/remote/health', { headers: authHeaders() });
+        const res = await fetch(BASE + '/api/remote/health', { headers: authHeaders() });
         if (res.status === 401) { pill.textContent = 'Token 无效'; pill.dataset.tone = 'err'; document.getElementById('auth-box').hidden = false; return; }
         const h = await res.json();
         pill.textContent = h.antigravity_connected ? '已连接' : '未绑定 AGY';
@@ -185,7 +184,7 @@
       st.textContent = '正在转写中文';
       const fd = new FormData();
       fd.append('audio', blob, filename);
-      const res = await fetch('/api/remote/transcribe', { method: 'POST', headers: authHeaders(), body: fd });
+      const res = await fetch(BASE + '/api/remote/transcribe', { method: 'POST', headers: authHeaders(), body: fd });
       const data = await res.json();
       if (data.ok && data.text) {
         const box = document.getElementById('msg-input');
@@ -204,7 +203,7 @@
       fd.append('model', document.getElementById('model-sel').value);
       fd.append('source', 'mobile_web');
       for (const f of (files || [])) fd.append('files', f, f.name);
-      const res = await fetch('/api/remote/dispatch', { method: 'POST', headers: authHeaders(), body: fd });
+      const res = await fetch(BASE + '/api/remote/dispatch', { method: 'POST', headers: authHeaders(), body: fd });
       const data = await res.json();
       if (data.ok) {
         document.getElementById('msg-input').value = '';
@@ -215,12 +214,12 @@
     }
     function playJobAudio(jobId) {
       const a = document.getElementById('reply-audio');
-      a.src = `/api/remote/jobs/${encodeURIComponent(jobId)}/audio?token=${encodeURIComponent(token)}&t=${Date.now()}`;
+      a.src = `${BASE}/api/remote/jobs/${encodeURIComponent(jobId)}/audio?token=${encodeURIComponent(token)}&t=${Date.now()}`;
       a.play().catch(() => {});
     }
     async function loadJobs() {
       if (!token) return;
-      const res = await fetch('/api/remote/jobs', { headers: authHeaders() });
+      const res = await fetch(BASE + '/api/remote/jobs', { headers: authHeaders() });
       if (!res.ok) return;
       const jobs = (await res.json()).jobs || [];
       const box = document.getElementById('jobs-list');

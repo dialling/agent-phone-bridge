@@ -43,10 +43,27 @@ class AntigravityClient:
         ls_address: Optional[str] = None,
         csrf_token: Optional[str] = None,
         project_id: Optional[str] = None,
+        config_path: Optional[Path] = None,
     ) -> None:
         self.ls_address = (ls_address or os.getenv("ANTIGRAVITY_LS_ADDRESS") or "").strip()
         self.csrf_token = (csrf_token or os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
         self.project_id = (project_id or os.getenv("ANTIGRAVITY_PROJECT_ID") or "").strip()
+        self._config_path = config_path
+
+    def _reload_from_config(self) -> bool:
+        if not self._config_path or not self._config_path.exists():
+            return False
+        try:
+            data = json.loads(self._config_path.read_text(encoding="utf-8"))
+            new_addr = str(data.get("ls_address") or "").strip()
+            new_csrf = str(data.get("csrf_token") or "").strip()
+            if new_addr and new_csrf and (new_addr != self.ls_address or new_csrf != self.csrf_token):
+                self.ls_address = new_addr
+                self.csrf_token = new_csrf
+                return True
+        except Exception:
+            pass
+        return False
 
     @property
     def is_configured(self) -> bool:
@@ -61,16 +78,27 @@ class AntigravityClient:
 
     async def _call(self, method: str, body: Dict[str, Any], timeout: float = 15.0) -> Dict[str, Any]:
         if not self.is_configured:
+            self._reload_from_config()
+        if not self.is_configured:
             raise RuntimeError(
                 "未检测到 Antigravity 连接参数（ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN）。"
                 "请从 Antigravity 内启动远程网关，或在 `.harness/remote_bridge.json` 中配置。"
             )
-        url = f"http://{self.ls_address}/product.v1.ConversationService/{method}"
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, headers=self._headers(), json=body)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"Antigravity {method} HTTP {resp.status_code}: {resp.text[:300]}")
-            return resp.json()
+        for attempt in range(2):
+            url = f"http://{self.ls_address}/product.v1.ConversationService/{method}"
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    resp = await client.post(url, headers=self._headers(), json=body)
+                    if resp.status_code in (401, 403) and attempt == 0 and self._reload_from_config():
+                        continue
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"Antigravity {method} HTTP {resp.status_code}: {resp.text[:300]}")
+                    return resp.json()
+            except httpx.HTTPError:
+                if attempt == 0 and self._reload_from_config():
+                    continue
+                raise
+        raise RuntimeError(f"Antigravity {method} failed after retry")
 
     async def create_conversation(
         self,
@@ -151,10 +179,14 @@ class RemoteAntigravityBridge:
             or os.getenv("ANTIGRAVITY_PROJECT_ID")
             or ""
         ).strip()
+        self.public_base_url = (
+            os.getenv("AG_PHONE_PUBLIC_URL") or persisted.get("public_base_url") or ""
+        ).strip().rstrip("/")
         self.ag_client = ag_client or AntigravityClient(
             ls_address=os.getenv("ANTIGRAVITY_LS_ADDRESS") or persisted.get("ls_address"),
             csrf_token=os.getenv("ANTIGRAVITY_CSRF_TOKEN") or persisted.get("csrf_token"),
             project_id=chosen_project_id,
+            config_path=self.cfg_path,
         )
         if target_project_id is not None and ag_client is not None and target_project_id.strip():
             self.ag_client.project_id = target_project_id.strip()
@@ -170,7 +202,9 @@ class RemoteAntigravityBridge:
             return {}
 
     def _save_config(self) -> None:
+        existing = self._load_config()
         payload = {
+            **existing,
             "pairing_token": self.pairing_token,
             "ls_address": self.ag_client.ls_address,
             "csrf_token": self.ag_client.csrf_token,
@@ -180,6 +214,8 @@ class RemoteAntigravityBridge:
             "workspace_root": str(self.workspace_root),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
+        if self.public_base_url:
+            payload["public_base_url"] = self.public_base_url
         self.cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         try:
             os.chmod(self.cfg_path, 0o600)

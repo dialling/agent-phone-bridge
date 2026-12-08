@@ -79,7 +79,16 @@ chmod +x scripts/install_antigravity_plugin.sh
    - **开源 HTTP Shortcuts 一键导入包**（`antigravity-android-shortcuts.json`）：对标 iPhone 快捷指令，导入即得「语音/文字指挥」「微信分享文件」「查进度并语音朗读」3 条指令，支持桌面小组件与下拉磁贴；
    - **Type-C 一键推送 & Termux 脚本**（`ag-android-helper.sh`）：在 Antigravity **手机配对** 页点「Type-C 一键推送到安卓手机」自动经 ADB 推送至 `/sdcard/Download/Antigravity/` 并拉起手机配置页。
 3. **外出 5G 远程连回 Mac（任选其一）**：
-   - **Tailscale（推荐）**：手机与 Mac 各装 Tailscale，把 Mac 的 `http://100.x.x.x:8787` 填进面板「自定义远程地址」或 `/shortcuts`、`/android` 页面底部一键更新二维码与重签配置包；
+   - **自有云服务器固定 HTTPS 入口（最推荐）**：在服务器已有 Nginx HTTPS 站点中通过 `X-Forwarded-Prefix: /ag-phone` 零侵入反代至 `127.0.0.1:18787`，并在 Mac 运行开机自启脚本建立自动重连 SSH 反向隧道：
+     ```bash
+     ./scripts/install_mac_services.sh \
+       --sandbox "$HOME/Projects/沙盘" \
+       --ssh-host <你的SSH主机别名> \
+       --remote-port 18787 \
+       --public-url "https://<你的域名>/ag-phone"
+     ```
+     配置后 `ag-phone remote` 与反向隧道均由 macOS `launchd` 常驻后台自动保活，**手机协同 → 手机配对** 会自动使用固定 HTTPS 域名生成二维码。
+   - **Tailscale**：手机与 Mac 各装 Tailscale，把 Mac 的 `http://100.x.x.x:8787` 填进面板「自定义远程地址」或 `/shortcuts`、`/android` 页面底部一键更新二维码与重签配置包；
    - **Cloudflare Tunnel**：运行 `cloudflared tunnel --url http://127.0.0.1:8787`，将生成的 `https://*.trycloudflare.com` 填入重签；
    - **Telegram 免穿透模式**：`export TELEGRAM_BOT_TOKEN="..."` 后启动 `ag-phone remote`，外出直接给私密机器人发文字、语音条或文件。
 

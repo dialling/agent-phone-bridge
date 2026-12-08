@@ -351,6 +351,15 @@ def create_remote_app(
 
     shortcuts_dir = (remote_bridge.state_dir / "shortcuts_cache").resolve()
 
+    def _proxy_prefix_and_base(request: Request, override_base: Optional[str]) -> Tuple[str, str]:
+        raw_prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
+        prefix = raw_prefix if (raw_prefix.startswith("/") and "://" not in raw_prefix and ".." not in raw_prefix) else ""
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip() or "http"
+        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+        default_base = f"{proto}://{host}{prefix}".rstrip("/")
+        effective_base = (override_base or default_base).rstrip("/")
+        return prefix, effective_base
+
     @app.get("/shortcuts", response_class=HTMLResponse)
     async def shortcuts_installer_page(
         request: Request,
@@ -359,7 +368,7 @@ def create_remote_app(
     ) -> HTMLResponse:
         if not remote_bridge.verify_token(token):
             raise HTTPException(status_code=401, detail="请在链接中携带有效 ?token=... 访问快捷指令安装页")
-        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        prefix, effective_base = _proxy_prefix_and_base(request, base_url)
         tok = remote_bridge.pairing_token
         q_base = urllib.parse.quote(effective_base, safe="")
         q_tok = urllib.parse.quote(tok, safe="")
@@ -402,36 +411,36 @@ def create_remote_app(
     <section class="item">
       <h2>截屏发给 Antigravity（推荐绑定「轻点背面两下」）</h2>
       <p>在看微信聊天、小说、B站、抖音或游戏时，轻敲 iPhone 背面两下立即截屏并由电脑自动做高精度中文 OCR，让 Antigravity 直接看懂你当前屏幕。</p>
-      <a class="btn" href="/shortcuts/download/screen.shortcut?token={q_tok}&base_url={q_base}">添加「截屏发给 Antigravity」</a>
+      <a class="btn" href="{prefix}/shortcuts/download/screen.shortcut?token={q_tok}&base_url={q_base}">添加「截屏发给 Antigravity」</a>
     </section>
 
     <section class="item">
       <h2>语音指挥 Antigravity</h2>
       <p>支持 Siri、操作按钮或蓝牙耳机免提口述中文，直接推送到电脑独立沙盘执行并朗读回复。</p>
-      <a class="btn" href="/shortcuts/download/voice.shortcut?token={q_tok}&base_url={q_base}">添加「语音指挥 Antigravity」</a>
+      <a class="btn" href="{prefix}/shortcuts/download/voice.shortcut?token={q_tok}&base_url={q_base}">添加「语音指挥 Antigravity」</a>
     </section>
 
     <section class="item">
       <h2>发送文件到 Antigravity</h2>
       <p>自动加入 iOS 共享表单：在微信、相册、文件、B站或抖音里点分享即可传到电脑处理。</p>
-      <a class="btn" href="/shortcuts/download/share.shortcut?token={q_tok}&base_url={q_base}">添加「发送文件到 Antigravity」</a>
+      <a class="btn" href="{prefix}/shortcuts/download/share.shortcut?token={q_tok}&base_url={q_base}">添加「发送文件到 Antigravity」</a>
     </section>
 
     <section class="item">
       <h2>查 Antigravity 进度</h2>
       <p>随时通过 Siri 或桌面快捷方式获取电脑最新任务总结，并在蓝牙耳机中朗读。</p>
-      <a class="btn" href="/shortcuts/download/status.shortcut?token={q_tok}&base_url={q_base}">添加「查 Antigravity 进度」</a>
+      <a class="btn" href="{prefix}/shortcuts/download/status.shortcut?token={q_tok}&base_url={q_base}">添加「查 Antigravity 进度」</a>
     </section>
 
     <section class="item">
-      <h2>切换外网地址（Tailscale 或 Cloudflare）</h2>
+      <h2>切换外网地址（服务器域名 / Tailscale / Cloudflare）</h2>
       <p>外出用 5G 连回 Mac 时，将新地址填在下方重新生成即可。</p>
-      <form method="get" action="/shortcuts" style="display:flex;flex-direction:column;gap:8px">
+      <form method="get" action="{prefix}/shortcuts" style="display:flex;flex-direction:column;gap:8px">
         <input type="hidden" name="token" value="{tok}" />
-        <input name="base_url" value="{effective_base}" placeholder="http://100.x.x.x:8787 或 https://xxx.trycloudflare.com" />
+        <input name="base_url" value="{effective_base}" placeholder="https://your-domain/ag-phone 或 http://100.x.x.x:8787" />
         <button type="submit">按新地址更新安装链接</button>
       </form>
-      <a class="btn btn-sec" href="/mobile?token={q_tok}">打开手机网页控制台</a>
+      <a class="btn btn-sec" href="{prefix}/mobile?token={q_tok}">打开手机网页控制台</a>
     </section>
   </main>
 </body>
@@ -449,7 +458,7 @@ def create_remote_app(
             raise HTTPException(status_code=401, detail="Invalid token")
         if key not in {"screen", "voice", "share", "status"}:
             raise HTTPException(status_code=404, detail="Unknown shortcut key")
-        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        _, effective_base = _proxy_prefix_and_base(request, base_url)
         sub = hashlib.sha256(f"{effective_base}|{remote_bridge.pairing_token}".encode("utf-8")).hexdigest()[:10]
         target_dir = shortcuts_dir / sub
         key_to_file = {
@@ -486,16 +495,18 @@ def create_remote_app(
     ) -> Response:
         import json as _json
 
+        prefix, _ = _proxy_prefix_and_base(request, None)
         q_tok = f"?token={urllib.parse.quote(token, safe='')}" if token else ""
         manifest = {
             "name": "Antigravity 手机协同",
             "short_name": "AG 协同",
-            "start_url": f"/mobile{q_tok}",
+            "start_url": f"{prefix}/mobile{q_tok}",
+            "scope": f"{prefix}/" if prefix else "/",
             "display": "standalone",
             "background_color": "#111317",
             "theme_color": "#111317",
             "share_target": {
-                "action": f"/api/remote/dispatch{q_tok}",
+                "action": f"{prefix}/api/remote/dispatch{q_tok}",
                 "method": "POST",
                 "enctype": "multipart/form-data",
                 "params": {
@@ -520,7 +531,7 @@ def create_remote_app(
     ) -> HTMLResponse:
         if not remote_bridge.verify_token(token):
             raise HTTPException(status_code=401, detail="请在链接中携带有效 ?token=... 访问安卓安装页")
-        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        prefix, effective_base = _proxy_prefix_and_base(request, base_url)
         tok = remote_bridge.pairing_token
         q_base = urllib.parse.quote(effective_base, safe="")
         q_tok = urllib.parse.quote(tok, safe="")
@@ -563,27 +574,27 @@ def create_remote_app(
     <section class="item">
       <h2>方式 1：免装 App · 安装桌面 PWA 应用（推荐）</h2>
       <p>点击下方打开手机控制台，在 Chrome / Edge 菜单点「添加到主屏幕 / 安装应用」，即可生成桌面独立图标，支持语音输入、蓝牙耳机播放汇报与多文件上传。</p>
-      <a class="btn" href="/mobile?token={q_tok}">打开并安装桌面 PWA 控制台</a>
+      <a class="btn" href="{prefix}/mobile?token={q_tok}">打开并安装桌面 PWA 控制台</a>
     </section>
 
     <section class="item">
       <h2>方式 2：开源「HTTP Shortcuts」一键导入（对标 iPhone 快捷指令）</h2>
       <p>安装免费开源的 <strong>HTTP Shortcuts</strong>（支持微信/相册/文件「系统分享菜单」、桌面小组件、下拉控制中心磁贴与语音朗读），下载下方配置包后在 App 内「导入 / 导出 → 从文件导入」即可自动装好 3 条快捷指令。</p>
-      <a class="btn" href="/android/download/antigravity-android-shortcuts.json?token={q_tok}&base_url={q_base}">下载安卓快捷指令配置包 (.json)</a>
+      <a class="btn" href="{prefix}/android/download/antigravity-android-shortcuts.json?token={q_tok}&base_url={q_base}">下载安卓快捷指令配置包 (.json)</a>
       <a class="btn btn-sec" href="https://http-shortcuts.rmy.ch/" target="_blank" rel="noopener">获取开源 HTTP Shortcuts App (F-Droid / Play)</a>
     </section>
 
     <section class="item">
       <h2>方式 3：Termux 命令行脚本（进阶用户）</h2>
       <p>已配好电脑地址与密钥，在 Termux 中可直接执行 <code>bash ag-android-helper.sh say "指令"</code> 或 <code>send 文件路径</code>。</p>
-      <a class="btn btn-sec" href="/android/download/ag-android-helper.sh?token={q_tok}&base_url={q_base}">下载 Termux 伴侣脚本 (.sh)</a>
+      <a class="btn btn-sec" href="{prefix}/android/download/ag-android-helper.sh?token={q_tok}&base_url={q_base}">下载 Termux 伴侣脚本 (.sh)</a>
     </section>
 
     <section class="item">
-      <h2>切换外网远程地址（Tailscale 或 Cloudflare）</h2>
-      <form method="get" action="/android" style="display:flex;flex-direction:column;gap:8px">
+      <h2>切换外网远程地址（服务器域名 / Tailscale / Cloudflare）</h2>
+      <form method="get" action="{prefix}/android" style="display:flex;flex-direction:column;gap:8px">
         <input type="hidden" name="token" value="{tok}" />
-        <input name="base_url" value="{effective_base}" placeholder="http://100.x.x.x:8787 或 https://xxx.trycloudflare.com" />
+        <input name="base_url" value="{effective_base}" placeholder="https://your-domain/ag-phone 或 http://100.x.x.x:8787" />
         <button type="submit">按新地址重新生成配置包</button>
       </form>
     </section>
@@ -602,7 +613,7 @@ def create_remote_app(
 
         if not remote_bridge.verify_token(token):
             raise HTTPException(status_code=401, detail="Invalid token")
-        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        _, effective_base = _proxy_prefix_and_base(request, base_url)
         payload = build_android_http_shortcuts_json(effective_base, remote_bridge.pairing_token)
         return Response(
             content=_json.dumps(payload, ensure_ascii=False, indent=2),
@@ -618,7 +629,7 @@ def create_remote_app(
     ) -> Response:
         if not remote_bridge.verify_token(token):
             raise HTTPException(status_code=401, detail="Invalid token")
-        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        _, effective_base = _proxy_prefix_and_base(request, base_url)
         script = build_android_termux_helper(effective_base, remote_bridge.pairing_token)
         return Response(
             content=script,

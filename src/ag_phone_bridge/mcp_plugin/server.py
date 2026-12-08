@@ -62,31 +62,46 @@ def _result(summary_text: str, payload: Dict[str, Any], is_error: bool = False) 
     )
 
 
-def _read_pairing_token_fast(ws: Path) -> str:
-    """Read or initialize `.harness/remote_bridge.json` pairing_token in <0.1ms without importing FastAPI/httpx."""
-    env_tok = os.getenv("VH_REMOTE_TOKEN", "").strip()
-    if env_tok:
-        return env_tok
+def _read_pairing_config_fast(ws: Path) -> tuple[str, str]:
+    """Read `(pairing_token, public_base_url)` from `.harness/remote_bridge.json` in <0.1ms and sync live AGY env."""
     cfg_path = ws / ".harness" / "remote_bridge.json"
+    data: Dict[str, Any] = {}
     if cfg_path.exists():
         try:
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            tok = str(data.get("pairing_token") or "").strip()
-            if tok:
-                return tok
         except Exception:
-            pass
-    tok = secrets.token_urlsafe(18)
-    try:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps({"pairing_token": tok, "workspace_root": str(ws)}, ensure_ascii=False, indent=2), encoding="utf-8")
+            data = {}
+
+    env_tok = os.getenv("VH_REMOTE_TOKEN", "").strip()
+    tok = env_tok or str(data.get("pairing_token") or "").strip()
+    public_url = (os.getenv("AG_PHONE_PUBLIC_URL") or str(data.get("public_base_url") or "")).strip().rstrip("/")
+    dirty = False
+
+    if not tok:
+        tok = secrets.token_urlsafe(18)
+        data["pairing_token"] = tok
+        data.setdefault("workspace_root", str(ws))
+        dirty = True
+
+    # Auto-sync fresh Antigravity LS credentials if present in MCP server env
+    env_ls = os.getenv("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    env_csrf = os.getenv("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if env_ls and env_csrf and (data.get("ls_address") != env_ls or data.get("csrf_token") != env_csrf):
+        data["ls_address"] = env_ls
+        data["csrf_token"] = env_csrf
+        dirty = True
+
+    if dirty:
         try:
-            cfg_path.chmod(0o600)
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                cfg_path.chmod(0o600)
+            except Exception:
+                pass
         except Exception:
             pass
-    except Exception:
-        pass
-    return tok
+    return tok, public_url
 
 
 async def _check_gateway_fast(port: int, timeout: float = 0.08) -> bool:
@@ -183,9 +198,9 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         allow_cached_gw: bool = False,
     ) -> Dict[str, Any]:
         ws = _resolve_workspace(workspace_root)
-        tok = _read_pairing_token_fast(ws)
+        tok, persisted_public_url = _read_pairing_config_fast(ws)
         lan_ip = get_lan_ip()
-        base = (custom_base_url.strip() or f"http://{lan_ip}:{port}").rstrip("/")
+        base = (custom_base_url.strip() or persisted_public_url or f"http://{lan_ip}:{port}").rstrip("/")
         q_tok = urllib.parse.quote(tok, safe="")
         q_base = urllib.parse.quote(base, safe="")
 
