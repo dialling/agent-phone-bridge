@@ -1,8 +1,8 @@
 import {
-  App,
+  LiteMcpApp,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps/app-with-deps';
+} from './mcp_bridge';
 
 type DeviceInfo = {
   serial: string;
@@ -70,16 +70,7 @@ type DashboardState = {
   pairing?: PairingInfo;
 };
 
-// Lightweight Standard Schema v1 passthrough (avoids bundling an extra copy of zod)
-const passthroughSchema = {
-  '~standard': {
-    version: 1 as const,
-    vendor: 'ag-phone-bridge',
-    validate: (value: unknown) => ({ value: (value ?? {}) as Record<string, unknown> }),
-  },
-};
-
-const app = new App({ name: 'Antigravity Phone Bridge', version: '0.2.1' }, {}, { autoResize: false });
+const app = new LiteMcpApp({ name: 'Antigravity Phone Bridge', version: '0.2.2' });
 
 let state: DashboardState = {};
 let pairing: PairingInfo | null = null;
@@ -417,10 +408,10 @@ function renderAll() {
         const f = folders[Number(btn.dataset.openIdx)];
         if (!f) return;
         try {
-          await app.request(
-            { method: 'com.google.antigravity/toggle-aux-pane', params: { tabType: 'fileView', uri: f.file_uri } },
-            passthroughSchema as never
-          );
+          await app.request({
+            method: 'com.google.antigravity/toggle-aux-pane',
+            params: { tabType: 'fileView', uri: f.file_uri },
+          });
         } catch {
           setFeedback(`目录路径：${f.folder_path}`, 'neutral');
         }
