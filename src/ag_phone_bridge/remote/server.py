@@ -109,7 +109,7 @@ def create_remote_app(
         CORSMiddleware,
         allow_origins=["*"],
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=["*"],
     )
     app.state.bridge = remote_bridge
@@ -424,6 +424,90 @@ def create_remote_app(
             return {"ok": True, "job": job.to_dict()}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/remote/conversations")
+    async def list_remote_conversations(
+        limit: int = Query(default=30, ge=1, le=60),
+        include_archived: bool = Query(default=False),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        data = await remote_bridge.list_live_conversations(limit=limit, include_archived=include_archived)
+        return {"ok": True, **data}
+
+    @app.get("/api/remote/conversations/{conv_id}")
+    async def get_remote_conversation_detail(
+        conv_id: str,
+        limit: int = Query(default=40, ge=1, le=120),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            detail = await remote_bridge.get_conversation_detail(conv_id, limit=limit)
+            return {"ok": True, "conversation": detail}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/remote/conversations/{conv_id}/reply")
+    async def reply_remote_conversation(
+        conv_id: str,
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        text = str(body.get("text") or body.get("reply") or "").strip()
+        model = str(body.get("model") or "default").strip()
+        thinking_effort = str(body.get("thinking_effort") or "medium").strip()
+        security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+        try:
+            return await remote_bridge.reply_to_conversation(
+                conv_id,
+                text,
+                model=model,
+                thinking_effort=thinking_effort,
+                security_level=security_level,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.patch("/api/remote/conversations/{conv_id}")
+    @app.post("/api/remote/conversations/{conv_id}/update")
+    async def update_remote_conversation(
+        conv_id: str,
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        try:
+            return await remote_bridge.modify_conversation(
+                conv_id,
+                title=body.get("title"),
+                pinned=body.get("pinned"),
+                starred=body.get("starred"),
+                archived=body.get("archived"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.get("/api/remote/jobs/{job_id}/audio")
     async def get_remote_job_audio(

@@ -31,12 +31,51 @@ class _FakeAG(AntigravityClient):
         model: str = "flash",
         tags: Optional[List[str]] = None,
         project_id: Optional[str] = None,
+        environment_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        self.prompts.append({"title": title, "model": model, "prompt": prompt_text, "project_id": project_id or self.project_id})
-        return {"id": f"conv_{len(self.prompts)}", "state": {"runState": self.run_state, "summary": "执行中"}}
+        cid = f"conv_{len(self.prompts) + 1}"
+        self.prompts.append(
+            {
+                "id": cid,
+                "title": title,
+                "model": model,
+                "prompt": prompt_text,
+                "project_id": project_id or self.project_id,
+                "environment_id": environment_id or "",
+            }
+        )
+        return {"id": cid, "state": {"runState": self.run_state, "summary": "执行中"}}
 
     async def get_conversation(self, conversation_id: str) -> Dict[str, Any]:
-        return {"id": conversation_id, "state": {"runState": self.run_state, "summary": "已完成"}}
+        return {
+            "id": conversation_id,
+            "metadata": {"projectId": self.project_id, "environmentId": "env_1", "tags": ["remote-phone"]},
+            "annotations": {"title": "正在进行的对话", "pinned": False, "starred": False, "archived": False},
+            "state": {"runState": self.run_state, "summary": "已完成", "updateTime": "2026-12-08T11:40:00Z"},
+        }
+
+    async def list_conversations(
+        self,
+        page_size: int = 20,
+        project_id: Optional[str] = None,
+        include_archived: bool = False,
+        all_projects: bool = False,
+    ) -> List[Dict[str, Any]]:
+        return [
+            {
+                "id": "conv_live_1",
+                "metadata": {"projectId": self.project_id, "tags": ["remote-phone"]},
+                "annotations": {"title": "正在进行的对话", "pinned": False, "archived": False},
+                "state": {"runState": "RUN_STATE_RUNNING", "summary": "运行中", "updateTime": "2026-12-08T11:40:00Z"},
+            }
+        ]
+
+    async def update_conversation(self, conversation_id: str, annotations: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": conversation_id,
+            "annotations": {**annotations},
+            "state": {"runState": self.run_state, "summary": annotations.get("title", "")},
+        }
 
 
 def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: Path) -> None:
@@ -218,3 +257,22 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
 
         # Non-allowlisted project path must be rejected
         assert client.post("/api/remote/dispatch", headers=hdrs, json={"text": "bad", "target_folder": "project:/etc"}).status_code == 400
+
+        # Live conversations list, detail, rename/pin, and reply/modify continuation
+        r_convs = client.get("/api/remote/conversations", headers=hdrs)
+        assert r_convs.status_code == 200
+        cdata = r_convs.json()
+        assert cdata["running_count"] >= 1
+        assert any(c["id"] == "conv_live_1" and c["running"] is True for c in cdata["conversations"])
+
+        r_det = client.get("/api/remote/conversations/conv_live_1", headers=hdrs)
+        assert r_det.status_code == 200 and r_det.json()["conversation"]["id"] == "conv_live_1"
+
+        r_upd = client.post("/api/remote/conversations/conv_live_1/update", headers=hdrs, json={"title": "改后的标题", "pinned": True})
+        assert r_upd.status_code == 200 and r_upd.json()["title"] == "改后的标题" and r_upd.json()["pinned"] is True
+
+        r_rep = client.post("/api/remote/conversations/conv_live_1/reply", headers=hdrs, json={"text": "改成方案 B 执行", "model": "pro"})
+        assert r_rep.status_code == 200 and r_rep.json()["ok"] is True
+        assert "conversation://conv_live_1" in ag.prompts[-1]["prompt"]
+        assert "改成方案 B 执行" in ag.prompts[-1]["prompt"]
+        assert ag.prompts[-1]["environment_id"] == "env_1"
