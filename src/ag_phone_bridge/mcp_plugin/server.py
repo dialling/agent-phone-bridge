@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import secrets
 import sys
 import time
+import urllib.parse
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -11,15 +15,7 @@ from mcp import types
 from mcp.server.mcpserver import MCPServer
 
 from ag_phone_bridge.phone import USBPhoneBridge, USBPhoneError
-from ag_phone_bridge.remote import (
-    RemoteAntigravityBridge,
-    build_android_http_shortcuts_json,
-    build_android_termux_helper,
-    generate_all_iphone_shortcuts,
-    make_qr_svg,
-    push_android_bundle_via_adb,
-)
-from ag_phone_bridge.remote.server import get_lan_ip
+from ag_phone_bridge.remote.net import get_lan_ip
 from ag_phone_bridge.sandbox import TaskFolderError, TaskFolderManager
 
 APP_URI = "ui://phone-bridge/panel.html"
@@ -35,6 +31,9 @@ PANE_META: Dict[str, Any] = {
 }
 
 APP_ONLY_META: Dict[str, Any] = {"ui": {"visibility": ["app"]}}
+
+_DEVICE_TTL_SECONDS = 3.0
+_GATEWAY_TTL_SECONDS = 4.0
 
 
 def _resolve_workspace(workspace_root: Optional[str] = None) -> Path:
@@ -63,13 +62,217 @@ def _result(summary_text: str, payload: Dict[str, Any], is_error: bool = False) 
     )
 
 
+def _read_pairing_token_fast(ws: Path) -> str:
+    """Read or initialize `.harness/remote_bridge.json` pairing_token in <0.1ms without importing FastAPI/httpx."""
+    env_tok = os.getenv("VH_REMOTE_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    cfg_path = ws / ".harness" / "remote_bridge.json"
+    if cfg_path.exists():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            tok = str(data.get("pairing_token") or "").strip()
+            if tok:
+                return tok
+        except Exception:
+            pass
+    tok = secrets.token_urlsafe(18)
+    try:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps({"pairing_token": tok, "workspace_root": str(ws)}, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            cfg_path.chmod(0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return tok
+
+
+async def _check_gateway_fast(port: int, timeout: float = 0.08) -> bool:
+    """Check whether the local remote gateway is listening on 127.0.0.1:<port> in <1ms using raw TCP."""
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=timeout)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
 def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServer:
-    """Antigravity Phone Bridge MCP Server: Type-C Multi-App Phone Reader + Isolated Sandbox Task Folders."""
+    """Antigravity Phone Bridge MCP Server: Type-C Multi-App Phone Reader + Pairing QR + Isolated Sandbox Tasks."""
     if default_workspace_root is not None:
         os.environ.setdefault("AG_PHONE_WORKSPACE_ROOT", str(default_workspace_root.resolve()))
 
-    mcp = MCPServer("ag-phone-bridge")
     phone = USBPhoneBridge()
+
+    # In-memory caches for sub-5ms panel open (SWR pattern)
+    html_cache: Dict[str, Any] = {"path": "", "mtime_ns": 0, "content": ""}
+    device_cache: Dict[str, Any] = {"devices": [], "ts": 0.0, "inflight": None}
+    qr_cache: Dict[str, str] = {}
+    gateway_cache: Dict[int, tuple[bool, float]] = {}
+
+    def _get_panel_html_cached() -> str:
+        override = os.getenv("AG_PHONE_PANEL_HTML", "").strip()
+        path = Path(override).expanduser() if override else (Path(__file__).parent / "panel.html")
+        try:
+            stat = path.stat()
+        except OSError:
+            return "<!doctype html><html><body><p>panel.html not built</p></body></html>"
+        p_str = str(path)
+        if html_cache["path"] == p_str and html_cache["mtime_ns"] == stat.st_mtime_ns and html_cache["content"]:
+            return html_cache["content"]
+        text = path.read_text(encoding="utf-8")
+        html_cache.update({"path": p_str, "mtime_ns": stat.st_mtime_ns, "content": text})
+        return text
+
+    def _get_qr_cached(content: str) -> str:
+        svg = qr_cache.get(content)
+        if svg is not None:
+            return svg
+        from ag_phone_bridge.remote.android_builder import make_qr_svg
+
+        svg = make_qr_svg(content)
+        if len(qr_cache) > 64:
+            qr_cache.clear()
+        qr_cache[content] = svg
+        return svg
+
+    async def _refresh_devices_singleflight() -> List[Dict[str, Any]]:
+        inflight = device_cache.get("inflight")
+        if inflight is not None and not inflight.done():
+            return await inflight
+
+        async def _scan() -> List[Dict[str, Any]]:
+            try:
+                devs = await phone.detect_devices()
+                data = [d.to_dict() for d in devs]
+                device_cache["devices"] = data
+                device_cache["ts"] = time.monotonic()
+                return data
+            finally:
+                device_cache["inflight"] = None
+
+        task = asyncio.create_task(_scan())
+        device_cache["inflight"] = task
+        return await task
+
+    def _schedule_device_refresh() -> None:
+        inflight = device_cache.get("inflight")
+        if inflight is None or inflight.done():
+            asyncio.create_task(_refresh_devices_singleflight())
+
+    async def _is_gateway_running(port: int, allow_cached: bool = True) -> bool:
+        now = time.monotonic()
+        if allow_cached:
+            cached = gateway_cache.get(port)
+            if cached and (now - cached[1]) < _GATEWAY_TTL_SECONDS:
+                return cached[0]
+        ok = await _check_gateway_fast(port, timeout=0.08)
+        gateway_cache[port] = (ok, time.monotonic())
+        return ok
+
+    async def _build_pairing_info(
+        workspace_root: Optional[str] = None,
+        custom_base_url: str = "",
+        port: int = 8787,
+        allow_cached_gw: bool = False,
+    ) -> Dict[str, Any]:
+        ws = _resolve_workspace(workspace_root)
+        tok = _read_pairing_token_fast(ws)
+        lan_ip = get_lan_ip()
+        base = (custom_base_url.strip() or f"http://{lan_ip}:{port}").rstrip("/")
+        q_tok = urllib.parse.quote(tok, safe="")
+        q_base = urllib.parse.quote(base, safe="")
+
+        iphone_url = f"{base}/shortcuts?token={q_tok}&base_url={q_base}"
+        android_url = f"{base}/android?token={q_tok}&base_url={q_base}"
+        mobile_url = f"{base}/mobile?token={q_tok}"
+
+        gateway_running = await _is_gateway_running(port, allow_cached=allow_cached_gw)
+        return {
+            "gateway_running": gateway_running,
+            "base_url": base,
+            "lan_ip": lan_ip,
+            "port": port,
+            "token": tok,
+            "iphone_url": iphone_url,
+            "android_url": android_url,
+            "mobile_url": mobile_url,
+            "iphone_qr_svg": _get_qr_cached(iphone_url),
+            "android_qr_svg": _get_qr_cached(android_url),
+            "mobile_qr_svg": _get_qr_cached(mobile_url),
+        }
+
+    def _list_folders_fast(ws: Path, sb: Optional[Path]) -> List[Dict[str, Any]]:
+        folders = []
+        seen: set[str] = set()
+        if sb is not None:
+            for f in TaskFolderManager(sb, tasks_dir_name="").list_task_folders(limit=20):
+                if f.folder_path not in seen:
+                    seen.add(f.folder_path)
+                    folders.append(f.to_dict())
+        for f in TaskFolderManager(ws, tasks_dir_name="tasks").list_task_folders(limit=15):
+            if f.folder_path not in seen:
+                seen.add(f.folder_path)
+                folders.append(f.to_dict())
+        return folders[:25]
+
+    async def _collect_dashboard(
+        workspace_root: Optional[str] = None,
+        *,
+        fresh: bool = True,
+        include_pairing: bool = False,
+    ) -> Dict[str, Any]:
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws)
+        now = time.monotonic()
+        age = now - float(device_cache["ts"]) if device_cache["ts"] else float("inf")
+
+        if fresh:
+            devices = await _refresh_devices_singleflight()
+            devices_stale = False
+        else:
+            devices = list(device_cache["devices"])
+            devices_stale = age > _DEVICE_TTL_SECONDS
+            if devices_stale:
+                _schedule_device_refresh()
+
+        payload: Dict[str, Any] = {
+            "workspace_root": str(ws),
+            "sandbox_root": str(sb) if sb is not None else str((ws / "tasks").resolve()),
+            "devices": devices,
+            "devices_stale": devices_stale,
+            "task_folders": _list_folders_fast(ws, sb),
+        }
+        if include_pairing:
+            payload["pairing"] = await _build_pairing_info(workspace_root=str(ws), allow_cached_gw=not fresh)
+        return payload
+
+    async def _warm_caches_bg() -> None:
+        try:
+            _get_panel_html_cached()
+            await asyncio.gather(
+                _refresh_devices_singleflight(),
+                _build_pairing_info(allow_cached_gw=False),
+                return_exceptions=True,
+            )
+        except Exception:
+            pass
+
+    @asynccontextmanager
+    async def _lifespan(_server: MCPServer):
+        warm_task = asyncio.create_task(_warm_caches_bg())
+        try:
+            yield {}
+        finally:
+            warm_task.cancel()
+
+    mcp = MCPServer("ag-phone-bridge", lifespan=_lifespan)
 
     def _active_folder_mgr(workspace_root: Optional[str] = None) -> TaskFolderManager:
         ws = _resolve_workspace(workspace_root)
@@ -77,30 +280,6 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         if sb is not None:
             return TaskFolderManager(sb, tasks_dir_name="")
         return TaskFolderManager(ws, tasks_dir_name="tasks")
-
-    async def _collect_dashboard(workspace_root: Optional[str] = None) -> Dict[str, Any]:
-        ws = _resolve_workspace(workspace_root)
-        sb = _resolve_sandbox_root(ws)
-        devices = await phone.detect_devices()
-
-        folders = []
-        seen: set[str] = set()
-        if sb is not None:
-            for f in TaskFolderManager(sb, tasks_dir_name="").list_task_folders(limit=20):
-                if f.folder_path not in seen:
-                    seen.add(f.folder_path)
-                    folders.append(f)
-        for f in TaskFolderManager(ws, tasks_dir_name="tasks").list_task_folders(limit=15):
-            if f.folder_path not in seen:
-                seen.add(f.folder_path)
-                folders.append(f)
-
-        return {
-            "workspace_root": str(ws),
-            "sandbox_root": str(sb) if sb is not None else str((ws / "tasks").resolve()),
-            "devices": [d.to_dict() for d in devices],
-            "task_folders": [f.to_dict() for f in folders[:25]],
-        }
 
     # ------------------------------------------------------------------
     # MCP App HTML Resource (`ui://phone-bridge/panel.html`)
@@ -114,20 +293,17 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         meta={"ui": {"prefersBorder": False}},
     )
     def panel_html() -> str:
-        override = os.getenv("AG_PHONE_PANEL_HTML", "").strip()
-        path = Path(override).expanduser() if override else (Path(__file__).parent / "panel.html")
-        if not path.exists():
-            return "<!doctype html><html><body><p>panel.html not built</p></body></html>"
-        return path.read_text(encoding="utf-8")
+        return _get_panel_html_cached()
 
     @mcp.tool(
         name="open_phone_bridge_panel",
         title="手机协同",
-        description="Open or refresh the Phone Bridge panel showing USB Type-C connected phones and isolated sandbox task folders.",
+        description="Open or refresh the Phone Bridge panel showing USB Type-C connected phones, pairing QR codes, and isolated sandbox task folders.",
         meta=PANE_META,
     )
     async def open_phone_bridge_panel(workspace_root: Optional[str] = None) -> types.CallToolResult:
-        state = await _collect_dashboard(workspace_root)
+        # Instant non-blocking SWR snapshot (<5ms); refreshes USB devices in background if stale.
+        state = await _collect_dashboard(workspace_root, fresh=False, include_pairing=True)
         summary = (
             f"已打开手机协同面板（沙盘目录：{state['sandbox_root']}，"
             f"Type-C 手机：{len(state['devices'])} 台，沙盘任务：{len(state['task_folders'])} 个）。"
@@ -143,13 +319,13 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         description="Detect Android (ADB) and iPhone/iPad (usbmux) devices currently connected over USB Type-C.",
     )
     async def phone_detect_usb() -> types.CallToolResult:
-        devices = await phone.detect_devices()
-        payload = {"connected": len(devices) > 0, "count": len(devices), "devices": [d.to_dict() for d in devices]}
-        if not devices:
+        devices_dicts = await _refresh_devices_singleflight()
+        payload = {"connected": len(devices_dicts) > 0, "count": len(devices_dicts), "devices": devices_dicts}
+        if not devices_dicts:
             txt = "未检测到通过 Type-C 连接的手机。请插入数据线并解锁手机（Android 开 USB 调试 / iPhone 点信任此电脑）。"
         else:
-            desc = "；".join(f"{d.model} [{d.platform}/{d.state}] ({d.serial})" for d in devices)
-            txt = f"检测到 {len(devices)} 台 Type-C 手机：{desc}"
+            desc = "；".join(f"{d['model']} [{d['platform']}/{d['state']}] ({d['serial']})" for d in devices_dicts)
+            txt = f"检测到 {len(devices_dicts)} 台 Type-C 手机：{desc}"
         return _result(txt, payload)
 
     @mcp.tool(
@@ -293,7 +469,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         description="List isolated task folders under the sandbox directory.",
     )
     async def sandbox_list_task_folders(limit: int = 20, workspace_root: Optional[str] = None) -> types.CallToolResult:
-        state = await _collect_dashboard(workspace_root)
+        state = await _collect_dashboard(workspace_root, fresh=False)
         folders = state["task_folders"][:limit]
         lines = [f"- `{f['name']}` [{f['status']}] -> `{f['folder_path']}`" for f in folders]
         return _result(f"共 {len(folders)} 个沙盘任务：\n" + ("\n".join(lines) if lines else "（暂无）"), state)
@@ -337,6 +513,8 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         try:
+            from ag_phone_bridge.remote.android_builder import push_android_bundle_via_adb
+
             info = await _build_pairing_info(workspace_root=workspace_root, custom_base_url=base_url)
             res = await push_android_bundle_via_adb(
                 bridge=phone,
@@ -353,59 +531,21 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         except USBPhoneError as exc:
             return _result(str(exc), {"error": str(exc)}, is_error=True)
 
-    async def _build_pairing_info(
-        workspace_root: Optional[str] = None,
-        custom_base_url: str = "",
-        port: int = 8787,
-    ) -> Dict[str, Any]:
-        import urllib.parse
-
-        import httpx
-
-        ws = _resolve_workspace(workspace_root)
-        bridge = RemoteAntigravityBridge(workspace_root=ws)
-        tok = bridge.pairing_token
-        lan_ip = get_lan_ip()
-        base = (custom_base_url.strip() or f"http://{lan_ip}:{port}").rstrip("/")
-        q_tok = urllib.parse.quote(tok, safe="")
-        q_base = urllib.parse.quote(base, safe="")
-
-        iphone_url = f"{base}/shortcuts?token={q_tok}&base_url={q_base}"
-        android_url = f"{base}/android?token={q_tok}&base_url={q_base}"
-        mobile_url = f"{base}/mobile?token={q_tok}"
-
-        gateway_running = False
-        try:
-            async with httpx.AsyncClient(timeout=1.5) as client:
-                r = await client.get(f"http://127.0.0.1:{port}/api/remote/health", headers={"X-VH-Token": tok})
-                gateway_running = r.status_code == 200
-        except Exception:
-            gateway_running = False
-
-        return {
-            "gateway_running": gateway_running,
-            "base_url": base,
-            "lan_ip": lan_ip,
-            "port": port,
-            "token": tok,
-            "iphone_url": iphone_url,
-            "android_url": android_url,
-            "mobile_url": mobile_url,
-            "iphone_qr_svg": make_qr_svg(iphone_url),
-            "android_qr_svg": make_qr_svg(android_url),
-            "mobile_qr_svg": make_qr_svg(mobile_url),
-        }
-
     @mcp.tool(name="app_get_dashboard_state", meta=APP_ONLY_META)
-    async def app_get_dashboard_state(workspace_root: Optional[str] = None) -> types.CallToolResult:
-        return _result("ok", await _collect_dashboard(workspace_root))
+    async def app_get_dashboard_state(
+        workspace_root: Optional[str] = None,
+        fresh: bool = True,
+    ) -> types.CallToolResult:
+        return _result("ok", await _collect_dashboard(workspace_root, fresh=fresh, include_pairing=True))
 
     @mcp.tool(name="app_get_pairing_info", meta=APP_ONLY_META)
     async def app_get_pairing_info(
         custom_base_url: str = "",
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
-        info = await _build_pairing_info(workspace_root=workspace_root, custom_base_url=custom_base_url)
+        info = await _build_pairing_info(
+            workspace_root=workspace_root, custom_base_url=custom_base_url, allow_cached_gw=False
+        )
         return _result("ok", info)
 
     @mcp.tool(name="app_export_client_bundle", meta=APP_ONLY_META)
@@ -415,13 +555,17 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         open_finder: bool = True,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
-        import asyncio
         import shutil
         import subprocess
 
         info = await _build_pairing_info(workspace_root=workspace_root, custom_base_url=custom_base_url)
         downloads = Path.home() / "Downloads"
         if target == "android":
+            from ag_phone_bridge.remote.android_builder import (
+                build_android_http_shortcuts_json,
+                build_android_termux_helper,
+            )
+
             out_dir = downloads / "Antigravity-Android-Plugin"
             out_dir.mkdir(parents=True, exist_ok=True)
             p_json = out_dir / "antigravity-android-shortcuts.json"
@@ -433,6 +577,8 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             p_sh.write_text(build_android_termux_helper(info["base_url"], info["token"]), encoding="utf-8")
             files = [str(p_json), str(p_sh)]
         else:
+            from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts
+
             out_dir = downloads / "Antigravity-iPhone-Shortcuts"
             built = await asyncio.to_thread(
                 generate_all_iphone_shortcuts, info["base_url"], info["token"], out_dir, True

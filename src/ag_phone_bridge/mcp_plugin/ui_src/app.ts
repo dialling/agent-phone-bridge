@@ -2,8 +2,7 @@ import {
   App,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
-import { z } from 'zod';
+} from '@modelcontextprotocol/ext-apps/app-with-deps';
 
 type DeviceInfo = {
   serial: string;
@@ -66,10 +65,21 @@ type DashboardState = {
   workspace_root?: string;
   sandbox_root?: string;
   devices?: DeviceInfo[];
+  devices_stale?: boolean;
   task_folders?: TaskFolder[];
+  pairing?: PairingInfo;
 };
 
-const app = new App({ name: 'Antigravity Phone Bridge', version: '0.2.0' }, {});
+// Lightweight Standard Schema v1 passthrough (avoids bundling an extra copy of zod)
+const passthroughSchema = {
+  '~standard': {
+    version: 1 as const,
+    vendor: 'ag-phone-bridge',
+    validate: (value: unknown) => ({ value: (value ?? {}) as Record<string, unknown> }),
+  },
+};
+
+const app = new App({ name: 'Antigravity Phone Bridge', version: '0.2.1' }, {}, { autoResize: false });
 
 let state: DashboardState = {};
 let pairing: PairingInfo | null = null;
@@ -77,6 +87,8 @@ let activeTab: 'phone' | 'pair' | 'tasks' = 'phone';
 let pairPlatform: 'iphone' | 'android' = 'iphone';
 let activeCategory = 'wechat';
 let canSendMessage = false;
+let receivedInitialResult = false;
+let bgRefreshInFlight = false;
 let phoneFiles: PhoneFile[] = [];
 let phoneApps: PhoneApp[] = [];
 let phoneContextText = '';
@@ -115,15 +127,19 @@ function switchTab(tab: 'phone' | 'pair' | 'tasks') {
   document.querySelectorAll<HTMLElement>('[data-panel]').forEach((pane) => {
     pane.hidden = pane.dataset.panel !== tab;
   });
-  if (tab === 'pair' && !pairing) {
-    void loadPairingInfo();
+  if (tab === 'pair') {
+    if (pairing) {
+      renderPairing();
+    } else {
+      void loadPairingInfo();
+    }
   }
 }
 
 function renderPairing() {
   const box = $<HTMLDivElement>('pair-content');
   if (!pairing) {
-    box.innerHTML = '<div class="empty-state"><p class="empty-sub">正在生成配对二维码与下载包</p></div>';
+    box.innerHTML = '<div class="empty-state"><p class="empty-sub">正在准备配对二维码</p></div>';
     return;
   }
 
@@ -185,7 +201,7 @@ async function copyText(text: string) {
 }
 
 async function loadPairingInfo(customBaseUrl = '') {
-  setFeedback('正在生成二维码', 'neutral');
+  setFeedback('更新二维码', 'neutral');
   try {
     const res = await app.callServerTool({
       name: 'app_get_pairing_info',
@@ -243,6 +259,17 @@ async function pushAndroidViaUSB() {
     }
   } catch (err) {
     setFeedback(`推送失败：${String(err)}`, 'err');
+  }
+}
+
+function applyDashboardPayload(payload: DashboardState) {
+  state = { ...state, ...payload };
+  if (payload.pairing) {
+    pairing = payload.pairing;
+  }
+  renderAll();
+  if (activeTab === 'pair' && pairing) {
+    renderPairing();
   }
 }
 
@@ -392,7 +419,7 @@ function renderAll() {
         try {
           await app.request(
             { method: 'com.google.antigravity/toggle-aux-pane', params: { tabType: 'fileView', uri: f.file_uri } },
-            z.object({ isError: z.boolean().optional() }).passthrough()
+            passthroughSchema as never
           );
         } catch {
           setFeedback(`目录路径：${f.folder_path}`, 'neutral');
@@ -408,7 +435,7 @@ function renderAll() {
           arguments: { task_dir: f.folder_path, action: 'commit', workspace_root: state.workspace_root },
         });
         setFeedback(`已固化 ${f.name}`, 'ok');
-        await refreshDashboard();
+        await refreshDashboard(false);
       };
     });
     folderBox.querySelectorAll<HTMLButtonElement>('button[data-discard-idx]').forEach((btn) => {
@@ -420,29 +447,38 @@ function renderAll() {
           arguments: { task_dir: f.folder_path, action: 'discard', workspace_root: state.workspace_root },
         });
         setFeedback(`已清理 ${f.name}`, 'warn');
-        await refreshDashboard();
+        await refreshDashboard(false);
       };
     });
   }
 }
 
-async function refreshDashboard() {
-  setFeedback('同步中', 'neutral');
+async function refreshDashboard(silent = false) {
+  if (bgRefreshInFlight) return;
+  bgRefreshInFlight = true;
+  if (!silent) setFeedback('同步中', 'neutral');
   try {
     const res = await app.callServerTool({
       name: 'app_get_dashboard_state',
-      arguments: state.workspace_root ? { workspace_root: state.workspace_root } : {},
+      arguments: {
+        fresh: true,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
     });
     if (res.structuredContent) {
-      state = { ...state, ...(res.structuredContent as DashboardState) };
-      renderAll();
-      setFeedback('已就绪', 'ok');
+      applyDashboardPayload(res.structuredContent as DashboardState);
+      if (!silent) setFeedback('已就绪', 'ok');
     }
-    if (activeTab === 'pair') {
-      await loadPairingInfo($<HTMLInputElement>('pair-base-url').value.trim());
+    if (!silent && activeTab === 'pair') {
+      const customBase = $<HTMLInputElement>('pair-base-url').value.trim();
+      if (customBase && customBase !== pairing?.base_url) {
+        await loadPairingInfo(customBase);
+      }
     }
   } catch (err) {
-    setFeedback(`刷新失败：${String(err)}`, 'err');
+    if (!silent) setFeedback(`刷新失败：${String(err)}`, 'err');
+  } finally {
+    bgRefreshInFlight = false;
   }
 }
 
@@ -469,27 +505,7 @@ async function scanPhoneFiles(opts: { category?: string; bundle_id?: string; pac
   renderAll();
 }
 
-app.ontoolinput = () => setFeedback('加载中', 'neutral');
-app.ontoolresult = (result) => {
-  if (result.structuredContent) {
-    state = { ...state, ...(result.structuredContent as DashboardState) };
-    renderAll();
-    setFeedback('已就绪', 'ok');
-  }
-};
-app.onhostcontextchanged = (ctx) => {
-  if (ctx.theme) applyDocumentTheme(ctx.theme);
-  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-};
-
-async function init() {
-  await app.connect();
-  const ctx = app.getHostContext();
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
-  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  const caps = app.getHostCapabilities();
-  canSendMessage = Boolean((caps as Record<string, unknown> | undefined)?.message);
-
+function bindUI() {
   document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
     btn.onclick = () => switchTab(btn.dataset.tab as 'phone' | 'pair' | 'tasks');
   });
@@ -519,7 +535,7 @@ async function init() {
     if (e.key === 'Enter') void scanPhoneFiles({ category: activeCategory });
   });
 
-  $<HTMLButtonElement>('btn-refresh').onclick = () => void refreshDashboard();
+  $<HTMLButtonElement>('btn-refresh').onclick = () => void refreshDashboard(false);
 
   $<HTMLButtonElement>('btn-phone-apps').onclick = async () => {
     setFeedback('读取应用列表', 'warn');
@@ -579,10 +595,45 @@ async function init() {
     }
     renderAll();
   };
+}
 
-  switchTab('phone');
-  renderAll();
-  await refreshDashboard();
+// Register handlers BEFORE connect so zero notifications are missed
+app.ontoolresult = (result) => {
+  if (result.structuredContent) {
+    receivedInitialResult = true;
+    const payload = result.structuredContent as DashboardState;
+    applyDashboardPayload(payload);
+    setFeedback('已就绪', 'ok');
+    if (payload.devices_stale) {
+      void refreshDashboard(true);
+    }
+  }
+};
+app.onhostcontextchanged = (ctx) => {
+  if (ctx.theme) applyDocumentTheme(ctx.theme);
+  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+};
+
+// Immediate synchronous UI wiring before async handshake (0ms first interaction)
+bindUI();
+switchTab('phone');
+
+async function init() {
+  await app.connect();
+  const ctx = app.getHostContext();
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  const caps = app.getHostCapabilities();
+  canSendMessage = Boolean((caps as Record<string, unknown> | undefined)?.message);
+  if (receivedInitialResult && phoneFiles.length > 0) {
+    renderAll();
+  }
+  // Only fall back to an explicit dashboard fetch if host didn't send tool-result
+  setTimeout(() => {
+    if (!receivedInitialResult) {
+      void refreshDashboard(true);
+    }
+  }, 120);
 }
 
 void init();

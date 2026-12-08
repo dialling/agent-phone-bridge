@@ -6,7 +6,6 @@ import hashlib
 import io
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
 import urllib.parse
@@ -22,18 +21,8 @@ from ag_phone_bridge.remote.android_builder import (
 )
 from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
 from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
+from ag_phone_bridge.remote.net import get_lan_ip
 from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts
-
-
-def get_lan_ip() -> str:
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        return "127.0.0.1"
 
 
 def decode_audio_to_16k_pcm16(raw_bytes: bytes, filename: str = "voice.webm") -> bytes:

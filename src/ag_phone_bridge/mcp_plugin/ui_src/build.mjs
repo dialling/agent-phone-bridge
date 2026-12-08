@@ -10,7 +10,10 @@ const bundled = await esbuild.build({
   entryPoints: [path.join(__dirname, 'app.ts')],
   bundle: true,
   format: 'iife',
+  platform: 'browser',
   minify: true,
+  treeShaking: true,
+  drop: ['console', 'debugger'],
   write: false,
   target: ['es2022'],
 });
@@ -369,7 +372,7 @@ const html = `<!doctype html>
     <header class="topbar">
       <h1>手机协同</h1>
       <div class="topbar-right">
-        <span id="status-msg" class="status-text" data-tone="neutral">初始化</span>
+        <span id="status-msg" class="status-text" data-tone="ok">已就绪</span>
         <button id="btn-refresh" class="icon-btn" title="刷新设备与沙盘目录" aria-label="刷新设备与沙盘目录">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><polyline points="20 4 20 9 15 9"/></svg>
         </button>
@@ -395,7 +398,9 @@ const html = `<!doctype html>
 
     <!-- Tab 1: Wired Type-C Phone Reader -->
     <section class="panel" data-panel="phone">
-      <div id="devices-strip" class="device-strip"></div>
+      <div id="devices-strip" class="device-strip">
+        <div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），或切到「手机配对」扫码无线远程使用。</p></div>
+      </div>
 
       <div class="toolbar">
         <button id="btn-phone-screen" class="btn-primary">
@@ -421,7 +426,9 @@ const html = `<!doctype html>
         <input id="phone-query" class="search-input" type="search" placeholder="筛选文件名或 App 名称，回车搜索" />
       </div>
 
-      <div id="phone-results" class="flat-list"></div>
+      <div id="phone-results" class="flat-list">
+        <div class="empty-state"><p class="empty-sub">点上方「看当前手机屏幕」可直接抓取正在查看的微信/小说/视频界面并做中文识别，或点击分类标签按最新时间浏览文件。</p></div>
+      </div>
     </section>
 
     <!-- Tab 2: Phone Pairing & Client Downloads (iPhone Shortcuts + Android Plugin + QR) -->

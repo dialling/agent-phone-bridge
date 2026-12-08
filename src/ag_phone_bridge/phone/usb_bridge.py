@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -212,6 +213,36 @@ class USBPhoneBridge:
         self.adb_path = adb_path or shutil.which("adb") or os.path.expanduser("~/.local/bin/adb")
         if not Path(self.adb_path).exists():
             self.adb_path = shutil.which("adb") or "adb"
+        self._android_os_cache: Dict[str, str] = {}
+        self._ios_info_cache: Dict[str, tuple[PhoneDeviceInfo, float]] = {}
+
+    async def _adb_host_query(self, service: str, timeout: float = 0.08) -> Optional[str]:
+        """Query the local ADB server (127.0.0.1:5037) directly over TCP in <1ms without forking a subprocess."""
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", 5037), timeout=timeout)
+        except Exception:
+            return None
+        try:
+            payload = service.encode("ascii")
+            writer.write(f"{len(payload):04x}".encode("ascii") + payload)
+            await writer.drain()
+            status = await asyncio.wait_for(reader.readexactly(4), timeout=timeout)
+            if status != b"OKAY":
+                return None
+            len_hex = await asyncio.wait_for(reader.readexactly(4), timeout=timeout)
+            body_len = int(len_hex.decode("ascii"), 16)
+            if body_len == 0:
+                return ""
+            body = await asyncio.wait_for(reader.readexactly(body_len), timeout=timeout)
+            return body.decode("utf-8", errors="replace")
+        except Exception:
+            return None
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Subprocess helper for ADB
@@ -248,11 +279,17 @@ class USBPhoneBridge:
         return android_devs + ios_devs
 
     async def _detect_android(self) -> List[PhoneDeviceInfo]:
-        rc, out, _ = await self._run_adb(["devices", "-l"], timeout=6.0)
-        if rc != 0:
-            return []
+        raw_text: Optional[str] = None
+        if type(self)._run_adb is USBPhoneBridge._run_adb:
+            raw_text = await self._adb_host_query("host:devices-l", timeout=0.08)
+        if raw_text is None:
+            rc, out, _ = await self._run_adb(["devices", "-l"], timeout=2.5)
+            if rc != 0:
+                return []
+            raw_text = out.decode("utf-8", errors="replace")
+
         devices: List[PhoneDeviceInfo] = []
-        for line in out.decode("utf-8", errors="replace").splitlines():
+        for line in raw_text.splitlines():
             line = line.strip()
             if not line or line.startswith("List of devices") or line.startswith("*"):
                 continue
@@ -263,8 +300,11 @@ class USBPhoneBridge:
             meta = dict(p.split(":", 1) for p in parts[2:] if ":" in p)
             model = meta.get("model", "").replace("_", " ")
             if raw_state == "device":
-                _, ver_b, _ = await self._run_adb(["shell", "getprop", "ro.build.version.release"], serial=serial, timeout=4.0)
-                os_ver = f"Android {ver_b.decode('utf-8', errors='replace').strip()}" if ver_b.strip() else "Android"
+                os_ver = self._android_os_cache.get(serial)
+                if not os_ver:
+                    _, ver_b, _ = await self._run_adb(["shell", "getprop", "ro.build.version.release"], serial=serial, timeout=2.5)
+                    os_ver = f"Android {ver_b.decode('utf-8', errors='replace').strip()}" if ver_b.strip() else "Android"
+                    self._android_os_cache[serial] = os_ver
                 devices.append(
                     PhoneDeviceInfo(
                         serial=serial,
@@ -305,38 +345,59 @@ class USBPhoneBridge:
     async def _detect_ios(self) -> List[PhoneDeviceInfo]:
         try:
             from pymobiledevice3 import usbmux
-            from pymobiledevice3.lockdown import create_using_usbmux
         except Exception:
             return []
 
         try:
-            mux_devs = await usbmux.list_devices()
+            mux_devs = await asyncio.wait_for(usbmux.list_devices(), timeout=1.0)
         except Exception:
             return []
 
+        usb_udids = [
+            str(getattr(dev, "serial", ""))
+            for dev in mux_devs
+            if getattr(dev, "connection_type", "") == "USB" and getattr(dev, "serial", "")
+        ]
+        if not usb_udids:
+            self._ios_info_cache.clear()
+            return []
+
+        now = time.monotonic()
         devices: List[PhoneDeviceInfo] = []
-        for dev in mux_devs:
-            if getattr(dev, "connection_type", "") != "USB":
-                continue
-            udid = str(getattr(dev, "serial", ""))
-            if not udid:
-                continue
+        missing_udids: List[str] = []
+        for udid in usb_udids:
+            cached = self._ios_info_cache.get(udid)
+            if cached and (now - cached[1]) < 60.0:
+                devices.append(cached[0])
+            else:
+                missing_udids.append(udid)
+
+        if not missing_udids:
+            return devices
+
+        try:
+            from pymobiledevice3.lockdown import create_using_usbmux
+        except Exception:
+            return devices
+
+        for udid in missing_udids:
+            lockdown = None
             try:
-                lockdown = await create_using_usbmux(serial=udid, autopair=False)
+                lockdown = await asyncio.wait_for(create_using_usbmux(serial=udid, autopair=False), timeout=1.2)
                 info = lockdown.all_values or {}
                 model = str(info.get("DeviceName") or info.get("ProductType") or "iPhone")
                 ios_ver = f"iOS {info.get('ProductVersion', '')}".strip()
-                devices.append(
-                    PhoneDeviceInfo(
-                        serial=udid,
-                        platform="ios",
-                        state="ready",
-                        model=model,
-                        os_version=ios_ver,
-                        connection="usb",
-                        hint="iPhone/iPad 已通过 Type-C 配对就绪（支持 AFC 媒体/下载/图书及文件共享 App 容器读取）。",
-                    )
+                dev_info = PhoneDeviceInfo(
+                    serial=udid,
+                    platform="ios",
+                    state="ready",
+                    model=model,
+                    os_version=ios_ver,
+                    connection="usb",
+                    hint="iPhone/iPad 已通过 Type-C 配对就绪（支持 AFC 媒体/下载/图书及文件共享 App 容器读取）。",
                 )
+                self._ios_info_cache[udid] = (dev_info, time.monotonic())
+                devices.append(dev_info)
             except Exception as exc:
                 devices.append(
                     PhoneDeviceInfo(
@@ -349,6 +410,12 @@ class USBPhoneBridge:
                         hint=f"请解锁 iPhone 并点击「信任此电脑」({str(exc)[:80]})。",
                     )
                 )
+            finally:
+                if lockdown is not None:
+                    try:
+                        await _maybe_await(lockdown.close())
+                    except Exception:
+                        pass
         return devices
 
     async def resolve_device(self, serial: Optional[str] = None) -> PhoneDeviceInfo:
