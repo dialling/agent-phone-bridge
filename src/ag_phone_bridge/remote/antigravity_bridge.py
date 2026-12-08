@@ -30,9 +30,27 @@ class RemoteJobRecord:
     summary: str = ""
     uploaded_files: List[Dict[str, Any]] = field(default_factory=list)
     error: str = ""
+    thinking_effort: str = "medium"
+    security_level: str = "proceed-in-sandbox"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+THINKING_EFFORT_DIRECTIVES: Dict[str, str] = {
+    "xhigh": "极高（请充分拆解需求、核查边界条件与潜在风险后再给出严谨方案）",
+    "high": "高（请先理清步骤并仔细验证关键细节）",
+    "medium": "中（保持思考深度与响应速度平衡）",
+    "low": "低（直接高效执行，回答精炼）",
+    "off": "关闭（无需冗长推理，直接给出结果）",
+}
+
+SECURITY_LEVEL_DIRECTIVES: Dict[str, str] = {
+    "always-proceed": "极速自动（在电脑端既有权限范围内，直接连续完成沙盘内读写与命令执行）",
+    "proceed-in-sandbox": "沙盘自动（所有文件读写与命令执行严格限定在本次沙盘目录内）",
+    "request-review": "询问审核（执行修改、终端命令或外网访问前，先在回复中列出计划等待确认）",
+    "strict": "严格只读（只做阅读分析并在沙盘 output/ 写报告，禁止改动外部文件或运行写操作命令）",
+}
 
 
 class AntigravityClient:
@@ -109,10 +127,12 @@ class AntigravityClient:
         project_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         body: Dict[str, Any] = {
-            "model": model or "flash",
             "tags": tags or ["remote-phone"],
             "prompt": [{"text": prompt_text}],
         }
+        clean_model = (model or "").strip()
+        if clean_model and clean_model != "default":
+            body["model"] = clean_model
         pid = (project_id or self.project_id).strip()
         if pid:
             body["projectId"] = pid
@@ -263,12 +283,22 @@ class RemoteAntigravityBridge:
         source: str = "mobile_web",
         task_name: str = "",
         model: str = "flash",
+        thinking_effort: str = "medium",
+        security_level: str = "proceed-in-sandbox",
         uploaded_files: Optional[List[Tuple[str, bytes]]] = None,
     ) -> RemoteJobRecord:
         """Create a dedicated left-sidebar task folder, stage uploaded phone files, and dispatch directly to Antigravity."""
         clean_text = instruction.strip()
         if not clean_text and not uploaded_files:
             raise ValueError("指令文本与上传文件不能同时为空。")
+
+        effort_key = (thinking_effort or "medium").strip().lower()
+        if effort_key not in THINKING_EFFORT_DIRECTIVES:
+            effort_key = "medium"
+        sec_key = (security_level or "proceed-in-sandbox").strip().lower()
+        if sec_key not in SECURITY_LEVEL_DIRECTIVES:
+            sec_key = "proceed-in-sandbox"
+        clean_model = (model or "default").strip() or "default"
 
         short_title = self._build_short_label(task_name, clean_text)
         folder_info = self.folder_mgr.open_task_folder(
@@ -315,12 +345,13 @@ class RemoteAntigravityBridge:
             staged.append(rec)
             self.folder_mgr.record_imported_file(folder_path, rec)
 
-        # Clean, human-readable prompt: user's exact words first, concise sandbox constraint at bottom
+        # Clean, human-readable prompt: user's exact words first, concise sandbox & policy footer at bottom
         user_body = clean_text or "请整理并分析手机传来的内容。"
         if ocr_blocks:
             user_body = f"{user_body}\n\n" + "\n\n".join(ocr_blocks)
         meta_lines = [
-            f"> 沙盘目录：`{folder_info.folder_path}`（所有文件读写仅限此目录；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）"
+            f"> 沙盘目录：`{folder_info.folder_path}`（完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
+            f"> 执行策略：思考强度={THINKING_EFFORT_DIRECTIVES[effort_key]}；安全级别={SECURITY_LEVEL_DIRECTIVES[sec_key]}",
         ]
         if staged:
             names_joined = "、".join(f"`{f['filename']}`" for f in staged)
@@ -337,8 +368,8 @@ class RemoteAntigravityBridge:
             conv = await self.ag_client.create_conversation(
                 prompt_text=ag_prompt,
                 title=f"📱 {short_title}",
-                model=model,
-                tags=["remote-phone", source],
+                model=clean_model,
+                tags=["remote-phone", source, f"effort:{effort_key}", f"security:{sec_key}"],
             )
             conv_id = str(conv.get("id") or "")
             st = conv.get("state") or {}
@@ -352,7 +383,7 @@ class RemoteAntigravityBridge:
             created_at=datetime.now(timezone.utc).isoformat(),
             user_text=clean_text,
             source=source,
-            model=model,
+            model=clean_model,
             task_id=folder_info.task_id,
             task_folder=folder_info.folder_path,
             task_rel_path=folder_info.rel_path,
@@ -361,6 +392,8 @@ class RemoteAntigravityBridge:
             summary=summary,
             uploaded_files=staged,
             error=err_msg,
+            thinking_effort=effort_key,
+            security_level=sec_key,
         )
         self._jobs[job_id] = rec
         self._save_jobs()

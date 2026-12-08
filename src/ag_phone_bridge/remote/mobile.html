@@ -44,7 +44,12 @@
     textarea:focus { outline: none; }
     .composer-bar { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line); }
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 9px 10px; font-family: var(--font-body); font-size: 14px; }
+    .ctrl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 390px) { .ctrl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .field-lbl { font-size: 11px; color: var(--ink-2); }
+    .custom-model-wrap[hidden] { display: none; }
+    input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 9px; font-family: var(--font-body); font-size: 13px; }
     button { font-family: var(--font-body); font-size: 14px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; transition: background-color 120ms ease, opacity 120ms ease; }
     button.primary { background: var(--accent); color: var(--ink-inv); font-weight: 600; border-color: transparent; flex: 1; }
     button.rec-on { background: var(--err); color: var(--ink-inv); border-color: transparent; font-weight: 600; }
@@ -92,11 +97,41 @@
           </label>
         </div>
         <input id="file-input" type="file" multiple />
+        <div class="ctrl-grid">
+          <label class="field">
+            <span class="field-lbl">模型类型</span>
+            <select id="model-sel" onchange="onControlChange()">
+              <option value="default">跟随电脑默认</option>
+              <option value="pro">Pro（强推理）</option>
+              <option value="flash">Flash（均衡）</option>
+              <option value="flash_lite">Flash Lite（轻量）</option>
+              <option value="custom">自定义模型 ID…</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-lbl">思考强度</span>
+            <select id="effort-sel" onchange="onControlChange()">
+              <option value="xhigh">极高</option>
+              <option value="high">高</option>
+              <option value="medium" selected>中（默认）</option>
+              <option value="low">低</option>
+              <option value="off">关闭</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-lbl">安全限制</span>
+            <select id="sec-sel" onchange="onControlChange()">
+              <option value="always-proceed">极速（自动）</option>
+              <option value="proceed-in-sandbox" selected>沙盘自动</option>
+              <option value="request-review">询问审核</option>
+              <option value="strict">严格只读</option>
+            </select>
+          </label>
+        </div>
+        <div id="custom-model-wrap" class="custom-model-wrap" hidden>
+          <input id="custom-model-input" type="text" placeholder="输入 Antigravity 模型 ID（留空则用电脑默认）" oninput="onControlChange()" />
+        </div>
         <div class="row">
-          <select id="model-sel" style="width:auto;flex:1">
-            <option value="flash">Flash（快速）</option>
-            <option value="pro">Pro（复杂任务）</option>
-          </select>
           <button id="btn-send" class="primary" onclick="sendTask()">发给电脑执行</button>
         </div>
         <div id="send-status" class="muted">就绪</div>
@@ -120,6 +155,34 @@
     if (urlParams.get('token')) localStorage.setItem('vh_remote_token', urlParams.get('token'));
     let token = localStorage.getItem('vh_remote_token') || '';
     let mediaRec = null, chunks = [], recStream = null, isSending = false;
+
+    const EFFORT_LABELS = { xhigh: '极高思考', high: '高思考', medium: '中思考', low: '低思考', off: '关闭思考' };
+    const SEC_LABELS = { 'always-proceed': '极速', 'proceed-in-sandbox': '沙盘自动', 'request-review': '询问审核', strict: '严格只读' };
+
+    function restoreControls() {
+      const m = localStorage.getItem('ag_pref_model');
+      const cm = localStorage.getItem('ag_pref_custom_model') || '';
+      const e = localStorage.getItem('ag_pref_effort');
+      const s = localStorage.getItem('ag_pref_sec');
+      if (m) document.getElementById('model-sel').value = m;
+      document.getElementById('custom-model-input').value = cm;
+      if (e) document.getElementById('effort-sel').value = e;
+      if (s) document.getElementById('sec-sel').value = s;
+      document.getElementById('custom-model-wrap').hidden = document.getElementById('model-sel').value !== 'custom';
+    }
+    function onControlChange() {
+      const m = document.getElementById('model-sel').value;
+      document.getElementById('custom-model-wrap').hidden = m !== 'custom';
+      localStorage.setItem('ag_pref_model', m);
+      localStorage.setItem('ag_pref_custom_model', document.getElementById('custom-model-input').value.trim());
+      localStorage.setItem('ag_pref_effort', document.getElementById('effort-sel').value);
+      localStorage.setItem('ag_pref_sec', document.getElementById('sec-sel').value);
+    }
+    function getSelectedModel() {
+      const m = document.getElementById('model-sel').value;
+      if (m === 'custom') return document.getElementById('custom-model-input').value.trim() || 'default';
+      return m;
+    }
 
     function authHeaders() {
       const q = token ? '?token=' + encodeURIComponent(token) : '';
@@ -233,7 +296,9 @@
       st.textContent = hasFiles ? '正在上传文件…' : '正在发送…';
       const q = '?token=' + encodeURIComponent(token);
       const url = BASE + '/api/remote/dispatch' + q;
-      const model = document.getElementById('model-sel').value;
+      const model = getSelectedModel();
+      const thinking_effort = document.getElementById('effort-sel').value;
+      const security_level = document.getElementById('sec-sel').value;
 
       try {
         let status = 0, ok = false, rawText = '';
@@ -245,7 +310,7 @@
             const res = await fetch(url, {
               method: 'POST',
               headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text, model, source: 'mobile_web' }),
+              body: JSON.stringify({ text, model, thinking_effort, security_level, source: 'mobile_web' }),
               signal: ctrl.signal,
             });
             status = res.status;
@@ -258,6 +323,8 @@
           const fd = new FormData();
           fd.append('text', text);
           fd.append('model', model);
+          fd.append('thinking_effort', thinking_effort);
+          fd.append('security_level', security_level);
           fd.append('source', 'mobile_web');
           for (let i = 0; i < files.length; i++) fd.append('files', files[i], files[i].name);
           const up = await uploadFormWithProgress(url, fd, (pct, loaded, total) => {
@@ -305,15 +372,21 @@
           const running = j.antigravity_run_state === 'RUN_STATE_RUNNING';
           const tone = running ? 'warn' : (j.error ? 'err' : 'ok');
           const label = running ? '执行中' : (j.error ? '异常' : '已完成');
+          const metaTags = [
+            j.model === 'default' ? '默认模型' : j.model,
+            EFFORT_LABELS[j.thinking_effort] || '',
+            SEC_LABELS[j.security_level] || '',
+          ].filter(Boolean).join('  ');
           return `<div class="job-row">
             <div class="job-top"><span class="job-title">${(j.task_rel_path || j.job_id).replace(/</g,'&lt;')}</span><span class="badge" data-tone="${tone}">${label}</span></div>
             <div>${(j.user_text || '').replace(/</g,'&lt;')}</div>
-            <div class="muted">${(j.summary || j.error || '').replace(/</g,'&lt;')}</div>
+            <div class="muted">${metaTags ? metaTags.replace(/</g,'&lt;') + ' — ' : ''}${(j.summary || j.error || '').replace(/</g,'&lt;')}</div>
             <div class="row"><button class="sm" onclick="playJobAudio('${j.job_id}')">播放语音汇报</button></div>
           </div>`;
         }).join('');
       } catch {}
     }
+    restoreControls();
     checkHealth();
     setInterval(loadJobs, 6000);
   </script>

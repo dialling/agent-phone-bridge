@@ -180,7 +180,9 @@ def create_remote_app(
         ctype = (request.headers.get("content-type") or "").lower()
         text = ""
         task_name = ""
-        model = "flash"
+        model = "default"
+        thinking_effort = "medium"
+        security_level = "proceed-in-sandbox"
         source = "mobile_web"
         transcript = ""
         staged_files: List[Tuple[str, bytes]] = []
@@ -189,13 +191,17 @@ def create_remote_app(
             body = await request.json()
             text = str(body.get("text") or body.get("instruction") or "").strip()
             task_name = str(body.get("task_name") or "").strip()
-            model = str(body.get("model") or "flash").strip()
+            model = str(body.get("model") or "default").strip()
+            thinking_effort = str(body.get("thinking_effort") or "medium").strip()
+            security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
             source = str(body.get("source") or "shortcut").strip()
         else:
             form = await request.form()
             text = str(form.get("text") or form.get("instruction") or "").strip()
             task_name = str(form.get("task_name") or "").strip()
-            model = str(form.get("model") or "flash").strip()
+            model = str(form.get("model") or "default").strip()
+            thinking_effort = str(form.get("thinking_effort") or "medium").strip()
+            security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
             source = str(form.get("source") or "mobile_web").strip()
 
             audio_up = form.get("audio")
@@ -224,6 +230,8 @@ def create_remote_app(
             source=source,
             task_name=task_name,
             model=model,
+            thinking_effort=thinking_effort,
+            security_level=security_level,
             uploaded_files=staged_files,
         )
         return {
@@ -305,7 +313,9 @@ def create_remote_app(
 
         if not text and not uploaded:
             return {"ok": False, "spoken_ack": "没有收到指令或文件，请再试一次。"}
-        model = str(body.get("model") or "flash").strip()
+        model = str(body.get("model") or "default").strip()
+        thinking_effort = str(body.get("thinking_effort") or "medium").strip()
+        security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
         source = str(body.get("source") or "iphone_shortcut_voice").strip()
         wait_seconds = min(20, max(0, int(body.get("wait_seconds") or 0)))
 
@@ -313,6 +323,8 @@ def create_remote_app(
             instruction=text or f"请处理从 iPhone 分享过来的文件 {uploaded[0][0]}",
             source=source,
             model=model,
+            thinking_effort=thinking_effort,
+            security_level=security_level,
             uploaded_files=uploaded,
         )
         if job.error:

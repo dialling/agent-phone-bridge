@@ -141,3 +141,17 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
 
         r_px_and = client.get("/android/download/antigravity-android-shortcuts.json?token=tok_demo_123", headers=proxy_hdrs).json()
         assert r_px_and["categories"][0]["shortcuts"][0]["url"] == "https://demo.example.com/ag-phone/api/remote/shortcut"
+
+        # Model + Thinking Effort + Security Level dispatch verification
+        r_pol = client.post(
+            "/api/remote/dispatch",
+            headers=hdrs,
+            json={"text": "审查代码安全性", "model": "default", "thinking_effort": "xhigh", "security_level": "strict"},
+        )
+        assert r_pol.status_code == 200
+        j_pol = r_pol.json()["job"]
+        assert j_pol["model"] == "default"
+        assert j_pol["thinking_effort"] == "xhigh"
+        assert j_pol["security_level"] == "strict"
+        assert "严格只读" in ag.prompts[-1]["prompt"]
+        assert "极高" in ag.prompts[-1]["prompt"]
