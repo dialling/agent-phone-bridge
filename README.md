@@ -1,7 +1,7 @@
 # 万物协同（Agent Phone Bridge）
 
 > 将你的手机（iPhone / Android）、多台电脑与本机运行的任意 **AgentHarness** 无缝打通的开源协同中枢（原名 `antigravity-phone-bridge`）。  
-> 支持 **离机手机遥控 + 进行中对话实时回复 + 合盖黑屏低能耗保活（含 GUI 可用模式） + 本机跨 Agent 一字不差交接与代码委派**。  
+> 支持 **离机手机遥控（下拉控制中心一键秒开） + 进行中原会话直发排队/传图 + Type-C 实时连贯视频流与系统内存深度读取 + MacBook 自研息屏低能耗引擎（不改系统低电量模式，工作不停） + 跨 Agent 一字不差交接与代码委派**。  
 > 原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Cursor、DeepSeek API** 及自定义 CLI / MCP Agent。
 
 ## 核心能力

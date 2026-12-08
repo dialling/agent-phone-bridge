@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-phone-bridge"
 version = "0.2.0"
-description = "Universal phone-to-AgentHarness bridge (Antigravity, DeepSeek Harness dsh, WorkBuddy AI, Codex, Claude Code, Cursor): remote iPhone/Android control and USB Type-C MCP file/OCR bridge."
+description = "万物协同 (Agent Phone Bridge): Self-hosted iPhone/Android remote control (Control Center 1-tap, in-session queue/files), Type-C continuous live video & system telemetry, MacBook self-managed screen-off E-core eco engine, and cross-agent verbatim handoff/delegation."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
