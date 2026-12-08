@@ -222,6 +222,12 @@ def test_harness_mcp_installer_non_destructive_and_idempotent(tmp_path: Path, mo
     (fake_home / ".cursor").mkdir(parents=True)
     (fake_home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {}}, indent=2), encoding="utf-8")
 
+    (fake_home / ".gemini").mkdir(parents=True)
+    (fake_home / ".gemini" / "settings.json").write_text(json.dumps({"mcpServers": {}}, indent=2), encoding="utf-8")
+
+    (fake_home / ".config" / "opencode").mkdir(parents=True)
+    (fake_home / ".config" / "opencode" / "opencode.json").write_text(json.dumps({"mcp": {}}, indent=2), encoding="utf-8")
+
     monkeypatch.setenv("DSH_HOME", str(fake_home / ".dsh"))
 
     # First install
@@ -262,8 +268,23 @@ def test_harness_mcp_installer_non_destructive_and_idempotent(tmp_path: Path, mo
 
     # Verify detector reports all installed
     det = {d["id"]: d for d in detect_installed_harnesses(home=fake_home)}
-    for hid in ("codex", "deepseek-harness", "workbuddy-ai", "claude-code", "cursor"):
+    for hid in ("codex", "deepseek-harness", "workbuddy-ai", "claude-code", "cursor", "gemini-cli", "opencode"):
         assert det[hid]["mcp_installed"] is True
+
+    # Verify Antigravity hot-reload detection on a brand-new machine when credentials arrive after startup
+    fresh_repo = tmp_path / "fresh_repo"
+    fresh_sb = tmp_path / "fresh_sb"
+    fresh_repo.mkdir()
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    fresh_bridge = RemoteAntigravityBridge(workspace_root=fresh_repo, sandbox_root=fresh_sb)
+    ag_adapter = fresh_bridge.harness_registry.get("antigravity")
+    assert ag_adapter is not None and ag_adapter.detect()[0] is False
+    cfg_data = json.loads(fresh_bridge.cfg_path.read_text(encoding="utf-8"))
+    cfg_data["ls_address"] = "localhost:65123"
+    cfg_data["csrf_token"] = "fresh_csrf"
+    fresh_bridge.cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+    assert ag_adapter.detect()[0] is True
 
     # Generic snippets
     snips = build_generic_mcp_snippets(ws, sb)

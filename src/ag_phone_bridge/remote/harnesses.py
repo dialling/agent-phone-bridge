@@ -18,21 +18,38 @@ if TYPE_CHECKING:
 
 
 def _extended_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """Build a subprocess environment whose PATH includes common macOS/Node/Python CLI locations."""
+    """Build a subprocess environment whose PATH covers nvm/fnm/volta/mise/pnpm/bun/cargo/Homebrew."""
     env = dict(os.environ)
-    home = str(Path.home())
-    extra_bins = [
+    home_p = Path.home()
+    home = str(home_p)
+    extra_bins: List[str] = [
         f"{home}/.local/node/bin",
         f"{home}/.local/bin",
-        f"{home}/.npm-global/bin",
+        f"{home}/.volta/bin",
+        f"{home}/.local/share/mise/shims",
+        f"{home}/.asdf/shims",
+        f"{home}/Library/pnpm",
+        f"{home}/.local/share/pnpm",
         f"{home}/.pnpm",
+        f"{home}/.npm-global/bin",
+        f"{home}/.yarn/bin",
         f"{home}/.bun/bin",
         f"{home}/.cargo/bin",
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
+        f"{home}/Library/Application Support/fnm/aliases/default/bin",
+        f"{home}/.local/share/fnm/aliases/default/bin",
     ]
+    # Include newest nvm Node bins on fresh developer Macs/Linux
+    nvm_dir = home_p / ".nvm" / "versions" / "node"
+    if nvm_dir.is_dir():
+        try:
+            for v in sorted(nvm_dir.iterdir(), reverse=True):
+                b = v / "bin"
+                if b.is_dir():
+                    extra_bins.append(str(b))
+        except OSError:
+            pass
+    extra_bins.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
+
     cur = env.get("PATH", "")
     parts = [p for p in cur.split(os.pathsep) if p]
     merged: List[str] = []
@@ -207,9 +224,11 @@ class AntigravityHarness(AgentHarness):
         self.ag_client = ag_client
 
     def detect(self) -> Tuple[bool, Optional[str], str]:
+        if not self.ag_client.is_configured:
+            self.ag_client._reload_from_config()
         if self.ag_client.is_configured:
             return True, self.ag_client.ls_address, "已绑定本地 Antigravity"
-        return False, None, "未检测到 Antigravity 连接凭证"
+        return False, None, "未检测到 Antigravity 连接凭证（打开 Antigravity 手机协同插件后自动同步）"
 
     async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
         conv = await self.ag_client.create_conversation(
@@ -515,6 +534,65 @@ class ClaudeCodeHarnessAdapter(_SubprocessCLIHarness):
         return cmd, {}, None
 
 
+class GeminiCLIHarnessAdapter(_SubprocessCLIHarness):
+    """Google Gemini CLI headless runner (`gemini -p`)."""
+
+    harness_id = "gemini-cli"
+    name = "Gemini CLI"
+    short_name = "Gemini CLI"
+    default_model = "default"
+    install_hint = "安装 Gemini CLI（`npm i -g @google/gemini-cli` 或 `brew install gemini-cli`）"
+    models = [
+        HarnessModelOption("default", "跟随 Gemini CLI 默认"),
+        HarnessModelOption("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        HarnessModelOption("gemini-2.5-flash", "Gemini 2.5 Flash"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(["gemini"], env_var="GEMINI_CLI_BIN")
+        if binary:
+            return True, binary, "已检测到 Gemini CLI"
+        return False, None, "未找到 `gemini` CLI"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "-p", req.prompt]
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["-m", req.model])
+        if req.security_level == "always-proceed":
+            cmd.append("--yolo")
+        return cmd, {}, None
+
+
+class OpenCodeHarnessAdapter(_SubprocessCLIHarness):
+    """OpenCode CLI headless runner (`opencode run`)."""
+
+    harness_id = "opencode"
+    name = "OpenCode"
+    short_name = "OpenCode"
+    default_model = "default"
+    install_hint = "安装 OpenCode（`brew install anomalyco/tap/opencode` 或 `npm i -g opencode-ai`）"
+    models = [
+        HarnessModelOption("default", "跟随 OpenCode 默认"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(["opencode"], env_var="OPENCODE_BIN")
+        if binary:
+            return True, binary, "已检测到 OpenCode CLI"
+        if (Path.home() / ".config" / "opencode").exists():
+            return False, None, "已发现 OpenCode 配置目录，但未找到 `opencode` CLI"
+        return False, None, "未找到 `opencode` CLI"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "run"]
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["-m", req.model])
+        cmd.append(req.prompt)
+        return cmd, {}, None
+
+
 class DeepSeekAPIHarnessAdapter(AgentHarness):
     """Lightweight DeepSeek / OpenAI-compatible Chat Completions API runner (no CLI required)."""
 
@@ -684,6 +762,10 @@ HARNESS_ALIASES: Dict[str, str] = {
     "claude": "claude-code",
     "claude-code": "claude-code",
     "claude_code": "claude-code",
+    "gemini": "gemini-cli",
+    "gemini-cli": "gemini-cli",
+    "gemini_cli": "gemini-cli",
+    "opencode": "opencode",
     "deepseek-api": "deepseek-api",
     "deepseek_api": "deepseek-api",
     "custom": "custom",
@@ -710,6 +792,8 @@ class HarnessRegistry:
             WorkBuddyHarnessAdapter(),
             CodexHarnessAdapter(),
             ClaudeCodeHarnessAdapter(),
+            GeminiCLIHarnessAdapter(),
+            OpenCodeHarnessAdapter(),
             DeepSeekAPIHarnessAdapter(),
             CustomCLIHarnessAdapter(get_template=get_custom_cmd),
         ):

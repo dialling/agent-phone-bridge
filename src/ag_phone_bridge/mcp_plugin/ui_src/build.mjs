@@ -504,7 +504,10 @@ const html = `<!doctype html>
           <button class="chip active" data-os="iphone">iPhone 快捷指令</button>
           <button class="chip" data-os="android">Android 安卓插件</button>
         </div>
-        <span id="gw-status" class="status-text" data-tone="neutral">检查远程网关</span>
+        <div class="topbar-right">
+          <span id="gw-status" class="status-text" data-tone="neutral">检查远程网关</span>
+          <button id="btn-start-gw" class="btn-primary btn-sm" hidden>一键启动服务</button>
+        </div>
       </div>
 
       <div id="pair-content"></div>

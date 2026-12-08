@@ -842,6 +842,50 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
         return _result(f"不支持的操作：{action}", {"ok": False, "error": f"Unsupported action: {action}"}, is_error=True)
 
+    @mcp.tool(name="app_start_remote_gateway", meta=APP_ONLY_META)
+    async def app_start_remote_gateway(
+        port: int = 8787,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        """Start `ag-phone remote` cleanly in background on a fresh machine if not yet listening."""
+        import subprocess
+
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
+        _read_pairing_config_fast(ws)
+        if await _is_gateway_running(port, allow_cached=False):
+            return _result("远程网关已在运行", {"ok": True, "already_running": True, "port": port})
+
+        py_bin = ws / ".venv" / "bin" / "python"
+        exe = str(py_bin if py_bin.exists() else Path(sys.executable))
+        log_path = ws / ".harness" / "remote_gateway.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [exe, "-m", "ag_phone_bridge.cli", "--workspace", str(ws), "remote", "--host", "0.0.0.0", "--port", str(port)]
+        if sb is not None:
+            cmd.extend(["--sandbox", str(sb)])
+        with open(log_path, "ab") as lf:
+            subprocess.Popen(
+                cmd,
+                cwd=str(ws),
+                env=dict(os.environ),
+                stdout=lf,
+                stderr=lf,
+                start_new_session=True,
+            )
+        started = False
+        for _ in range(25):
+            await asyncio.sleep(0.12)
+            if await _is_gateway_running(port, allow_cached=False):
+                started = True
+                break
+        if started:
+            gateway_cache[port] = (True, time.monotonic())
+        return _result(
+            "远程服务已启动" if started else f"已触发启动，请查看日志 {log_path}",
+            {"ok": started, "started": started, "port": port, "log_path": str(log_path)},
+            is_error=not started,
+        )
+
     @mcp.tool(name="app_install_all_harnesses", meta=APP_ONLY_META)
     async def app_install_all_harnesses(
         target: str = "all",

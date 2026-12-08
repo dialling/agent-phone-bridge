@@ -56,8 +56,11 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
     with TestClient(app) as client:
         assert client.get("/api/remote/health").status_code == 401
         hdrs = {"X-VH-Token": "tok_demo_123"}
-        h = client.get("/api/remote/health", headers=hdrs).json()
+        h_resp = client.get("/api/remote/health", headers={**hdrs, "Origin": "https://other-machine.example"})
+        assert h_resp.headers.get("access-control-allow-origin") == "*"
+        h = h_resp.json()
         assert h["ok"] is True
+        assert h["machine_name"] and h["machine_id"]
         assert h["sandbox_root"] == str(sandbox_dir.resolve())
         assert h["project_id"] == "proj_sandbox"
 

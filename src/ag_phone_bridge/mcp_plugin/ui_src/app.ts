@@ -147,8 +147,10 @@ function renderPairing() {
   if (!baseInput.value) baseInput.value = pairing.base_url;
 
   const gwPill = $<HTMLSpanElement>('gw-status');
-  gwPill.textContent = pairing.gateway_running ? '远程服务运行中' : '远程服务未启动（请在终端运行 ag-phone remote）';
+  gwPill.textContent = pairing.gateway_running ? '远程服务运行中' : '远程服务未启动';
   gwPill.dataset.tone = pairing.gateway_running ? 'ok' : 'warn';
+  const startGwBtn = document.getElementById('btn-start-gw') as HTMLButtonElement | null;
+  if (startGwBtn) startGwBtn.hidden = pairing.gateway_running;
 
   document.querySelectorAll<HTMLButtonElement>('[data-os]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.os === pairPlatform);
@@ -672,6 +674,31 @@ function bindUI() {
   $<HTMLButtonElement>('btn-update-qr').onclick = () => {
     void loadPairingInfo($<HTMLInputElement>('pair-base-url').value.trim());
   };
+
+  const btnStartGw = document.getElementById('btn-start-gw') as HTMLButtonElement | null;
+  if (btnStartGw) {
+    btnStartGw.onclick = async () => {
+      btnStartGw.disabled = true;
+      setFeedback('正在启动本地远程网关…', 'warn');
+      try {
+        const res = await app.callServerTool({
+          name: 'app_start_remote_gateway',
+          arguments: { ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}) },
+        });
+        const sc = (res.structuredContent || {}) as Record<string, unknown>;
+        if (res.isError || sc.ok === false) {
+          setFeedback('启动失败，请查看日志或终端运行 ag-phone remote', 'err');
+        } else {
+          setFeedback('远程网关已启动，可立即扫码配对', 'ok');
+          await loadPairingInfo($<HTMLInputElement>('pair-base-url').value.trim());
+        }
+      } catch (err) {
+        setFeedback(`启动失败：${String(err)}`, 'err');
+      } finally {
+        btnStartGw.disabled = false;
+      }
+    };
+  }
 
   const btnSyncH = document.getElementById('btn-sync-harnesses') as HTMLButtonElement | null;
   if (btnSyncH) {

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response
 
 from ag_phone_bridge.remote.android_builder import (
@@ -21,7 +22,7 @@ from ag_phone_bridge.remote.android_builder import (
 )
 from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
 from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
-from ag_phone_bridge.remote.net import get_lan_ip
+from ag_phone_bridge.remote.net import get_lan_ip, get_machine_name
 from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts, is_apple_signed_shortcut
 
 
@@ -101,7 +102,14 @@ def create_remote_app(
     asr = asr_provider if asr_provider is not None else OptionalLocalASR()
     mobile_html_path = Path(__file__).parent / "mobile.html"
 
-    app = FastAPI(title="Antigravity Phone Bridge Remote Gateway", version="0.1.0")
+    app = FastAPI(title="Agent Phone Bridge Remote Gateway", version="0.2.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
     app.state.bridge = remote_bridge
     app.state.asr = asr
 
@@ -131,10 +139,17 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
+        import platform as _platform
+
         harnesses_info = remote_bridge.list_harnesses()
         any_ready = any(bool(h.get("available")) for h in harnesses_info["harnesses"])
+        m_name = get_machine_name()
+        m_id = hashlib.sha256(f"{m_name}|{remote_bridge.sandbox_root}".encode("utf-8")).hexdigest()[:10]
         return {
             "ok": True,
+            "machine_name": m_name,
+            "machine_id": m_id,
+            "platform": f"{_platform.system()} {_platform.machine()}",
             "workspace_root": str(remote_bridge.workspace_root),
             "sandbox_root": str(remote_bridge.sandbox_root),
             "antigravity_connected": remote_bridge.ag_client.is_configured,

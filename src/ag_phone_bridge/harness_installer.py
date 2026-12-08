@@ -228,7 +228,18 @@ def detect_installed_harnesses(home: Optional[Path] = None) -> List[Dict[str, An
     codex_toml = h / ".codex" / "config.toml"
     claude_json = h / ".claude.json"
     cursor_mcp = h / ".cursor" / "mcp.json"
+    gemini_settings = h / ".gemini" / "settings.json"
+    opencode_json = h / ".config" / "opencode" / "opencode.json"
     ag_plugin = h / ".gemini" / "config" / "plugins" / "voiceharness" / "plugin.json"
+
+    def _has_opencode_mcp(p: Path) -> bool:
+        if not p.exists():
+            return False
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            return isinstance(d, dict) and SERVER_NAME in (d.get("mcp") or {})
+        except Exception:
+            return False
 
     return [
         {
@@ -279,6 +290,20 @@ def detect_installed_harnesses(home: Optional[Path] = None) -> List[Dict[str, An
             "detected": (h / ".cursor").exists() or bool(shutil.which("cursor")),
             "mcp_installed": _has_json_server(cursor_mcp),
             "config_path": str(cursor_mcp),
+        },
+        {
+            "id": "gemini-cli",
+            "name": "Gemini CLI",
+            "detected": gemini_settings.exists() or bool(shutil.which("gemini")),
+            "mcp_installed": _has_json_server(gemini_settings),
+            "config_path": str(gemini_settings),
+        },
+        {
+            "id": "opencode",
+            "name": "OpenCode",
+            "detected": (h / ".config" / "opencode").exists() or bool(shutil.which("opencode")),
+            "mcp_installed": _has_opencode_mcp(opencode_json),
+            "config_path": str(opencode_json),
         },
     ]
 
@@ -337,6 +362,8 @@ def install_harness_integration(
         "codebuddy": "workbuddy-ai",
         "claude": "claude-code",
         "claude_code": "claude-code",
+        "gemini": "gemini-cli",
+        "gemini_cli": "gemini-cli",
         "agy": "antigravity",
     }
     t = alias.get(t, t)
@@ -413,6 +440,40 @@ def install_harness_integration(
         res = _merge_json_mcp(h / ".cursor" / "mcp.json", launcher, ws, sb, dry_run=dry_run)
         res["target"] = "cursor"
         return res
+
+    if t == "gemini-cli":
+        res = _merge_json_mcp(h / ".gemini" / "settings.json", launcher, ws, sb, dry_run=dry_run)
+        res["target"] = "gemini-cli"
+        return res
+
+    if t == "opencode":
+        cfg_path = h / ".config" / "opencode" / "opencode.json"
+        data: Dict[str, Any] = {}
+        if cfg_path.exists():
+            try:
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception as exc:
+                return {"ok": False, "target": "opencode", "path": str(cfg_path), "error": str(exc)}
+        mcp_map = data.get("mcp")
+        if not isinstance(mcp_map, dict):
+            mcp_map = {}
+            data["mcp"] = mcp_map
+        mcp_map[SERVER_NAME] = {
+            "type": "local",
+            "command": [str(launcher)],
+            "enabled": True,
+            "environment": {
+                "AG_PHONE_WORKSPACE_ROOT": str(ws),
+                "AG_PHONE_SANDBOX_ROOT": str(sb),
+            },
+        }
+        if not dry_run:
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            _backup_once(cfg_path)
+            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return {"ok": True, "target": "opencode", "path": str(cfg_path), "server_name": SERVER_NAME, "dry_run": dry_run}
 
     if t == "antigravity":
         return {

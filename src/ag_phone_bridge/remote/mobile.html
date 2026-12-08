@@ -55,6 +55,9 @@
     .new-folder-box { display: flex; gap: 6px; align-items: center; }
     .new-folder-box[hidden] { display: none; }
     .new-folder-box input { flex: 1; min-width: 0; }
+    .add-machine-box { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-0); margin-top: 2px; }
+    .add-machine-box[hidden] { display: none; }
+    .machine-note a { color: var(--focus-ring); text-decoration: none; border-bottom: 1px solid var(--focus-ring); }
     .chk-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); user-select: none; }
     .chk-row input { width: auto; accent-color: var(--accent); }
     .prog-track { height: 4px; width: 100%; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
@@ -97,6 +100,25 @@
           <input id="compress-img" type="checkbox" checked />
           <span>图片极速压缩上传（6MB 截图压至 ~150KB，提速数十倍且文字清晰）</span>
         </label>
+        <div class="field">
+          <span class="field-lbl">执行电脑</span>
+          <div class="folder-bar">
+            <select id="machine-sel" onchange="onMachineChange()">
+              <option value="__current__">当前电脑</option>
+            </select>
+            <button type="button" class="sm" onclick="toggleAddMachineBox(true)">+ 添加电脑</button>
+            <button id="btn-del-machine" type="button" class="sm" hidden onclick="removeActiveMachine()">移除</button>
+          </div>
+          <div id="machine-note" class="muted machine-note" hidden></div>
+          <div id="add-machine-box" class="add-machine-box" hidden>
+            <input id="new-machine-name" type="text" placeholder="电脑备注名（可选，如：公司 MacBook / 家里台式机）" />
+            <input id="new-machine-url" type="text" placeholder="粘贴另一台电脑的配对链接（如 https://.../mobile?token=...）" onkeydown="if(event.key==='Enter'){event.preventDefault();addMachineFromInput();}" />
+            <div class="row">
+              <button type="button" class="sm" onclick="addMachineFromInput()">保存并切换</button>
+              <button type="button" class="sm" onclick="toggleAddMachineBox(false)">取消</button>
+            </div>
+          </div>
+        </div>
         <div class="field">
           <span class="field-lbl">执行引擎（AgentHarness）</span>
           <select id="harness-sel" onchange="onHarnessChange()">
@@ -168,10 +190,14 @@
   </main>
 
   <script>
-    const BASE = location.pathname.replace(/\/mobile\/?$/, '').replace(/\/$/, '');
+    const SELF_BASE = (location.origin + location.pathname.replace(/\/mobile\/?$/, '').replace(/\/$/, '')).replace(/\/$/, '');
     const urlParams = new URLSearchParams(location.search);
     if (urlParams.get('token')) localStorage.setItem('vh_remote_token', urlParams.get('token'));
-    let token = localStorage.getItem('vh_remote_token') || '';
+    let selfToken = localStorage.getItem('vh_remote_token') || '';
+    let activeBase = SELF_BASE;
+    let token = selfToken;
+    let machines = [];
+    let activeMachineId = '';
     let isSending = false;
     let harnessesCatalog = [];
     let serverDefaultHarness = 'antigravity';
@@ -182,6 +208,8 @@
       workbuddy: 'WorkBuddy AI',
       codex: 'Codex',
       'claude-code': 'Claude Code',
+      'gemini-cli': 'Gemini CLI',
+      opencode: 'OpenCode',
       'deepseek-api': 'DeepSeek API',
       custom: '自定义 CLI',
     };
@@ -221,6 +249,16 @@
         { value: 'haiku', label: 'Claude Haiku' },
         { value: 'custom', label: '自定义模型 ID…' },
       ],
+      'gemini-cli': [
+        { value: 'default', label: '跟随 Gemini CLI 默认' },
+        { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+        { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      opencode: [
+        { value: 'default', label: '跟随 OpenCode 默认' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
       'deepseek-api': [
         { value: 'deepseek-reasoner', label: 'DeepSeek Reasoner (R1)' },
         { value: 'deepseek-chat', label: 'DeepSeek Chat (V3)' },
@@ -235,12 +273,135 @@
     function escAttr(s) {
       return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
     }
+    function loadSavedMachines() {
+      let list = [];
+      try { list = JSON.parse(localStorage.getItem('ag_machines_v1') || '[]'); } catch { list = []; }
+      if (!Array.isArray(list)) list = [];
+      list = list.filter(m => m && m.base);
+      const selfIdx = list.findIndex(m => m.base === SELF_BASE);
+      if (selfIdx >= 0) {
+        if (selfToken) list[selfIdx].token = selfToken;
+        list[selfIdx].isSelf = true;
+      } else {
+        list.unshift({
+          id: 'self_' + SELF_BASE,
+          name: location.hostname || '当前电脑',
+          base: SELF_BASE,
+          token: selfToken,
+          isSelf: true,
+        });
+      }
+      machines = list;
+      const savedActive = localStorage.getItem('ag_active_machine_base') || SELF_BASE;
+      const found = machines.find(m => m.base === savedActive) || machines[0];
+      activeMachineId = found.base;
+      activeBase = found.base;
+      token = found.token || (found.isSelf ? selfToken : '');
+      persistMachines();
+      renderMachineOptions();
+    }
+    function persistMachines() {
+      try {
+        localStorage.setItem('ag_machines_v1', JSON.stringify(machines));
+        localStorage.setItem('ag_active_machine_base', activeBase);
+      } catch {}
+    }
+    function renderMachineOptions() {
+      const sel = document.getElementById('machine-sel');
+      const delBtn = document.getElementById('btn-del-machine');
+      if (!sel) return;
+      sel.innerHTML = machines.map(m => {
+        const suffix = m.isSelf ? '（当前）' : '';
+        return `<option value="${escAttr(m.base)}">${escAttr(m.name || m.base)}${suffix}</option>`;
+      }).join('');
+      sel.value = activeBase;
+      const cur = machines.find(m => m.base === activeBase);
+      if (delBtn) delBtn.hidden = !cur || Boolean(cur.isSelf);
+    }
+    function onMachineChange() {
+      const base = document.getElementById('machine-sel').value;
+      const m = machines.find(x => x.base === base) || machines[0];
+      if (!m) return;
+      activeBase = m.base;
+      activeMachineId = m.base;
+      token = m.token || '';
+      persistMachines();
+      renderMachineOptions();
+      syncNavLinks();
+      checkHealth();
+    }
+    function toggleAddMachineBox(show) {
+      const box = document.getElementById('add-machine-box');
+      box.hidden = !show;
+      if (show) {
+        document.getElementById('new-machine-name').value = '';
+        document.getElementById('new-machine-url').value = '';
+        setTimeout(() => document.getElementById('new-machine-url').focus(), 30);
+      }
+    }
+    function parsePairingUrl(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return null;
+      const withProto = /^https?:\/\//i.test(s) ? s : ('https://' + s);
+      try {
+        const u = new URL(withProto);
+        const tok = u.searchParams.get('token') || '';
+        const cleanPath = u.pathname.replace(/\/(mobile|shortcuts|android)\/?$/i, '').replace(/\/$/, '');
+        return { base: (u.origin + cleanPath).replace(/\/$/, ''), token: tok, host: u.hostname };
+      } catch {
+        return null;
+      }
+    }
+    function addMachineFromInput() {
+      const st = document.getElementById('send-status');
+      const customName = document.getElementById('new-machine-name').value.trim();
+      const rawUrl = document.getElementById('new-machine-url').value.trim();
+      const parsed = parsePairingUrl(rawUrl);
+      if (!parsed || !parsed.base) {
+        st.textContent = '链接格式不正确，请直接粘贴另一台电脑的「复制链接」地址';
+        return;
+      }
+      const existing = machines.find(m => m.base === parsed.base);
+      if (existing) {
+        if (customName) { existing.name = customName; existing.userNamed = true; }
+        if (parsed.token) existing.token = parsed.token;
+      } else {
+        machines.push({
+          id: 'm_' + Date.now(),
+          name: customName || parsed.host || parsed.base,
+          userNamed: Boolean(customName),
+          base: parsed.base,
+          token: parsed.token,
+          isSelf: parsed.base === SELF_BASE,
+        });
+      }
+      activeBase = parsed.base;
+      token = parsed.token || (existing ? existing.token : '');
+      persistMachines();
+      renderMachineOptions();
+      toggleAddMachineBox(false);
+      syncNavLinks();
+      st.textContent = `已切换至执行电脑：${customName || parsed.host}`;
+      checkHealth();
+    }
+    function removeActiveMachine() {
+      const cur = machines.find(m => m.base === activeBase);
+      if (!cur || cur.isSelf) return;
+      machines = machines.filter(m => m.base !== activeBase);
+      const fallback = machines.find(m => m.isSelf) || machines[0];
+      activeBase = fallback.base;
+      token = fallback.token || '';
+      persistMachines();
+      renderMachineOptions();
+      syncNavLinks();
+      checkHealth();
+    }
     function syncNavLinks() {
       const q = token ? '?token=' + encodeURIComponent(token) : '';
-      document.getElementById('shortcuts-link').href = BASE + '/shortcuts' + q;
-      document.getElementById('android-link').href = BASE + '/android' + q;
+      document.getElementById('shortcuts-link').href = activeBase + '/shortcuts' + q;
+      document.getElementById('android-link').href = activeBase + '/android' + q;
       const mf = document.getElementById('pwa-manifest');
-      if (mf) mf.setAttribute('href', BASE + '/manifest.webmanifest' + q);
+      if (mf) mf.setAttribute('href', SELF_BASE + '/manifest.webmanifest' + (selfToken ? '?token=' + encodeURIComponent(selfToken) : ''));
     }
     function authHeaders() {
       syncNavLinks();
@@ -363,7 +524,7 @@
     async function loadFolders(selectValue = null) {
       if (!token) return;
       try {
-        const res = await fetch(BASE + '/api/remote/folders?token=' + encodeURIComponent(token), { headers: authHeaders() });
+        const res = await fetch(activeBase + '/api/remote/folders?token=' + encodeURIComponent(token), { headers: authHeaders() });
         if (!res.ok) return;
         const data = await res.json();
         renderFolderOptions(data.folders || [], data.projects || [], selectValue);
@@ -377,7 +538,7 @@
       if (!token) { st.textContent = '请先输入配对 Token'; document.getElementById('auth-box').hidden = false; return; }
       st.textContent = '正在创建文件夹…';
       try {
-        const res = await fetch(BASE + '/api/remote/folders?token=' + encodeURIComponent(token), {
+        const res = await fetch(activeBase + '/api/remote/folders?token=' + encodeURIComponent(token), {
           method: 'POST',
           headers: { ...authHeaders(), 'Content-Type': 'application/json' },
           body: JSON.stringify({ name }),
@@ -396,30 +557,59 @@
     }
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register(BASE + '/sw.js').catch(() => {});
+      navigator.serviceWorker.register(SELF_BASE + '/sw.js').catch(() => {});
     }
     function saveToken() {
       token = document.getElementById('token-input').value.trim();
-      localStorage.setItem('vh_remote_token', token);
+      const cur = machines.find(m => m.base === activeBase);
+      if (cur) {
+        cur.token = token;
+        if (cur.isSelf) {
+          selfToken = token;
+          localStorage.setItem('vh_remote_token', token);
+        }
+        persistMachines();
+      } else {
+        localStorage.setItem('vh_remote_token', token);
+      }
       document.getElementById('auth-box').hidden = true;
       syncNavLinks();
       checkHealth();
     }
     async function checkHealth() {
       const pill = document.getElementById('conn-pill');
+      const note = document.getElementById('machine-note');
+      if (note) { note.hidden = true; note.innerHTML = ''; }
       syncNavLinks();
       if (!token) { pill.textContent = '待配对'; pill.dataset.tone = 'warn'; document.getElementById('auth-box').hidden = false; return; }
       try {
-        const res = await fetch(BASE + '/api/remote/health', { headers: authHeaders() });
+        const res = await fetch(activeBase + '/api/remote/health?token=' + encodeURIComponent(token), { headers: authHeaders() });
         if (res.status === 401) { pill.textContent = 'Token 无效'; pill.dataset.tone = 'err'; document.getElementById('auth-box').hidden = false; return; }
         const h = await res.json();
+        document.getElementById('auth-box').hidden = true;
+        if (h.machine_name) {
+          const cur = machines.find(m => m.base === activeBase);
+          if (cur && (!cur.userNamed)) {
+            cur.name = h.machine_name;
+            persistMachines();
+            renderMachineOptions();
+          }
+        }
         if (Array.isArray(h.harnesses)) renderHarnesses(h.harnesses, h.default_harness);
         const readyCnt = Array.isArray(h.harnesses) ? h.harnesses.filter(x => x.available).length : (h.antigravity_connected ? 1 : 0);
         const okAny = Boolean(h.any_harness_ready || h.antigravity_connected);
         pill.textContent = okAny ? (readyCnt > 1 ? `已连接 · ${readyCnt} 引擎` : '已连接') : '未就绪';
         pill.dataset.tone = okAny ? 'ok' : 'warn';
         loadFolders();
-      } catch { pill.textContent = '离线'; pill.dataset.tone = 'err'; }
+      } catch {
+        pill.textContent = '离线';
+        pill.dataset.tone = 'err';
+        if (note && activeBase !== SELF_BASE) {
+          const directUrl = activeBase + '/mobile?token=' + encodeURIComponent(token);
+          note.hidden = false;
+          note.innerHTML = `跨域或 HTTPS→HTTP 受限时可 <a href="${escAttr(directUrl)}">直接打开这台电脑页面 ↗</a>`;
+        }
+      }
     }
     function uploadFormWithProgress(url, fd, onProgress) {
       return new Promise((resolve, reject) => {
@@ -509,7 +699,7 @@
       setSendBar(true, 0.08, 'neutral');
       st.textContent = hasFiles ? '正在压缩并准备文件…' : '极速发送中…';
       const q = '?token=' + encodeURIComponent(token);
-      const url = BASE + '/api/remote/dispatch' + q;
+      const url = activeBase + '/api/remote/dispatch' + q;
       const harness = document.getElementById('harness-sel').value || serverDefaultHarness || 'antigravity';
       const harnessLabel = HARNESS_LABELS[harness] || harness;
       const model = getSelectedModel();
@@ -591,6 +781,7 @@
         btn.textContent = '发给电脑执行';
       }
     }
+    loadSavedMachines();
     syncNavLinks();
     restoreControls();
     checkHealth();
