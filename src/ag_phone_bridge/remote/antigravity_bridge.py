@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+
+from ag_phone_bridge.sandbox import TaskFolderManager
+
+
+@dataclass
+class RemoteJobRecord:
+    job_id: str
+    created_at: str
+    user_text: str
+    source: str  # "mobile_web" | "mobile_voice" | "shortcut" | "telegram"
+    model: str
+    task_id: str
+    task_folder: str
+    task_rel_path: str
+    conversation_id: str
+    antigravity_run_state: str
+    summary: str = ""
+    uploaded_files: List[Dict[str, Any]] = field(default_factory=list)
+    error: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+class AntigravityClient:
+    """Client for Antigravity's documented local Connect HTTP+JSON `ConversationService` API."""
+
+    def __init__(
+        self,
+        ls_address: Optional[str] = None,
+        csrf_token: Optional[str] = None,
+        project_id: Optional[str] = None,
+    ) -> None:
+        self.ls_address = (ls_address or os.getenv("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+        self.csrf_token = (csrf_token or os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+        self.project_id = (project_id or os.getenv("ANTIGRAVITY_PROJECT_ID") or "").strip()
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.ls_address and self.csrf_token)
+
+    def _headers(self) -> Dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": self.csrf_token,
+        }
+
+    async def _call(self, method: str, body: Dict[str, Any], timeout: float = 15.0) -> Dict[str, Any]:
+        if not self.is_configured:
+            raise RuntimeError(
+                "未检测到 Antigravity 连接参数（ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN）。"
+                "请从 Antigravity 内启动远程网关，或在 `.harness/remote_bridge.json` 中配置。"
+            )
+        url = f"http://{self.ls_address}/product.v1.ConversationService/{method}"
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(url, headers=self._headers(), json=body)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Antigravity {method} HTTP {resp.status_code}: {resp.text[:300]}")
+            return resp.json()
+
+    async def create_conversation(
+        self,
+        prompt_text: str,
+        title: Optional[str] = None,
+        model: str = "flash",
+        tags: Optional[List[str]] = None,
+        project_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {
+            "model": model or "flash",
+            "tags": tags or ["remote-phone"],
+            "prompt": [{"text": prompt_text}],
+        }
+        pid = (project_id or self.project_id).strip()
+        if pid:
+            body["projectId"] = pid
+        if title:
+            body["title"] = title[:80]
+        res = await self._call("CreateConversation", body)
+        return res.get("conversation") or res
+
+    async def get_conversation(self, conversation_id: str) -> Dict[str, Any]:
+        res = await self._call("GetConversation", {"conversationId": conversation_id})
+        return res.get("conversation") or res
+
+    async def list_conversations(self, page_size: int = 15, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        body: Dict[str, Any] = {"pageSize": page_size, "includeArchived": False}
+        pid = (project_id or self.project_id).strip()
+        if pid:
+            body["projectId"] = pid
+        res = await self._call("ListConversations", body)
+        return list(res.get("conversations") or [])
+
+
+class RemoteAntigravityBridge:
+    """Function 2: Bridges remote phone commands/voice/files straight into the running Antigravity instance on this Mac."""
+
+    def __init__(
+        self,
+        workspace_root: Path,
+        ag_client: Optional[AntigravityClient] = None,
+        pairing_token: Optional[str] = None,
+        sandbox_root: Optional[Path] = None,
+        target_project_id: Optional[str] = None,
+    ) -> None:
+        self.workspace_root = workspace_root.expanduser().resolve()
+        self.state_dir = (self.workspace_root / ".harness").resolve()
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.cfg_path = self.state_dir / "remote_bridge.json"
+        self.jobs_path = self.state_dir / "remote_jobs.json"
+
+        persisted = self._load_config()
+        resolved_sandbox = sandbox_root
+        if resolved_sandbox is None:
+            env_sb = os.getenv("VH_SANDBOX_ROOT", "").strip()
+            if env_sb:
+                resolved_sandbox = Path(env_sb)
+            elif persisted.get("sandbox_root"):
+                resolved_sandbox = Path(str(persisted["sandbox_root"]))
+        if resolved_sandbox is not None:
+            self.sandbox_root = resolved_sandbox.expanduser().resolve()
+            self.sandbox_root.mkdir(parents=True, exist_ok=True)
+            self.folder_mgr = TaskFolderManager(self.sandbox_root, tasks_dir_name="")
+        else:
+            self.sandbox_root = (self.workspace_root / "tasks").resolve()
+            self.folder_mgr = TaskFolderManager(self.workspace_root, tasks_dir_name="tasks")
+
+        self.pairing_token = (
+            (pairing_token or os.getenv("VH_REMOTE_TOKEN") or persisted.get("pairing_token") or "").strip()
+            or secrets.token_urlsafe(18)
+        )
+        chosen_project_id = (
+            (target_project_id if target_project_id is not None else "")
+            or os.getenv("VH_TARGET_PROJECT_ID")
+            or persisted.get("target_project_id")
+            or persisted.get("project_id")
+            or os.getenv("ANTIGRAVITY_PROJECT_ID")
+            or ""
+        ).strip()
+        self.ag_client = ag_client or AntigravityClient(
+            ls_address=os.getenv("ANTIGRAVITY_LS_ADDRESS") or persisted.get("ls_address"),
+            csrf_token=os.getenv("ANTIGRAVITY_CSRF_TOKEN") or persisted.get("csrf_token"),
+            project_id=chosen_project_id,
+        )
+        if target_project_id is not None and ag_client is not None and target_project_id.strip():
+            self.ag_client.project_id = target_project_id.strip()
+        self._save_config()
+        self._jobs: Dict[str, RemoteJobRecord] = self._load_jobs()
+
+    def _load_config(self) -> Dict[str, Any]:
+        if not self.cfg_path.exists():
+            return {}
+        try:
+            return json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_config(self) -> None:
+        payload = {
+            "pairing_token": self.pairing_token,
+            "ls_address": self.ag_client.ls_address,
+            "csrf_token": self.ag_client.csrf_token,
+            "project_id": self.ag_client.project_id,
+            "target_project_id": self.ag_client.project_id,
+            "sandbox_root": str(self.sandbox_root),
+            "workspace_root": str(self.workspace_root),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(self.cfg_path, 0o600)
+        except Exception:
+            pass
+
+    def set_target_project(self, project_id: str, sandbox_root: Optional[Path] = None) -> Dict[str, Any]:
+        """Update the target Antigravity projectId and optional sandbox directory at runtime."""
+        self.ag_client.project_id = project_id.strip()
+        if sandbox_root is not None:
+            self.sandbox_root = sandbox_root.expanduser().resolve()
+            self.sandbox_root.mkdir(parents=True, exist_ok=True)
+            self.folder_mgr = TaskFolderManager(self.sandbox_root, tasks_dir_name="")
+        self._save_config()
+        return {"project_id": self.ag_client.project_id, "sandbox_root": str(self.sandbox_root)}
+
+    @staticmethod
+    def _build_short_label(task_name: str, instruction: str) -> str:
+        raw = (task_name or instruction or "手机任务").strip().splitlines()[0]
+        cleaned = re.sub(r"^(请|帮我|麻烦|给我|我现在|现在|想让你)+", "", raw).strip(" ，。！？：:,.")
+        short = (cleaned or raw)[:12].strip()
+        return short or "手机任务"
+
+    def _load_jobs(self) -> Dict[str, RemoteJobRecord]:
+        if not self.jobs_path.exists():
+            return {}
+        try:
+            raw = json.loads(self.jobs_path.read_text(encoding="utf-8"))
+            return {k: RemoteJobRecord(**v) for k, v in raw.items()}
+        except Exception:
+            return {}
+
+    def _save_jobs(self) -> None:
+        data = {k: v.to_dict() for k, v in self._jobs.items()}
+        self.jobs_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def verify_token(self, token: Optional[str]) -> bool:
+        if not token:
+            return False
+        return secrets.compare_digest(token.strip(), self.pairing_token)
+
+    async def dispatch_task(
+        self,
+        instruction: str,
+        source: str = "mobile_web",
+        task_name: str = "",
+        model: str = "flash",
+        uploaded_files: Optional[List[Tuple[str, bytes]]] = None,
+    ) -> RemoteJobRecord:
+        """Create a dedicated left-sidebar task folder, stage uploaded phone files, and dispatch directly to Antigravity."""
+        clean_text = instruction.strip()
+        if not clean_text and not uploaded_files:
+            raise ValueError("指令文本与上传文件不能同时为空。")
+
+        short_title = self._build_short_label(task_name, clean_text)
+        folder_info = self.folder_mgr.open_task_folder(
+            task_name=short_title,
+            requirement=clean_text or "处理手机远程上传的文件",
+            phone_context=f"来源：{source}（手机远程推送）",
+        )
+        folder_path = Path(folder_info.folder_path)
+        inbound_dir = Path(folder_info.inbound_path)
+
+        staged: List[Dict[str, Any]] = []
+        for fname, content in uploaded_files or []:
+            safe_name = Path(fname).name or "upload.bin"
+            dest = inbound_dir / safe_name
+            idx = 1
+            while dest.exists():
+                dest = inbound_dir / f"{dest.stem}_{idx}{dest.suffix}"
+                idx += 1
+            dest.write_bytes(content)
+            rec = {
+                "filename": dest.name,
+                "local_path": str(dest.resolve()),
+                "size_bytes": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            }
+            staged.append(rec)
+            self.folder_mgr.record_imported_file(folder_path, rec)
+
+        # Clean, human-readable prompt: user's exact words first, concise sandbox constraint at bottom
+        user_body = clean_text or "请整理并分析手机传来的附件内容。"
+        meta_lines = [
+            f"> 沙盘目录：`{folder_info.folder_path}`（所有文件读写仅限此目录；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）"
+        ]
+        if staged:
+            names_joined = "、".join(f"`{f['filename']}`" for f in staged)
+            meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`）")
+        ag_prompt = f"{user_body}\n\n" + "\n".join(meta_lines)
+
+        job_id = f"rjob_{secrets.token_hex(5)}"
+        conv_id = ""
+        run_state = "DISPATCH_FAILED"
+        err_msg = ""
+        summary = ""
+
+        try:
+            conv = await self.ag_client.create_conversation(
+                prompt_text=ag_prompt,
+                title=f"📱 {short_title}",
+                model=model,
+                tags=["remote-phone", source],
+            )
+            conv_id = str(conv.get("id") or "")
+            st = conv.get("state") or {}
+            run_state = str(st.get("runState") or "RUN_STATE_RUNNING")
+            summary = str(st.get("summary") or f"已派发到 Antigravity 专属目录 {folder_info.rel_path}")
+        except Exception as exc:
+            err_msg = str(exc)
+
+        rec = RemoteJobRecord(
+            job_id=job_id,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            user_text=clean_text,
+            source=source,
+            model=model,
+            task_id=folder_info.task_id,
+            task_folder=folder_info.folder_path,
+            task_rel_path=folder_info.rel_path,
+            conversation_id=conv_id,
+            antigravity_run_state=run_state,
+            summary=summary,
+            uploaded_files=staged,
+            error=err_msg,
+        )
+        self._jobs[job_id] = rec
+        self._save_jobs()
+        return rec
+
+    async def refresh_job(self, job_id: str) -> RemoteJobRecord:
+        rec = self._jobs.get(job_id)
+        if rec is None:
+            raise KeyError(f"Unknown remote job_id: {job_id}")
+        if rec.conversation_id and self.ag_client.is_configured:
+            try:
+                conv = await self.ag_client.get_conversation(rec.conversation_id)
+                st = conv.get("state") or {}
+                rec.antigravity_run_state = str(st.get("runState") or rec.antigravity_run_state)
+                if st.get("summary"):
+                    rec.summary = str(st["summary"])
+            except Exception as exc:
+                rec.error = str(exc)
+
+        summary_file = Path(rec.task_folder) / "RESULT_SUMMARY.txt"
+        if summary_file.exists():
+            txt = summary_file.read_text(encoding="utf-8", errors="replace").strip()
+            if txt:
+                rec.summary = txt
+        self._save_jobs()
+        return rec
+
+    async def list_jobs(self, refresh_active: bool = True, limit: int = 20) -> List[RemoteJobRecord]:
+        ordered = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)[:limit]
+        if refresh_active:
+            for j in ordered:
+                if j.conversation_id and j.antigravity_run_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"}:
+                    try:
+                        await self.refresh_job(j.job_id)
+                    except Exception:
+                        pass
+        return ordered

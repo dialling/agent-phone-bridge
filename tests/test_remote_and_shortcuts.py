@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi.testclient import TestClient
+
+from ag_phone_bridge.remote import (
+    AntigravityClient,
+    RemoteAntigravityBridge,
+    create_remote_app,
+    generate_all_iphone_shortcuts,
+)
+
+
+class _FakeAG(AntigravityClient):
+    def __init__(self) -> None:
+        super().__init__(ls_address="localhost:65084", csrf_token="csrf", project_id="proj_sandbox")
+        self.prompts: List[Dict[str, Any]] = []
+        self.run_state = "RUN_STATE_RUNNING"
+
+    async def create_conversation(
+        self,
+        prompt_text: str,
+        title: Optional[str] = None,
+        model: str = "flash",
+        tags: Optional[List[str]] = None,
+        project_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        self.prompts.append({"title": title, "model": model, "prompt": prompt_text, "project_id": project_id or self.project_id})
+        return {"id": f"conv_{len(self.prompts)}", "state": {"runState": self.run_state, "summary": "执行中"}}
+
+    async def get_conversation(self, conversation_id: str) -> Dict[str, Any]:
+        return {"id": conversation_id, "state": {"runState": self.run_state, "summary": "已完成"}}
+
+
+def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo"
+    sandbox_dir = tmp_path / "沙盘"
+    repo_dir.mkdir()
+    ag = _FakeAG()
+    bridge = RemoteAntigravityBridge(
+        workspace_root=repo_dir,
+        ag_client=ag,
+        pairing_token="tok_demo_123",
+        sandbox_root=sandbox_dir,
+        target_project_id="proj_sandbox",
+    )
+    app = create_remote_app(bridge=bridge, workspace_root=repo_dir)
+
+    with TestClient(app) as client:
+        assert client.get("/api/remote/health").status_code == 401
+        hdrs = {"X-VH-Token": "tok_demo_123"}
+        h = client.get("/api/remote/health", headers=hdrs).json()
+        assert h["ok"] is True
+        assert h["sandbox_root"] == str(sandbox_dir.resolve())
+        assert h["project_id"] == "proj_sandbox"
+
+        # Voice shortcut dispatch -> clean prompt, isolated inside sandbox_dir (NOT repo_dir!)
+        r1 = client.post("/api/remote/shortcut", headers=hdrs, json={"text": "帮我检查部署脚本并输出报告"})
+        assert r1.status_code == 200 and r1.json()["ok"] is True
+        job = r1.json()["job"]
+        assert str(sandbox_dir.resolve()) in job["task_folder"]
+        assert ag.prompts[0]["prompt"].startswith("帮我检查部署脚本并输出报告")
+        assert "> 沙盘目录：" in ag.prompts[0]["prompt"]
+
+        # Share Sheet base64 file upload
+        raw_file = b"# Weekly Notes\nAll green"
+        r2 = client.post(
+            "/api/remote/shortcut",
+            headers=hdrs,
+            json={
+                "text": "整理这份笔记",
+                "file_name": "notes",
+                "file_ext": "md",
+                "file_base64": base64.b64encode(raw_file).decode("ascii"),
+            },
+        )
+        assert r2.status_code == 200
+        j2 = r2.json()["job"]
+        assert j2["uploaded_files"][0]["filename"] == "notes.md"
+        assert j2["uploaded_files"][0]["sha256"] == hashlib.sha256(raw_file).hexdigest()
+
+        # Completion status check reads RESULT_SUMMARY.txt
+        ag.run_state = "RUN_STATE_IDLE"
+        (Path(j2["task_folder"]) / "RESULT_SUMMARY.txt").write_text("笔记已整理并提炼 3 点结论。", encoding="utf-8")
+        latest = client.get("/api/remote/shortcut/latest", headers=hdrs).json()
+        assert "3 点结论" in latest["spoken_report"]
+
+        # Installer page & unsigned shortcut builder test
+        assert client.get("/shortcuts?token=tok_demo_123").status_code == 200
+        built = generate_all_iphone_shortcuts("http://127.0.0.1:8787", "tok_demo_123", tmp_path / "sc", sign=False)
+        assert {b.key for b in built} == {"voice", "share", "status"}
+        assert all(b.path.exists() and b.size_bytes > 500 for b in built)

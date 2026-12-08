@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/ag-phone-mcp"
+      ]
+    }
+  }
+}

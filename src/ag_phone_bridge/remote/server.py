@@ -1,0 +1,479 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, Response
+
+from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
+from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
+from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts
+
+
+def get_lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def decode_audio_to_16k_pcm16(raw_bytes: bytes, filename: str = "voice.webm") -> bytes:
+    """Decode mobile audio container (m4a/aac/webm/opus/ogg/mp3/wav) into 16kHz mono PCM16 bytes."""
+    if not raw_bytes:
+        return b""
+    try:
+        import av
+
+        out = bytearray()
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+        with av.open(io.BytesIO(raw_bytes)) as container:
+            audio_streams = [s for s in container.streams if s.type == "audio"]
+            if audio_streams:
+                for frame in container.decode(audio_streams[0]):
+                    for rf in resampler.resample(frame):
+                        out.extend(rf.to_ndarray().tobytes())
+                for rf in resampler.resample(None):
+                    out.extend(rf.to_ndarray().tobytes())
+        if out:
+            return bytes(out)
+    except Exception:
+        pass
+
+    afconvert = shutil.which("afconvert")
+    if afconvert:
+        suffix = Path(filename).suffix or ".m4a"
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / f"in{suffix}"
+            dst = Path(td) / "out.wav"
+            src.write_bytes(raw_bytes)
+            proc = subprocess.run(
+                [afconvert, "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(src), str(dst)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if proc.returncode == 0 and dst.exists():
+                import wave
+
+                with wave.open(str(dst), "rb") as wf:
+                    return wf.readframes(wf.getnframes())
+    return b""
+
+
+def synthesize_chinese_wav(text: str, voice: str = "Tingting") -> bytes:
+    """Synthesize spoken Chinese summary to a compact 16kHz WAV for phone/Bluetooth earbud playback."""
+    cleaned = " ".join(text.strip().split())[:600]
+    say_bin = shutil.which("say")
+    afconvert = shutil.which("afconvert")
+    if not cleaned or not say_bin or not afconvert:
+        return b""
+    with tempfile.TemporaryDirectory() as td:
+        aiff = Path(td) / "reply.aiff"
+        wav = Path(td) / "reply.wav"
+        p1 = subprocess.run([say_bin, "-v", voice, "-r", "205", "-o", str(aiff), cleaned], stderr=subprocess.DEVNULL)
+        if p1.returncode != 0 or not aiff.exists():
+            subprocess.run([say_bin, "-r", "205", "-o", str(aiff), cleaned], stderr=subprocess.DEVNULL)
+        if not aiff.exists():
+            return b""
+        p2 = subprocess.run(
+            [afconvert, "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(aiff), str(wav)],
+            stderr=subprocess.DEVNULL,
+        )
+        if p2.returncode == 0 and wav.exists():
+            return wav.read_bytes()
+    return b""
+
+
+def create_remote_app(
+    bridge: Optional[RemoteAntigravityBridge] = None,
+    workspace_root: Optional[Path] = None,
+    asr_provider: Optional[Any] = None,
+) -> FastAPI:
+    ws = (workspace_root or Path(os.getenv("AG_PHONE_WORKSPACE_ROOT") or Path.cwd())).expanduser().resolve()
+    remote_bridge = bridge or RemoteAntigravityBridge(workspace_root=ws)
+    asr = asr_provider if asr_provider is not None else OptionalLocalASR()
+    mobile_html_path = Path(__file__).parent / "mobile.html"
+
+    app = FastAPI(title="Antigravity Phone Bridge Remote Gateway", version="0.1.0")
+    app.state.bridge = remote_bridge
+    app.state.asr = asr
+
+    def _require_auth(
+        token_q: Optional[str] = Query(default=None, alias="token"),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> None:
+        candidate = token_q or x_vh_token
+        if not candidate and authorization and authorization.lower().startswith("bearer "):
+            candidate = authorization[7:].strip()
+        if not remote_bridge.verify_token(candidate):
+            raise HTTPException(status_code=401, detail="Invalid or missing remote pairing token")
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/mobile", response_class=HTMLResponse)
+    async def serve_mobile() -> HTMLResponse:
+        return HTMLResponse(mobile_html_path.read_text(encoding="utf-8"))
+
+    @app.get("/api/remote/health")
+    async def remote_health(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        return {
+            "ok": True,
+            "workspace_root": str(remote_bridge.workspace_root),
+            "sandbox_root": str(remote_bridge.sandbox_root),
+            "antigravity_connected": remote_bridge.ag_client.is_configured,
+            "project_id": remote_bridge.ag_client.project_id,
+            "lan_ip": get_lan_ip(),
+        }
+
+    @app.post("/api/remote/config/project")
+    async def update_target_project(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        pid = str(body.get("project_id") or "").strip()
+        sb = Path(str(body["sandbox_root"])) if body.get("sandbox_root") else None
+        updated = remote_bridge.set_target_project(project_id=pid, sandbox_root=sb)
+        return {"ok": True, **updated}
+
+    @app.post("/api/remote/transcribe")
+    async def remote_transcribe(
+        audio: UploadFile = File(...),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        raw = await audio.read()
+        pcm16 = await asyncio.to_thread(decode_audio_to_16k_pcm16, raw, audio.filename or "voice.webm")
+        if not pcm16:
+            raise HTTPException(status_code=400, detail="无法解码上传的音频文件")
+        text = (await asr.transcribe_pcm16(pcm16, sample_rate=16000)).strip()
+        return {"ok": True, "text": text, "pcm_bytes": len(pcm16)}
+
+    @app.post("/api/remote/dispatch")
+    async def remote_dispatch(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        ctype = (request.headers.get("content-type") or "").lower()
+        text = ""
+        task_name = ""
+        model = "flash"
+        source = "mobile_web"
+        transcript = ""
+        staged_files: List[Tuple[str, bytes]] = []
+
+        if "application/json" in ctype:
+            body = await request.json()
+            text = str(body.get("text") or body.get("instruction") or "").strip()
+            task_name = str(body.get("task_name") or "").strip()
+            model = str(body.get("model") or "flash").strip()
+            source = str(body.get("source") or "shortcut").strip()
+        else:
+            form = await request.form()
+            text = str(form.get("text") or form.get("instruction") or "").strip()
+            task_name = str(form.get("task_name") or "").strip()
+            model = str(form.get("model") or "flash").strip()
+            source = str(form.get("source") or "mobile_web").strip()
+
+            audio_up = form.get("audio")
+            if isinstance(audio_up, UploadFile) or hasattr(audio_up, "read"):
+                raw_audio = await audio_up.read()
+                if raw_audio:
+                    fname = getattr(audio_up, "filename", "voice.webm") or "voice.webm"
+                    pcm16 = await asyncio.to_thread(decode_audio_to_16k_pcm16, raw_audio, fname)
+                    if pcm16:
+                        transcript = (await asr.transcribe_pcm16(pcm16, sample_rate=16000)).strip()
+                        source = "mobile_voice"
+
+            for key in ("files", "file"):
+                for item in form.getlist(key):
+                    if hasattr(item, "read"):
+                        data = await item.read()
+                        if data:
+                            staged_files.append((getattr(item, "filename", "upload.bin") or "upload.bin", data))
+
+        combined = "\n".join(x for x in [text, transcript] if x).strip()
+        if not combined and not staged_files:
+            raise HTTPException(status_code=400, detail="未收到有效指令、语音或文件")
+
+        job = await remote_bridge.dispatch_task(
+            instruction=combined,
+            source=source,
+            task_name=task_name,
+            model=model,
+            uploaded_files=staged_files,
+        )
+        return {
+            "ok": not bool(job.error),
+            "transcript": transcript,
+            "job": job.to_dict(),
+            "spoken_ack": (
+                f"收到！已发给电脑上的 Antigravity，并在沙盘目录建立了 {job.task_rel_path}。"
+                if not job.error
+                else f"派发失败：{job.error}"
+            ),
+        }
+
+    @app.get("/api/remote/jobs")
+    async def list_remote_jobs(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        jobs = await remote_bridge.list_jobs(refresh_active=True, limit=20)
+        return {"ok": True, "jobs": [j.to_dict() for j in jobs]}
+
+    @app.get("/api/remote/jobs/{job_id}")
+    async def get_remote_job(
+        job_id: str,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            job = await remote_bridge.refresh_job(job_id)
+            return {"ok": True, "job": job.to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/remote/jobs/{job_id}/audio")
+    async def get_remote_job_audio(
+        job_id: str,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Response:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            job = await remote_bridge.refresh_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        spoken = job.summary or f"任务 {job.task_rel_path} 当前状态为 {job.antigravity_run_state}。"
+        wav = await asyncio.to_thread(synthesize_chinese_wav, spoken)
+        if not wav:
+            raise HTTPException(status_code=503, detail="语音合成不可用")
+        return Response(content=wav, media_type="audio/wav")
+
+    @app.post("/api/remote/shortcut")
+    async def shortcut_dispatch(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        text = str(body.get("text") or body.get("instruction") or "").strip()
+        uploaded: List[Tuple[str, bytes]] = []
+        raw_b64 = str(body.get("file_base64") or "").strip()
+        if raw_b64:
+            try:
+                fbytes = base64.b64decode(raw_b64)
+                fname = str(body.get("file_name") or "iphone_shared").strip() or "iphone_shared"
+                fext = str(body.get("file_ext") or "").strip().lstrip(".")
+                if fext and not fname.lower().endswith(f".{fext.lower()}"):
+                    fname = f"{fname}.{fext}"
+                if fbytes:
+                    uploaded.append((fname, fbytes))
+            except Exception:
+                pass
+
+        if not text and not uploaded:
+            return {"ok": False, "spoken_ack": "没有收到指令或文件，请再试一次。"}
+        model = str(body.get("model") or "flash").strip()
+        source = str(body.get("source") or "iphone_shortcut_voice").strip()
+        wait_seconds = min(20, max(0, int(body.get("wait_seconds") or 0)))
+
+        job = await remote_bridge.dispatch_task(
+            instruction=text or f"请处理从 iPhone 分享过来的文件 {uploaded[0][0]}",
+            source=source,
+            model=model,
+            uploaded_files=uploaded,
+        )
+        if job.error:
+            return {"ok": False, "job": job.to_dict(), "spoken_ack": f"派发失败，{job.error[:80]}"}
+
+        if wait_seconds > 0 and job.conversation_id:
+            for _ in range(max(1, wait_seconds // 2)):
+                await asyncio.sleep(2.0)
+                job = await remote_bridge.refresh_job(job.job_id)
+                if job.antigravity_run_state == "RUN_STATE_IDLE":
+                    break
+
+        if job.antigravity_run_state == "RUN_STATE_IDLE" and job.summary:
+            ack = f"电脑上的 Antigravity 已经完成啦！结果如下：{job.summary}"
+        elif uploaded:
+            ack = f"收到！已把文件「{uploaded[0][0]}」传给电脑上的 Antigravity，正在独立沙盘处理中。"
+        else:
+            ack = f"收到！已把指令「{text[:24]}」发给电脑上的 Antigravity，正在独立沙盘执行。"
+        return {"ok": True, "job": job.to_dict(), "spoken_ack": ack}
+
+    @app.get("/api/remote/shortcut/latest")
+    async def shortcut_latest(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        jobs = await remote_bridge.list_jobs(refresh_active=True, limit=1)
+        if not jobs:
+            return {"ok": True, "has_job": False, "spoken_report": "电脑上目前还没有来自手机的远程任务记录。"}
+        top = jobs[0]
+        if top.antigravity_run_state == "RUN_STATE_RUNNING":
+            report = f"最近的任务「{top.user_text[:24] or top.task_rel_path}」正在电脑上运行中，请稍后再查。"
+        elif top.error:
+            report = f"最近的任务执行遇到问题：{top.error[:100]}"
+        else:
+            report = f"最近的任务「{top.user_text[:24] or top.task_rel_path}」已经完成。汇报如下：{top.summary or '产物已保存到沙盘目录。'}"
+        return {"ok": True, "has_job": True, "job": top.to_dict(), "spoken_report": report}
+
+    shortcuts_dir = (remote_bridge.state_dir / "shortcuts_cache").resolve()
+
+    @app.get("/shortcuts", response_class=HTMLResponse)
+    async def shortcuts_installer_page(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        base_url: Optional[str] = Query(default=None),
+    ) -> HTMLResponse:
+        if not remote_bridge.verify_token(token):
+            raise HTTPException(status_code=401, detail="请在链接中携带有效 ?token=... 访问快捷指令安装页")
+        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        tok = remote_bridge.pairing_token
+        q_base = urllib.parse.quote(effective_base, safe="")
+        q_tok = urllib.parse.quote(tok, safe="")
+        html = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>安装 iPhone 快捷指令</title>
+  <style>
+    /* hallmark v2.0.0 | scope: mobile-installer | theme: obsidian-studio */
+    :root {{
+      --surface-0: #111317; --surface-1: #181b21; --surface-2: #22262f;
+      --ink-1: #eceef2; --ink-2: #8e96a3; --ink-inv: #111317;
+      --line: #282d37; --accent: #eceef2; --focus-ring: #58a6ff;
+      --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      --font-code: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }}
+    *, *::before, *::after {{ box-sizing: border-box; }}
+    html, body {{ margin: 0; padding: 0; overflow-x: clip; background: var(--surface-0); color: var(--ink-1); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }}
+    main {{ max-width: 540px; margin-inline: auto; padding: 20px 16px 36px; display: flex; flex-direction: column; gap: 20px; }}
+    h1 {{ margin: 0; font-size: 20px; font-weight: 600; }}
+    h2 {{ margin: 0 0 6px; font-size: 15px; font-weight: 600; }}
+    p {{ margin: 0; font-size: 13px; color: var(--ink-2); }}
+    code {{ font-family: var(--font-code); font-size: 12px; color: var(--ink-1); background: var(--surface-2); padding: 2px 6px; border-radius: 5px; }}
+    .item {{ border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 10px; }}
+    a.btn, button {{ display: block; width: 100%; text-align: center; text-decoration: none; background: var(--accent); color: var(--ink-inv); font-weight: 600; padding: 11px 14px; border-radius: 8px; border: 1px solid transparent; font-size: 14px; cursor: pointer; font-family: var(--font-body); }}
+    a.btn-sec {{ background: var(--surface-1); color: var(--ink-1); border-color: var(--line); }}
+    input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); }}
+    a:focus-visible, button:focus-visible, input:focus-visible {{ outline: 2px solid var(--focus-ring); outline-offset: 2px; }}
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>安装 iPhone 快捷指令</h1>
+      <p style="margin-top:6px">绑定地址 <code>{effective_base}</code>，在 iPhone Safari 点击下方按钮即可添加到 Apple 快捷指令。</p>
+    </header>
+
+    <section class="item">
+      <h2>语音指挥 Antigravity</h2>
+      <p>支持 Siri、操作按钮或蓝牙耳机免提口述中文，直接推送到电脑独立沙盘执行并朗读回复。</p>
+      <a class="btn" href="/shortcuts/download/voice.shortcut?token={q_tok}&base_url={q_base}">添加「语音指挥 Antigravity」</a>
+    </section>
+
+    <section class="item">
+      <h2>发送文件到 Antigravity</h2>
+      <p>自动加入 iOS 共享表单：在微信、相册、文件、B站或抖音里点分享即可传到电脑处理。</p>
+      <a class="btn" href="/shortcuts/download/share.shortcut?token={q_tok}&base_url={q_base}">添加「发送文件到 Antigravity」</a>
+    </section>
+
+    <section class="item">
+      <h2>查 Antigravity 进度</h2>
+      <p>随时通过 Siri 或桌面快捷方式获取电脑最新任务总结，并在蓝牙耳机中朗读。</p>
+      <a class="btn" href="/shortcuts/download/status.shortcut?token={q_tok}&base_url={q_base}">添加「查 Antigravity 进度」</a>
+    </section>
+
+    <section class="item">
+      <h2>切换外网地址（Tailscale 或 Cloudflare）</h2>
+      <p>外出用 5G 连回 Mac 时，将新地址填在下方重新生成即可。</p>
+      <form method="get" action="/shortcuts" style="display:flex;flex-direction:column;gap:8px">
+        <input type="hidden" name="token" value="{tok}" />
+        <input name="base_url" value="{effective_base}" placeholder="http://100.x.x.x:8787 或 https://xxx.trycloudflare.com" />
+        <button type="submit">按新地址更新安装链接</button>
+      </form>
+      <a class="btn btn-sec" href="/mobile?token={q_tok}">打开手机网页控制台</a>
+    </section>
+  </main>
+</body>
+</html>"""
+        return HTMLResponse(html)
+
+    @app.get("/shortcuts/download/{key}.shortcut")
+    async def download_signed_shortcut(
+        key: str,
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        base_url: Optional[str] = Query(default=None),
+    ) -> Response:
+        if not remote_bridge.verify_token(token):
+            raise HTTPException(status_code=401, detail="Invalid token")
+        if key not in {"voice", "share", "status"}:
+            raise HTTPException(status_code=404, detail="Unknown shortcut key")
+        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        sub = hashlib.sha256(f"{effective_base}|{remote_bridge.pairing_token}".encode("utf-8")).hexdigest()[:10]
+        target_dir = shortcuts_dir / sub
+        key_to_file = {
+            "voice": "语音指挥Antigravity.shortcut",
+            "share": "发送文件到Antigravity.shortcut",
+            "status": "查Antigravity进度.shortcut",
+        }
+        cached_path = target_dir / key_to_file[key]
+        if cached_path.exists() and cached_path.stat().st_size > 0:
+            raw = cached_path.read_bytes()
+            fname = cached_path.name
+        else:
+            built = await asyncio.to_thread(
+                generate_all_iphone_shortcuts, effective_base, remote_bridge.pairing_token, target_dir, True
+            )
+            match = next(it for it in built if it.key == key)
+            raw = match.path.read_bytes()
+            fname = match.filename
+        encoded_name = urllib.parse.quote(fname)
+        return Response(
+            content=raw,
+            media_type="application/x-apple-shortcut",
+            headers={"Content-Disposition": f'attachment; filename="{key}.shortcut"; filename*=UTF-8\'\'{encoded_name}'},
+        )
+
+    return app

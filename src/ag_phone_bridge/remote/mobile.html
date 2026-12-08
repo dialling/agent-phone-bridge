@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Antigravity 手机遥控</title>
+  <style>
+    /* hallmark v2.0.0 | scope: mobile-remote | theme: obsidian-studio */
+    :root {
+      --surface-0: #111317;
+      --surface-1: #181b21;
+      --surface-2: #22262f;
+      --ink-1: #eceef2;
+      --ink-2: #8e96a3;
+      --ink-3: #646c79;
+      --ink-inv: #111317;
+      --line: #282d37;
+      --line-strong: #39404e;
+      --accent: #eceef2;
+      --ok: #4ac26b;
+      --warn: #d9a036;
+      --err: #f26d6d;
+      --focus-ring: #58a6ff;
+      --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      --radius-sm: 8px;
+      --radius-md: 12px;
+    }
+    *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; overflow-x: clip; background: var(--surface-0); color: var(--ink-1); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
+    main { max-width: 560px; margin-inline: auto; padding: 16px 16px 40px; display: flex; flex-direction: column; gap: 18px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    .hdr-right { display: flex; align-items: center; gap: 10px; }
+    .link-plain { color: var(--ink-2); font-size: 13px; text-decoration: none; border-bottom: 1px solid var(--line-strong); padding-bottom: 1px; }
+    .status { font-size: 12px; color: var(--ink-2); }
+    .status[data-tone="ok"] { color: var(--ok); }
+    .status[data-tone="warn"] { color: var(--warn); }
+    .status[data-tone="err"] { color: var(--err); }
+    .composer { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); display: flex; flex-direction: column; }
+    textarea { width: 100%; min-height: 104px; resize: vertical; border: none; background: transparent; color: var(--ink-1); font-family: var(--font-body); font-size: 15px; padding: 12px 14px; }
+    textarea::placeholder { color: var(--ink-3); }
+    textarea:focus { outline: none; }
+    .composer-bar { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line); }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 9px 10px; font-family: var(--font-body); font-size: 14px; }
+    button { font-family: var(--font-body); font-size: 14px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; transition: background-color 120ms ease, opacity 120ms ease; }
+    button.primary { background: var(--accent); color: var(--ink-inv); font-weight: 600; border-color: transparent; flex: 1; }
+    button.rec-on { background: var(--err); color: var(--ink-inv); border-color: transparent; font-weight: 600; }
+    button.sm { padding: 5px 10px; font-size: 12px; background: transparent; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+    .muted { font-size: 12px; color: var(--ink-2); }
+    .section-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+    .section-head h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+    .job-row { padding: 12px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+    .job-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .job-title { font-size: 14px; font-weight: 600; }
+    .badge { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
+    .badge[data-tone="ok"] { color: var(--ok); }
+    .badge[data-tone="warn"] { color: var(--warn); }
+    .badge[data-tone="err"] { color: var(--err); }
+    .auth-box[hidden] { display: none; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Antigravity 手机遥控</h1>
+      <div class="hdr-right">
+        <a id="shortcuts-link" class="link-plain" href="/shortcuts">安装快捷指令</a>
+        <span id="conn-pill" class="status">连接中</span>
+      </div>
+    </header>
+
+    <section id="auth-box" class="composer auth-box" hidden style="padding:14px;gap:10px">
+      <div class="muted">输入电脑终端显示的配对 Token：</div>
+      <input id="token-input" type="text" placeholder="粘贴配对 Token" />
+      <button class="primary" onclick="saveToken()">连接电脑</button>
+    </section>
+
+    <section class="composer">
+      <textarea id="msg-input" placeholder="输入或口述要交给电脑 Antigravity 的任务，会在独立沙盘目录执行"></textarea>
+      <div class="composer-bar">
+        <div class="row">
+          <button id="btn-rec" style="flex:1" onclick="toggleRecord()">耳机语音录入</button>
+          <label style="flex:1">
+            <input id="native-audio" type="file" accept="audio/*" capture="microphone" style="display:none" onchange="uploadNativeAudio(this)" />
+            <button type="button" style="width:100%" onclick="document.getElementById('native-audio').click()">系统录音上传</button>
+          </label>
+        </div>
+        <input id="file-input" type="file" multiple />
+        <div class="row">
+          <select id="model-sel" style="width:auto;flex:1">
+            <option value="flash">Flash（快速）</option>
+            <option value="pro">Pro（复杂任务）</option>
+          </select>
+          <button class="primary" onclick="sendTask()">发给电脑执行</button>
+        </div>
+        <div id="send-status" class="muted">就绪</div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2>远程任务记录</h2>
+        <button class="sm" onclick="loadJobs()">刷新</button>
+      </div>
+      <div id="jobs-list"></div>
+    </section>
+  </main>
+
+  <audio id="reply-audio" style="display:none"></audio>
+
+  <script>
+    const urlParams = new URLSearchParams(location.search);
+    if (urlParams.get('token')) localStorage.setItem('vh_remote_token', urlParams.get('token'));
+    let token = localStorage.getItem('vh_remote_token') || '';
+    let mediaRec = null, chunks = [], recStream = null;
+
+    function authHeaders() {
+      if (token) document.getElementById('shortcuts-link').href = '/shortcuts?token=' + encodeURIComponent(token);
+      return token ? { 'X-VH-Token': token } : {};
+    }
+    function saveToken() {
+      token = document.getElementById('token-input').value.trim();
+      localStorage.setItem('vh_remote_token', token);
+      document.getElementById('auth-box').hidden = true;
+      checkHealth();
+    }
+    async function checkHealth() {
+      const pill = document.getElementById('conn-pill');
+      if (!token) { pill.textContent = '待配对'; pill.dataset.tone = 'warn'; document.getElementById('auth-box').hidden = false; return; }
+      try {
+        const res = await fetch('/api/remote/health', { headers: authHeaders() });
+        if (res.status === 401) { pill.textContent = 'Token 无效'; pill.dataset.tone = 'err'; document.getElementById('auth-box').hidden = false; return; }
+        const h = await res.json();
+        pill.textContent = h.antigravity_connected ? '已连接' : '未绑定 AGY';
+        pill.dataset.tone = h.antigravity_connected ? 'ok' : 'warn';
+        loadJobs();
+      } catch { pill.textContent = '离线'; pill.dataset.tone = 'err'; }
+    }
+    async function toggleRecord() {
+      const btn = document.getElementById('btn-rec');
+      const st = document.getElementById('send-status');
+      if (mediaRec && mediaRec.state === 'recording') { mediaRec.stop(); btn.textContent = '识别中'; btn.classList.remove('rec-on'); return; }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        st.textContent = 'HTTP 页面无法网页直录，请点「系统录音上传」或使用 iPhone 快捷指令。';
+        return;
+      }
+      try {
+        recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        chunks = [];
+        mediaRec = new MediaRecorder(recStream);
+        mediaRec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+        mediaRec.onstop = async () => {
+          recStream.getTracks().forEach(t => t.stop());
+          await transcribeBlob(new Blob(chunks, { type: mediaRec.mimeType || 'audio/webm' }), 'voice.webm');
+          btn.textContent = '耳机语音录入';
+        };
+        mediaRec.start();
+        btn.textContent = '停止录音';
+        btn.classList.add('rec-on');
+        st.textContent = '正在收音';
+      } catch (err) { st.textContent = '录音失败：' + (err.message || err); }
+    }
+    async function uploadNativeAudio(input) {
+      if (!input.files || !input.files[0]) return;
+      await transcribeBlob(input.files[0], input.files[0].name || 'voice.m4a');
+      input.value = '';
+    }
+    async function transcribeBlob(blob, filename) {
+      const st = document.getElementById('send-status');
+      st.textContent = '正在转写中文';
+      const fd = new FormData();
+      fd.append('audio', blob, filename);
+      const res = await fetch('/api/remote/transcribe', { method: 'POST', headers: authHeaders(), body: fd });
+      const data = await res.json();
+      if (data.ok && data.text) {
+        const box = document.getElementById('msg-input');
+        box.value = (box.value ? box.value + '\n' : '') + data.text;
+        st.textContent = '已转写，点「发给电脑执行」发送';
+      } else { st.textContent = '转写失败：' + (data.detail || ''); }
+    }
+    async function sendTask() {
+      const text = document.getElementById('msg-input').value.trim();
+      const files = document.getElementById('file-input').files;
+      const st = document.getElementById('send-status');
+      if (!text && (!files || !files.length)) { st.textContent = '请输入指令或选择文件'; return; }
+      st.textContent = '正在发送';
+      const fd = new FormData();
+      fd.append('text', text);
+      fd.append('model', document.getElementById('model-sel').value);
+      fd.append('source', 'mobile_web');
+      for (const f of (files || [])) fd.append('files', f, f.name);
+      const res = await fetch('/api/remote/dispatch', { method: 'POST', headers: authHeaders(), body: fd });
+      const data = await res.json();
+      if (data.ok) {
+        document.getElementById('msg-input').value = '';
+        document.getElementById('file-input').value = '';
+        st.textContent = data.spoken_ack || '已派发';
+        loadJobs();
+      } else { st.textContent = '派发失败：' + (data.detail || data.job?.error || ''); }
+    }
+    function playJobAudio(jobId) {
+      const a = document.getElementById('reply-audio');
+      a.src = `/api/remote/jobs/${encodeURIComponent(jobId)}/audio?token=${encodeURIComponent(token)}&t=${Date.now()}`;
+      a.play().catch(() => {});
+    }
+    async function loadJobs() {
+      if (!token) return;
+      const res = await fetch('/api/remote/jobs', { headers: authHeaders() });
+      if (!res.ok) return;
+      const jobs = (await res.json()).jobs || [];
+      const box = document.getElementById('jobs-list');
+      if (!jobs.length) { box.innerHTML = '<p class="muted" style="padding:12px 0">暂无任务记录</p>'; return; }
+      box.innerHTML = jobs.map(j => {
+        const running = j.antigravity_run_state === 'RUN_STATE_RUNNING';
+        const tone = running ? 'warn' : (j.error ? 'err' : 'ok');
+        const label = running ? '执行中' : (j.error ? '异常' : '已完成');
+        return `<div class="job-row">
+          <div class="job-top"><span class="job-title">${(j.task_rel_path || j.job_id).replace(/</g,'&lt;')}</span><span class="badge" data-tone="${tone}">${label}</span></div>
+          <div>${(j.user_text || '').replace(/</g,'&lt;')}</div>
+          <div class="muted">${(j.summary || j.error || '').replace(/</g,'&lt;')}</div>
+          <div class="row"><button class="sm" onclick="playJobAudio('${j.job_id}')">播放语音汇报</button></div>
+        </div>`;
+      }).join('');
+    }
+    checkHealth();
+    setInterval(loadJobs, 6000);
+  </script>
+</body>
+</html>

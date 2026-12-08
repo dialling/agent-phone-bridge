@@ -1,0 +1,372 @@
+import esbuild from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const outHtml = path.resolve(__dirname, '..', 'panel.html');
+
+const bundled = await esbuild.build({
+  entryPoints: [path.join(__dirname, 'app.ts')],
+  bundle: true,
+  format: 'iife',
+  minify: true,
+  write: false,
+  target: ['es2022'],
+});
+
+const jsCode = bundled.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
+
+const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>手机协同</title>
+  <style>
+    /* hallmark v2.0.0 | scope: app-panel | theme: obsidian-studio | anti-slop floor: 0 violations
+     * critique: focused strictly on two core workflows (Type-C Phone Reader & Isolated Sandbox Tasks) with hairline flat rows, monochrome vectors, and full token binding.
+     */
+    :root {
+      --surface-0: var(--color-background-primary, #131518);
+      --surface-1: var(--color-background-secondary, #1a1d22);
+      --surface-2: var(--color-background-tertiary, #22262e);
+      --ink-1: var(--color-text-primary, #eceef2);
+      --ink-2: var(--color-text-secondary, #8d94a0);
+      --ink-3: var(--color-text-tertiary, #666d78);
+      --ink-inv: var(--color-text-inverse, #111317);
+      --line: var(--color-border-primary, #282d36);
+      --line-strong: var(--color-border-secondary, #383f4c);
+      --accent: var(--color-text-primary, #eceef2);
+      --ok: var(--color-text-success, #4ac26b);
+      --warn: var(--color-text-warning, #d9a036);
+      --err: var(--color-text-danger, #f26d6d);
+      --focus-ring: var(--color-ring-info, #58a6ff);
+      --font-body: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+      --font-code: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-pill: 999px;
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow-x: clip;
+      background: var(--surface-0);
+      color: var(--ink-1);
+      font-family: var(--font-body);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      max-width: 720px;
+      margin-inline: auto;
+      padding: var(--space-4);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-4);
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      min-width: 0;
+    }
+
+    .topbar h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink-1);
+      overflow-wrap: break-word;
+      min-width: 0;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      flex-shrink: 0;
+    }
+
+    .status-text { font-size: 12px; color: var(--ink-2); }
+    .status-text[data-tone="ok"] { color: var(--ok); }
+    .status-text[data-tone="warn"] { color: var(--warn); }
+    .status-text[data-tone="err"] { color: var(--err); }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-1);
+      padding: 3px;
+      border-radius: var(--radius-md);
+      background: var(--surface-1);
+      border: 1px solid var(--line);
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: var(--font-body);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px var(--space-2);
+      border-radius: calc(var(--radius-md) - 3px);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .tab-btn:hover { color: var(--ink-1); }
+    .tab-btn.active {
+      background: var(--surface-2);
+      color: var(--ink-1);
+      border-color: var(--line-strong);
+    }
+
+    .tab-count { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+    .tab-count:empty { display: none; }
+
+    .panel { display: flex; flex-direction: column; gap: var(--space-4); }
+    .panel[hidden] { display: none; }
+
+    .btn-ghost, .icon-btn, .chip {
+      appearance: none;
+      font-family: var(--font-body);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--ink-2);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .btn-ghost:hover { color: var(--ink-1); border-color: var(--line-strong); background: var(--surface-1); }
+    .btn-sm { padding: 4px 9px; font-size: 12px; }
+    .btn-danger-text:hover { color: var(--err); border-color: var(--err); }
+
+    .icon-btn {
+      background: transparent;
+      color: var(--ink-2);
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      padding: 6px;
+    }
+    .icon-btn:hover { color: var(--ink-1); background: var(--surface-1); }
+
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button:focus-visible, input:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .ico {
+      width: 15px;
+      height: 15px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    .device-strip {
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      padding: var(--space-3) 0;
+    }
+    .device-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 4px var(--space-2);
+      align-items: center;
+    }
+    .device-main { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+    .device-name { font-weight: 600; color: var(--ink-1); }
+    .device-os { font-size: 12px; color: var(--ink-2); }
+    .device-hint { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--ink-2); }
+
+    .chip-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      background: var(--surface-1);
+      color: var(--ink-2);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-pill);
+      padding: 5px 11px;
+      font-size: 12px;
+    }
+    .chip:hover { color: var(--ink-1); border-color: var(--line-strong); }
+    .chip.active {
+      background: var(--accent);
+      color: var(--ink-inv);
+      border-color: transparent;
+      font-weight: 600;
+    }
+
+    .toolbar { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
+    .search-input {
+      flex: 1;
+      min-width: 160px;
+      background: var(--surface-1);
+      color: var(--ink-1);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      font-family: var(--font-body);
+      font-size: 13px;
+    }
+    .search-input::placeholder { color: var(--ink-3); }
+
+    .flat-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+    .list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: 10px 2px;
+      border-bottom: 1px solid var(--line);
+      min-width: 0;
+    }
+    .list-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+    .row-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+    .row-title { font-size: 13px; font-weight: 500; color: var(--ink-1); overflow-wrap: break-word; }
+    .row-sub { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+    .row-meta { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+    .badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
+    .badge[data-tone="ok"] { color: var(--ok); }
+    .badge[data-tone="warn"] { color: var(--warn); }
+
+    .empty-state { padding: var(--space-4) 2px; }
+    .empty-title { margin: 0 0 4px; font-size: 13px; font-weight: 500; color: var(--ink-1); }
+    .empty-sub { margin: 0; font-size: 12px; color: var(--ink-2); }
+
+    .context-pre {
+      margin: 0;
+      padding: var(--space-3);
+      background: var(--surface-1);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      font-family: var(--font-code);
+      font-size: 12px;
+      line-height: 1.5;
+      max-height: 280px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .sandbox-bar {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-2);
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .sandbox-bar code { font-family: var(--font-code); font-size: 11px; color: var(--ink-1); }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <h1>手机协同</h1>
+      <div class="topbar-right">
+        <span id="status-msg" class="status-text" data-tone="neutral">初始化</span>
+        <button id="btn-refresh" class="icon-btn" title="刷新设备与沙盘目录" aria-label="刷新设备与沙盘目录">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><polyline points="20 4 20 9 15 9"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="功能切换">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="phone">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.2"/><line x1="11" y1="17.5" x2="13" y2="17.5"/></svg>
+        <span>Type-C 手机</span>
+        <span id="tab-phone-count" class="tab-count"></span>
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="tasks">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        <span>沙盘任务</span>
+        <span id="tab-tasks-count" class="tab-count"></span>
+      </button>
+    </nav>
+
+    <!-- Tab 1: Wired Type-C Phone Reader -->
+    <section class="panel" data-panel="phone">
+      <div id="devices-strip" class="device-strip"></div>
+
+      <div class="chip-bar" role="group" aria-label="手机文件分类">
+        <button class="chip active" data-cat="wechat">微信</button>
+        <button class="chip" data-cat="documents">文档</button>
+        <button class="chip" data-cat="bilibili">哔哩哔哩</button>
+        <button class="chip" data-cat="douyin">抖音</button>
+        <button class="chip" data-cat="games">游戏</button>
+        <button class="chip" data-cat="novels">小说</button>
+        <button class="chip" data-cat="media">相册</button>
+        <button class="chip" data-cat="all">全部</button>
+      </div>
+
+      <div class="toolbar">
+        <input id="phone-query" class="search-input" type="search" placeholder="筛选文件名或关键词，回车搜索" />
+        <button id="btn-phone-apps" class="btn-ghost">已装应用</button>
+        <button id="btn-phone-screen" class="btn-ghost">当前屏幕</button>
+        <button id="btn-phone-notif" class="btn-ghost">手机通知</button>
+      </div>
+
+      <div id="phone-results" class="flat-list"></div>
+    </section>
+
+    <!-- Tab 2: Isolated Sandbox Tasks -->
+    <section class="panel" data-panel="tasks" hidden>
+      <div class="sandbox-bar">
+        <span>独立沙盘目录</span>
+        <code id="sandbox-path">sandbox</code>
+      </div>
+      <div id="folders-list" class="flat-list"></div>
+    </section>
+  </main>
+
+  <script>${jsCode}</script>
+</body>
+</html>
+`;
+
+fs.writeFileSync(outHtml, html, 'utf8');
+console.log(`Built ${outHtml} (${html.length} bytes)`);

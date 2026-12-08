@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from mcp import types
+from mcp.server.mcpserver import MCPServer
+
+from ag_phone_bridge.phone import USBPhoneBridge, USBPhoneError
+from ag_phone_bridge.sandbox import TaskFolderError, TaskFolderManager
+
+APP_URI = "ui://phone-bridge/panel.html"
+
+PANE_META: Dict[str, Any] = {
+    "ui": {"resourceUri": APP_URI},
+    "com.google.antigravity/ui": {
+        "entrypoints": [
+            {"type": "aux_pane", "title": "手机协同"},
+            {"type": "global", "title": "手机协同"},
+        ]
+    },
+}
+
+APP_ONLY_META: Dict[str, Any] = {"ui": {"visibility": ["app"]}}
+
+
+def _resolve_workspace(workspace_root: Optional[str] = None) -> Path:
+    if workspace_root and workspace_root.strip():
+        return Path(workspace_root).expanduser().resolve()
+    env_ws = os.getenv("AG_PHONE_WORKSPACE_ROOT", "").strip()
+    if env_ws:
+        return Path(env_ws).expanduser().resolve()
+    return Path.cwd().resolve()
+
+
+def _resolve_sandbox_root(ws: Path) -> Optional[Path]:
+    env_sb = os.getenv("VH_SANDBOX_ROOT", "").strip() or os.getenv("AG_PHONE_SANDBOX_ROOT", "").strip()
+    if env_sb:
+        p = Path(env_sb).expanduser().resolve()
+        if p.exists() and p.is_dir():
+            return p
+    return None
+
+
+def _result(summary_text: str, payload: Dict[str, Any], is_error: bool = False) -> types.CallToolResult:
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=summary_text)],
+        structured_content=payload,
+        is_error=is_error,
+    )
+
+
+def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServer:
+    """Antigravity Phone Bridge MCP Server: Type-C Multi-App Phone Reader + Isolated Sandbox Task Folders."""
+    if default_workspace_root is not None:
+        os.environ.setdefault("AG_PHONE_WORKSPACE_ROOT", str(default_workspace_root.resolve()))
+
+    mcp = MCPServer("ag-phone-bridge")
+    phone = USBPhoneBridge()
+
+    def _active_folder_mgr(workspace_root: Optional[str] = None) -> TaskFolderManager:
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws)
+        if sb is not None:
+            return TaskFolderManager(sb, tasks_dir_name="")
+        return TaskFolderManager(ws, tasks_dir_name="tasks")
+
+    async def _collect_dashboard(workspace_root: Optional[str] = None) -> Dict[str, Any]:
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws)
+        devices = await phone.detect_devices()
+
+        folders = []
+        seen: set[str] = set()
+        if sb is not None:
+            for f in TaskFolderManager(sb, tasks_dir_name="").list_task_folders(limit=20):
+                if f.folder_path not in seen:
+                    seen.add(f.folder_path)
+                    folders.append(f)
+        for f in TaskFolderManager(ws, tasks_dir_name="tasks").list_task_folders(limit=15):
+            if f.folder_path not in seen:
+                seen.add(f.folder_path)
+                folders.append(f)
+
+        return {
+            "workspace_root": str(ws),
+            "sandbox_root": str(sb) if sb is not None else str((ws / "tasks").resolve()),
+            "devices": [d.to_dict() for d in devices],
+            "task_folders": [f.to_dict() for f in folders[:25]],
+        }
+
+    # ------------------------------------------------------------------
+    # MCP App HTML Resource (`ui://phone-bridge/panel.html`)
+    # ------------------------------------------------------------------
+    @mcp.resource(
+        APP_URI,
+        name="Phone Bridge Panel",
+        title="手机协同面板",
+        description="Interactive side-pane MCP App for USB Type-C phone file bridging and isolated sandbox task folders.",
+        mime_type="text/html;profile=mcp-app",
+        meta={"ui": {"prefersBorder": False}},
+    )
+    def panel_html() -> str:
+        override = os.getenv("AG_PHONE_PANEL_HTML", "").strip()
+        path = Path(override).expanduser() if override else (Path(__file__).parent / "panel.html")
+        if not path.exists():
+            return "<!doctype html><html><body><p>panel.html not built</p></body></html>"
+        return path.read_text(encoding="utf-8")
+
+    @mcp.tool(
+        name="open_phone_bridge_panel",
+        title="手机协同",
+        description="Open or refresh the Phone Bridge panel showing USB Type-C connected phones and isolated sandbox task folders.",
+        meta=PANE_META,
+    )
+    async def open_phone_bridge_panel(workspace_root: Optional[str] = None) -> types.CallToolResult:
+        state = await _collect_dashboard(workspace_root)
+        summary = (
+            f"已打开手机协同面板（沙盘目录：{state['sandbox_root']}，"
+            f"Type-C 手机：{len(state['devices'])} 台，沙盘任务：{len(state['task_folders'])} 个）。"
+        )
+        return _result(summary, state)
+
+    # ------------------------------------------------------------------
+    # Module 1 (Wired): USB Type-C Multi-Category Phone Reader
+    # ------------------------------------------------------------------
+    @mcp.tool(
+        name="phone_detect_usb",
+        title="检测 Type-C 连接的手机",
+        description="Detect Android (ADB) and iPhone/iPad (usbmux) devices currently connected over USB Type-C.",
+    )
+    async def phone_detect_usb() -> types.CallToolResult:
+        devices = await phone.detect_devices()
+        payload = {"connected": len(devices) > 0, "count": len(devices), "devices": [d.to_dict() for d in devices]}
+        if not devices:
+            txt = "未检测到通过 Type-C 连接的手机。请插入数据线并解锁手机（Android 开 USB 调试 / iPhone 点信任此电脑）。"
+        else:
+            desc = "；".join(f"{d.model} [{d.platform}/{d.state}] ({d.serial})" for d in devices)
+            txt = f"检测到 {len(devices)} 台 Type-C 手机：{desc}"
+        return _result(txt, payload)
+
+    @mcp.tool(
+        name="phone_list_apps",
+        title="列出手机已安装应用",
+        description="List installed third-party Android packages or iOS File-Sharing apps over USB Type-C.",
+    )
+    async def phone_list_apps(query: str = "", serial: Optional[str] = None) -> types.CallToolResult:
+        try:
+            data = await phone.list_apps(serial=serial, query=query)
+            return _result(json.dumps(data, ensure_ascii=False, indent=2), data)
+        except USBPhoneError as exc:
+            return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="phone_list_files",
+        title="按分类浏览手机文件（微信/文档/B站/抖音/游戏/小说）",
+        description=(
+            "List or search files on the USB Type-C connected phone. "
+            "category: 'wechat' | 'documents' | 'bilibili' | 'douyin' | 'games' | 'novels' | 'downloads' | 'media' | 'all'. "
+            "Supports query filter, Android package_name, custom_path, extensions, and iOS bundle_id."
+        ),
+    )
+    async def phone_list_files(
+        category: str = "all",
+        query: str = "",
+        max_results: int = 40,
+        serial: Optional[str] = None,
+        bundle_id: Optional[str] = None,
+        package_name: Optional[str] = None,
+        custom_path: Optional[str] = None,
+        extensions: Optional[List[str]] = None,
+    ) -> types.CallToolResult:
+        try:
+            dev, entries = await phone.list_files(
+                serial=serial,
+                category=category,
+                query=query,
+                max_results=max_results,
+                bundle_id=bundle_id,
+                package_name=package_name,
+                custom_path=custom_path,
+                extensions=extensions,
+            )
+            payload = {
+                "device": dev.to_dict(),
+                "category": category,
+                "query": query,
+                "count": len(entries),
+                "files": [e.to_dict() for e in entries],
+            }
+            lines = []
+            for e in entries[:20]:
+                meta_tag = f" [《{e.metadata['title']}》 {e.metadata.get('bvid', '')}]" if e.metadata.get("title") else ""
+                lines.append(f"- {e.name}{meta_tag} ({e.size_bytes} B) -> `{e.remote_path}`")
+            txt = f"手机 {dev.model} ({dev.platform}) 匹配到 {len(entries)} 个文件：\n" + ("\n".join(lines) if lines else "（无匹配）")
+            return _result(txt, payload)
+        except USBPhoneError as exc:
+            return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="phone_read_context",
+        title="读取手机屏幕/通知/截屏或 iOS 信息",
+        description="Read on-screen UI text (`screen`), notifications (`notifications`), screenshot (`screenshot`), or iOS info (`info`).",
+    )
+    async def phone_read_context(
+        mode: str = "screen",
+        app_filter: str = "",
+        task_dir: Optional[str] = None,
+        serial: Optional[str] = None,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            dest_png: Optional[Path] = None
+            if mode == "screenshot":
+                base = (
+                    Path(task_dir).expanduser().resolve() / "inbound"
+                    if task_dir
+                    else _active_folder_mgr(workspace_root).tasks_root / "_phone_captures"
+                )
+                dest_png = base / f"phone_screen_{int(time.time())}.png"
+            data = await phone.read_context(serial=serial, mode=mode, app_filter=app_filter, screenshot_dest=dest_png)
+            return _result(json.dumps(data, ensure_ascii=False, indent=2), data)
+        except USBPhoneError as exc:
+            return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="phone_pull_file",
+        title="经 Type-C 拉取手机文件到沙盘任务目录",
+        description="Pull a specific file from the USB Type-C phone into `<task_dir>/inbound/` with SHA-256 verification.",
+    )
+    async def phone_pull_file(
+        remote_path: str,
+        task_dir: str,
+        serial: Optional[str] = None,
+        bundle_id: Optional[str] = None,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            target = Path(task_dir).expanduser().resolve()
+            mgr = _active_folder_mgr(workspace_root)
+            resolved_task = mgr._assert_inside_tasks_root(target)
+            pulled = await phone.pull_file(
+                remote_path=remote_path, dest_dir=resolved_task / "inbound", serial=serial, bundle_id=bundle_id
+            )
+            try:
+                mgr.record_imported_file(resolved_task, pulled.to_dict())
+            except Exception:
+                pass
+            txt = f"已拉取 `{remote_path}` -> `{pulled.local_path}` ({pulled.size_bytes} B, SHA-256: `{pulled.sha256[:16]}...`)。"
+            return _result(txt, pulled.to_dict())
+        except (USBPhoneError, TaskFolderError) as exc:
+            return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    # ------------------------------------------------------------------
+    # Module 2: Isolated Sandbox Task Folders
+    # ------------------------------------------------------------------
+    @mcp.tool(
+        name="sandbox_open_task_folder",
+        title="新建独立沙盘任务文件夹",
+        description="Create a new isolated task folder inside the configured sandbox root with `TASK.md`, `inbound/`, and `output/`.",
+    )
+    async def sandbox_open_task_folder(
+        task_name: str,
+        requirement: str,
+        phone_context: str = "",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            info = _active_folder_mgr(workspace_root).open_task_folder(
+                task_name=task_name, requirement=requirement, phone_context=phone_context
+            )
+            txt = f"已创建沙盘任务目录：`{info.folder_path}`（附件目录：`{info.inbound_path}`）"
+            return _result(txt, info.to_dict())
+        except TaskFolderError as exc:
+            return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    @mcp.tool(
+        name="sandbox_list_task_folders",
+        title="列出沙盘任务文件夹",
+        description="List isolated task folders under the sandbox directory.",
+    )
+    async def sandbox_list_task_folders(limit: int = 20, workspace_root: Optional[str] = None) -> types.CallToolResult:
+        state = await _collect_dashboard(workspace_root)
+        folders = state["task_folders"][:limit]
+        lines = [f"- `{f['name']}` [{f['status']}] -> `{f['folder_path']}`" for f in folders]
+        return _result(f"共 {len(folders)} 个沙盘任务：\n" + ("\n".join(lines) if lines else "（暂无）"), state)
+
+    @mcp.tool(
+        name="sandbox_finalize_task_folder",
+        title="固化或清理沙盘任务文件夹",
+        description="Finalize a sandbox task folder: action='commit' (write RECEIPT.json & optional rename) or action='discard' (delete).",
+    )
+    async def sandbox_finalize_task_folder(
+        task_dir: str,
+        action: str = "commit",
+        final_name: str = "",
+        summary: str = "",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            target = Path(task_dir).expanduser().resolve()
+            ws = _resolve_workspace(workspace_root)
+            sb = _resolve_sandbox_root(ws)
+            if sb is not None and str(target).startswith(str(sb) + os.sep):
+                mgr = TaskFolderManager(sb, tasks_dir_name="")
+            else:
+                mgr = TaskFolderManager(ws, tasks_dir_name="tasks")
+            res = mgr.finalize_task_folder(task_dir=target, action=action, final_name=final_name, summary=summary)
+            return _result(json.dumps(res, ensure_ascii=False, indent=2), res)
+        except TaskFolderError as exc:
+            return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    @mcp.tool(name="app_get_dashboard_state", meta=APP_ONLY_META)
+    async def app_get_dashboard_state(workspace_root: Optional[str] = None) -> types.CallToolResult:
+        return _result("ok", await _collect_dashboard(workspace_root))
+
+    return mcp
+
+
+def main() -> None:
+    ws = None
+    for arg in sys.argv[1:]:
+        if arg.startswith("--workspace="):
+            ws = Path(arg.split("=", 1)[1]).expanduser().resolve()
+    server = create_mcp_server(default_workspace_root=ws)
+    server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
