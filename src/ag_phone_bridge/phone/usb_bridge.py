@@ -154,16 +154,45 @@ CATEGORY_DEFAULT_EXTENSIONS: Dict[str, set[str]] = {
 }
 
 IOS_AFC_SEARCH_ROOTS: Dict[str, List[str]] = {
-    "wechat": ["/Downloads", "/Documents", "/DCIM"],
+    "wechat": ["/DCIM", "/Downloads", "/Documents"],
     "documents": ["/Documents", "/Downloads", "/Books"],
-    "bilibili": ["/Downloads", "/DCIM", "/Documents"],
+    "bilibili": ["/DCIM", "/Downloads", "/Documents"],
     "douyin": ["/DCIM", "/Downloads"],
-    "games": ["/Documents", "/Downloads", "/DCIM"],
+    "games": ["/DCIM", "/Documents", "/Downloads"],
     "novels": ["/Books", "/Documents", "/Downloads"],
     "downloads": ["/Downloads", "/Documents", "/Books"],
     "media": ["/DCIM"],
-    "all": ["/Downloads", "/Documents", "/DCIM", "/Books", "/"],
+    "all": ["/DCIM", "/Downloads", "/Documents", "/Books"],
 }
+
+IOS_IGNORED_DIRS = {
+    "PhotoData",
+    "AirFair",
+    "iTunes_Control",
+    "PublicStaging",
+    "CloudAssets",
+    "Mutations",
+    "Thumbnails",
+    ".MISC",
+    "Purchases",
+    "Radio",
+    "Airlock",
+    "GeneralStorage",
+}
+
+IOS_IGNORED_EXTS = {".sqlitedb", ".sqlite", ".sqlite3", ".db", ".db-wal", ".db-shm", ".plist", ".ithmb", ".log", ".tmp"}
+
+
+def _is_ios_system_junk(name: str, full_path: str) -> bool:
+    low = name.lower()
+    if low.startswith(".") or low.startswith("downloads.") and "sqlite" in low:
+        return True
+    if any(low.endswith(ext) for ext in IOS_IGNORED_EXTS) or "-wal" in low or "-shm" in low:
+        return True
+    parts = set(Path(full_path).parts)
+    if parts & IOS_IGNORED_DIRS:
+        return True
+    return False
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -553,8 +582,14 @@ class USBPhoneBridge:
         lockdown = await create_using_usbmux(serial=serial, autopair=False)
         q_lower = query.strip().lower()
 
-        async def _scan_async(service: Any, roots: List[str], b_id: Optional[str]) -> List[PhoneFileEntry]:
-            found: List[PhoneFileEntry] = []
+        async def _scan_async(
+            service: Any,
+            roots: List[str],
+            b_id: Optional[str],
+            source_label: str,
+            scan_cap: int = 200,
+        ) -> List[tuple[float, PhoneFileEntry]]:
+            found: List[tuple[float, PhoneFileEntry]] = []
             seen: set[str] = set()
             for root in roots:
                 try:
@@ -563,7 +598,7 @@ class USBPhoneBridge:
                 except Exception:
                     continue
                 queue = [(root, 0)]
-                while queue and len(found) < max_results:
+                while queue and len(found) < scan_cap:
                     cur, depth = queue.pop(0)
                     if depth > 4:
                         continue
@@ -571,8 +606,9 @@ class USBPhoneBridge:
                         names = await _maybe_await(service.listdir(cur))
                     except Exception:
                         continue
-                    for name in names:
-                        if name in {".", ".."} or name.startswith("."):
+                    # Reverse sorted dir names so newer DCIM/110APPLE buckets are visited first!
+                    for name in sorted(names, reverse=True):
+                        if name in {".", ".."} or name.startswith(".") or name in IOS_IGNORED_DIRS:
                             continue
                         full = f"{cur.rstrip('/')}/{name}" if cur != "/" else f"/{name}"
                         if full in seen:
@@ -585,25 +621,43 @@ class USBPhoneBridge:
                         if st.get("st_ifmt") == "S_IFDIR":
                             queue.append((full, depth + 1))
                             continue
+                        if _is_ios_system_junk(name, full):
+                            continue
                         if ext_filter and Path(name).suffix.lower() not in ext_filter:
                             continue
-                        if q_lower and q_lower not in name.lower() and q_lower not in full.lower():
+                        if q_lower and q_lower not in name.lower() and q_lower not in full.lower() and q_lower not in source_label.lower():
                             continue
                         size_bytes = int(st.get("st_size", 0))
-                        mtime_ns = st.get("st_mtime")
-                        mtime_str = str(mtime_ns)[:16] if mtime_ns else ""
+                        mtime_val = st.get("st_mtime")
+                        sort_ts = 0.0
+                        mtime_str = ""
+                        if hasattr(mtime_val, "timestamp"):
+                            sort_ts = float(mtime_val.timestamp())
+                            mtime_str = mtime_val.strftime("%Y-%m-%d %H:%M")
+                        elif isinstance(mtime_val, (int, float)):
+                            sort_ts = float(mtime_val) / 1e9 if mtime_val > 1e12 else float(mtime_val)
+                            try:
+                                mtime_str = datetime.fromtimestamp(sort_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+                            except Exception:
+                                mtime_str = ""
+                        elif mtime_val:
+                            mtime_str = str(mtime_val)[:16]
+                        friendly_src = "相册/截屏" if full.startswith("/DCIM") else source_label
                         found.append(
-                            PhoneFileEntry(
-                                remote_path=full,
-                                name=name,
-                                size_bytes=size_bytes,
-                                modified_hint=mtime_str,
-                                source=f"ios_app:{b_id}" if b_id else "ios_afc",
-                                category=category,
-                                bundle_id=b_id,
+                            (
+                                sort_ts,
+                                PhoneFileEntry(
+                                    remote_path=full,
+                                    name=name,
+                                    size_bytes=size_bytes,
+                                    modified_hint=mtime_str,
+                                    source=friendly_src,
+                                    category=category,
+                                    bundle_id=b_id,
+                                ),
                             )
                         )
-                        if len(found) >= max_results:
+                        if len(found) >= scan_cap:
                             break
             return found
 
@@ -611,13 +665,16 @@ class USBPhoneBridge:
             ha = await HouseArrestService.create(lockdown=lockdown, bundle_id=bundle_id, documents_only=True)
             roots = [custom_path.strip()] if custom_path and custom_path.strip() else ["/Documents", "/"]
             try:
-                return await _scan_async(ha, roots, bundle_id)
+                pairs = await _scan_async(ha, roots, bundle_id, f"App:{bundle_id}")
+                pairs.sort(key=lambda x: x[0], reverse=True)
+                return [p[1] for p in pairs[:max_results]]
             finally:
                 try:
                     await _maybe_await(ha.close())
                 except Exception:
                     pass
 
+        all_pairs: List[tuple[float, PhoneFileEntry]] = []
         afc = AfcService(lockdown=lockdown)
         if hasattr(afc, "connect"):
             try:
@@ -626,12 +683,37 @@ class USBPhoneBridge:
                 pass
         roots = [custom_path.strip()] if custom_path and custom_path.strip() else IOS_AFC_SEARCH_ROOTS.get(category, IOS_AFC_SEARCH_ROOTS["all"])
         try:
-            return await _scan_async(afc, roots, None)
+            all_pairs.extend(await _scan_async(afc, roots, None, "iPhone文件", scan_cap=120))
         finally:
             try:
                 await _maybe_await(afc.close())
             except Exception:
                 pass
+
+        # Automatically include files inside iOS File-Sharing apps for documents/games/all!
+        if not custom_path and category in {"documents", "games", "all", "novels"}:
+            try:
+                info = await self._ios_read_info(
+                    PhoneDeviceInfo(serial=serial, platform="ios", state="ready")
+                )
+                for app_item in (info.get("file_sharing_apps") or [])[:8]:
+                    if app_item.get("file_sharing") != "True":
+                        continue
+                    bid = app_item["bundle_id"]
+                    app_name = app_item.get("name") or bid
+                    try:
+                        ha = await HouseArrestService.create(lockdown=lockdown, bundle_id=bid, documents_only=True)
+                        try:
+                            all_pairs.extend(await _scan_async(ha, ["/Documents"], bid, app_name, scan_cap=30))
+                        finally:
+                            await _maybe_await(ha.close())
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+
+        all_pairs.sort(key=lambda x: x[0], reverse=True)
+        return [p[1] for p in all_pairs[:max_results]]
 
     # ------------------------------------------------------------------
     # 4. Read phone context (screen UI text / notifications / screenshot)
@@ -652,7 +734,51 @@ class USBPhoneBridge:
             if mode == "screenshot":
                 return await self._android_capture_screenshot(dev, screenshot_dest=screenshot_dest)
             raise USBPhoneError(f"Unsupported Android read_context mode: {mode}")
+
+        # iOS live screen capture via Apple CoreMediaIO (QuickTime USB protocol) + Apple Vision Chinese OCR!
+        if mode in {"screen", "screenshot"}:
+            return await self._ios_capture_screen_and_ocr(dev, screenshot_dest=screenshot_dest)
         return await self._ios_read_info(dev)
+
+    async def _ios_capture_screen_and_ocr(
+        self,
+        dev: PhoneDeviceInfo,
+        screenshot_dest: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        import tempfile
+        from ag_phone_bridge.phone.ios_screen_ocr import capture_ios_usb_screen_async, ocr_image_async
+
+        out_png = screenshot_dest
+        if out_png is None:
+            cache_dir = Path.home() / ".cache" / "antigravity-phone-bridge" / "screens"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_png = cache_dir / f"iphone_screen_{ts}.png"
+
+        cap = await capture_ios_usb_screen_async(out_png)
+        if not cap.get("ok") or not out_png.exists():
+            # Friendly actionable fallback message pointing to Back-Tap Shortcut too
+            err = cap.get("error") or "未能经 USB 获取 iPhone 实时画面"
+            raise USBPhoneError(
+                f"{err}\n提示：也可在 iPhone 安装「截屏发给Antigravity」快捷指令并绑定「轻点背面两下」，"
+                "无论是否插数据线，看微信/小说/B站时轻敲手机背面即可自动截屏并做中文 OCR 发给电脑。"
+            )
+
+        ocr = await ocr_image_async(out_png)
+        raw = out_png.read_bytes()
+        lines = list(ocr.get("lines") or [])
+        return {
+            "device": dev.to_dict(),
+            "mode": "screen_ocr",
+            "local_path": str(out_png.resolve()),
+            "width": cap.get("width"),
+            "height": cap.get("height"),
+            "size_bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "line_count": len(lines),
+            "visible_texts": lines[:250],
+            "ocr_text": str(ocr.get("text") or ""),
+        }
 
     async def _android_read_screen_text(self, dev: PhoneDeviceInfo) -> Dict[str, Any]:
         tmp_remote = "/sdcard/.vh_ui_dump.xml"

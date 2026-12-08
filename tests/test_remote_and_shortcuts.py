@@ -89,8 +89,8 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         latest = client.get("/api/remote/shortcut/latest", headers=hdrs).json()
         assert "3 点结论" in latest["spoken_report"]
 
-        # Installer page & unsigned shortcut builder test
+        # Installer page & unsigned shortcut builder test (all 4 shortcuts including Back-Tap Screen OCR!)
         assert client.get("/shortcuts?token=tok_demo_123").status_code == 200
         built = generate_all_iphone_shortcuts("http://127.0.0.1:8787", "tok_demo_123", tmp_path / "sc", sign=False)
-        assert {b.key for b in built} == {"voice", "share", "status"}
+        assert {b.key for b in built} == {"screen", "voice", "share", "status"}
         assert all(b.path.exists() and b.size_bytes > 500 for b in built)

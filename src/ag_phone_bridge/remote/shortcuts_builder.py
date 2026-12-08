@@ -281,6 +281,88 @@ def build_share_file_plist(base_url: str, token: str) -> Dict[str, Any]:
     )
 
 
+def build_screenshot_command_plist(base_url: str, token: str) -> Dict[str, Any]:
+    """Shortcut 4: Instant Screenshot (Back Tap / Action Button / Siri) -> Base64 -> Antigravity + Vision OCR."""
+    url = base_url.rstrip("/") + "/api/remote/shortcut"
+    u_shot = str(uuid.uuid4()).upper()
+    u_b64 = str(uuid.uuid4()).upper()
+    u_ask = str(uuid.uuid4()).upper()
+    u_http = str(uuid.uuid4()).upper()
+    u_val = str(uuid.uuid4()).upper()
+
+    actions = [
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.takescreenshot",
+            "WFWorkflowActionParameters": {
+                "UUID": u_shot,
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.base64encode",
+            "WFWorkflowActionParameters": {
+                "UUID": u_b64,
+                "WFEncodeMode": "Encode",
+                "WFBase64LineBreakMode": "None",
+                "WFInput": _token_attachment(_action_output_ref(u_shot, "截屏")),
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.ask",
+            "WFWorkflowActionParameters": {
+                "UUID": u_ask,
+                "WFAskActionPrompt": "想让电脑 Antigravity 对当前屏幕做什么？（可直接点完成自动解读）",
+                "WFAskActionDefaultAnswer": "请读取我当前手机屏幕上的内容并帮我整理分析",
+                "WFInputType": "Text",
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
+            "WFWorkflowActionParameters": {
+                "UUID": u_http,
+                "WFURL": url,
+                "WFHTTPMethod": "POST",
+                "WFHTTPBodyType": "JSON",
+                "ShowHeaders": True,
+                "WFHTTPHeaders": _dict_field_value([_kv_text("X-VH-Token", token)]),
+                "WFJSONValues": _dict_field_value(
+                    [
+                        _kv_text("text", _token_string_single(_action_output_ref(u_ask, "提供的输入"))),
+                        _kv_text("file_name", "iphone_screen"),
+                        _kv_text("file_ext", "png"),
+                        _kv_text("file_base64", _token_string_single(_action_output_ref(u_b64, "Base64 编码"))),
+                        _kv_text("source", "iphone_shortcut_screen"),
+                        _kv_text("model", "flash"),
+                    ]
+                ),
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
+            "WFWorkflowActionParameters": {
+                "UUID": u_val,
+                "WFDictionaryKey": "spoken_ack",
+                "WFInput": _token_attachment(_action_output_ref(u_http, "URL 的内容")),
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.speaktext",
+            "WFWorkflowActionParameters": {
+                "WFText": _token_string_single(_action_output_ref(u_val, "词典值")),
+                "WFSpeakTextLanguage": "zh-CN",
+                "WFSpeakTextWait": True,
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.notification",
+            "WFWorkflowActionParameters": {
+                "WFNotificationActionTitle": "当前屏幕已发给 Antigravity",
+                "WFNotificationActionBody": _token_string_single(_action_output_ref(u_val, "词典值")),
+            },
+        },
+    ]
+    return _base_workflow(actions, glyph=59714, color=2071128575)
+
+
 def build_check_status_plist(base_url: str, token: str) -> Dict[str, Any]:
     """Shortcut 3: Query latest Antigravity task result & read summary aloud in Bluetooth earbuds."""
     url = base_url.rstrip("/") + "/api/remote/shortcut/latest"
@@ -352,10 +434,17 @@ def generate_all_iphone_shortcuts(base_url: str, token: str, out_dir: Path, sign
     out_dir.mkdir(parents=True, exist_ok=True)
     specs = [
         (
+            "screen",
+            "截屏发给Antigravity.shortcut",
+            "截屏发给 Antigravity",
+            "看微信聊天、小说、B站或游戏时，轻点手机背面两下或按操作按钮，立刻截屏并自动做中文 OCR 发给电脑 Antigravity 处理。",
+            build_screenshot_command_plist(base_url, token),
+        ),
+        (
             "voice",
             "语音指挥Antigravity.shortcut",
             "语音指挥 Antigravity",
-            "戴着蓝牙耳机喊 Siri、按操作按钮或点桌面图标说话，直接派发给电脑上的 Antigravity 新开左侧文件夹执行，并语音回复。",
+            "戴着蓝牙耳机喊 Siri、按操作按钮或点桌面图标说话，直接派发给电脑上的 Antigravity 在独立沙盘执行，并语音回复。",
             build_voice_command_plist(base_url, token),
         ),
         (

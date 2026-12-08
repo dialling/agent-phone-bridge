@@ -145,7 +145,7 @@ const html = `<!doctype html>
     .panel { display: flex; flex-direction: column; gap: var(--space-4); }
     .panel[hidden] { display: none; }
 
-    .btn-ghost, .icon-btn, .chip {
+    .btn-primary, .btn-ghost, .icon-btn, .chip {
       appearance: none;
       font-family: var(--font-body);
       cursor: pointer;
@@ -155,6 +155,19 @@ const html = `<!doctype html>
       gap: 6px;
       transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
     }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--ink-inv);
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .btn-primary:hover { opacity: 0.9; }
+
+    .screen-actions { padding: 10px 0 8px; display: flex; gap: 8px; }
 
     .btn-ghost {
       background: transparent;
@@ -332,8 +345,17 @@ const html = `<!doctype html>
     <section class="panel" data-panel="phone">
       <div id="devices-strip" class="device-strip"></div>
 
+      <div class="toolbar">
+        <button id="btn-phone-screen" class="btn-primary">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+          <span>看当前手机屏幕（截屏+OCR）</span>
+        </button>
+        <button id="btn-phone-apps" class="btn-ghost">已装应用</button>
+        <button id="btn-phone-notif" class="btn-ghost">手机通知</button>
+      </div>
+
       <div class="chip-bar" role="group" aria-label="手机文件分类">
-        <button class="chip active" data-cat="wechat">微信</button>
+        <button class="chip active" data-cat="wechat">微信/最新</button>
         <button class="chip" data-cat="documents">文档</button>
         <button class="chip" data-cat="bilibili">哔哩哔哩</button>
         <button class="chip" data-cat="douyin">抖音</button>
@@ -344,10 +366,7 @@ const html = `<!doctype html>
       </div>
 
       <div class="toolbar">
-        <input id="phone-query" class="search-input" type="search" placeholder="筛选文件名或关键词，回车搜索" />
-        <button id="btn-phone-apps" class="btn-ghost">已装应用</button>
-        <button id="btn-phone-screen" class="btn-ghost">当前屏幕</button>
-        <button id="btn-phone-notif" class="btn-ghost">手机通知</button>
+        <input id="phone-query" class="search-input" type="search" placeholder="筛选文件名或 App 名称，回车搜索" />
       </div>
 
       <div id="phone-results" class="flat-list"></div>

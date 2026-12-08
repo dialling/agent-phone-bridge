@@ -101,3 +101,13 @@ async def test_usb_bridge_categories_bilibili_novels_and_sha256_pull(tmp_path: P
     b.connected = False
     with pytest.raises(USBPhoneError):
         await b.list_files()
+
+
+def test_ios_system_junk_filter() -> None:
+    from ag_phone_bridge.phone.usb_bridge import _is_ios_system_junk
+
+    assert _is_ios_system_junk("downloads.28.sqlitedb", "/Downloads/downloads.28.sqlitedb") is True
+    assert _is_ios_system_junk("downloads.28.sqlitedb-wal", "/Downloads/downloads.28.sqlitedb-wal") is True
+    assert _is_ios_system_junk("meta.plist", "/PhotoData/meta.plist") is True
+    assert _is_ios_system_junk("IMG_9663.HEIC", "/DCIM/109APPLE/IMG_9663.HEIC") is False
+    assert _is_ios_system_junk("合同扫描件.pdf", "/Documents/合同扫描件.pdf") is False

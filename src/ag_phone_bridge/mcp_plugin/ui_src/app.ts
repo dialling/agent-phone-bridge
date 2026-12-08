@@ -64,6 +64,7 @@ let canSendMessage = false;
 let phoneFiles: PhoneFile[] = [];
 let phoneApps: PhoneApp[] = [];
 let phoneContextText = '';
+let lastScreenCapturePath = '';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -166,14 +167,16 @@ function renderAll() {
     resBox.innerHTML = phoneFiles
       .map((f, i) => {
         const extra = f.metadata?.title ? `《${f.metadata.title}》` : '';
+        const metaParts = [f.source, f.modified_hint, formatBytes(f.size_bytes)].filter(Boolean).join('  ');
         return `
       <div class="list-row">
         <div class="list-main">
-          <span class="row-title">${escapeHtml(extra ? `${extra} ${f.name}` : f.name)}</span>
-          <span class="row-sub">${escapeHtml(f.remote_path)}</span>
+          <div class="row-head">
+            <span class="row-title">${escapeHtml(extra ? `${extra} ${f.name}` : f.name)}</span>
+          </div>
+          <span class="row-sub">${escapeHtml(metaParts)}</span>
         </div>
         <div class="row-actions">
-          <span class="row-meta">${formatBytes(f.size_bytes)}</span>
           <button class="btn-ghost btn-sm" data-pull-idx="${i}" ${canSendMessage ? '' : 'disabled'}>拉取并处理</button>
         </div>
       </div>`;
@@ -192,10 +195,22 @@ function renderAll() {
       };
     });
   } else if (phoneContextText) {
-    resBox.innerHTML = `<pre class="context-pre">${escapeHtml(phoneContextText)}</pre>`;
+    const sendScreenBtn = canSendMessage
+      ? `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 Antigravity 分析此屏幕内容</button></div>`
+      : '';
+    resBox.innerHTML = `${sendScreenBtn}<pre class="context-pre">${escapeHtml(phoneContextText)}</pre>`;
+    const sbtn = document.getElementById('btn-send-screen') as HTMLButtonElement | null;
+    if (sbtn) {
+      sbtn.onclick = () => {
+        const imgLine = lastScreenCapturePath ? `\n\n> 手机截屏原图：\`${lastScreenCapturePath}\`（可用 read_file 查看原图）` : '';
+        const prompt = `请根据我当前手机屏幕上的内容帮我整理并提取关键信息：\n\n${phoneContextText.slice(0, 2200)}${imgLine}`;
+        void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
+        setFeedback('已将手机屏幕内容发给 Antigravity', 'ok');
+      };
+    }
   } else {
     resBox.innerHTML =
-      '<div class="empty-state"><p class="empty-sub">点击上方分类标签（微信、文档、哔哩哔哩、抖音、游戏、小说）即可扫描手机对应目录。</p></div>';
+      '<div class="empty-state"><p class="empty-sub">点上方「看当前手机屏幕」可直接抓取正在查看的微信/小说/视频界面并做中文识别，或点击分类标签按最新时间浏览文件。</p></div>';
   }
 
   // Sandbox task folders list
@@ -365,18 +380,20 @@ async function init() {
   };
 
   $<HTMLButtonElement>('btn-phone-screen').onclick = async () => {
-    setFeedback('读取屏幕文字', 'warn');
+    setFeedback('正在抓取手机屏幕并做中文 OCR', 'warn');
     phoneFiles = [];
     phoneApps = [];
+    lastScreenCapturePath = '';
     const res = await app.callServerTool({ name: 'phone_read_context', arguments: { mode: 'screen' } });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
       phoneContextText = String(sc.error || '读取失败');
-      setFeedback('读取失败', 'err');
+      setFeedback('未捕获到屏幕', 'err');
     } else {
+      lastScreenCapturePath = String(sc.local_path || '');
       const lines = (sc.visible_texts as string[]) || [];
-      phoneContextText = lines.length ? lines.join('\n') : JSON.stringify(sc, null, 2);
-      setFeedback('屏幕内容已同步', 'ok');
+      phoneContextText = lines.length ? lines.join('\n') : (String(sc.ocr_text || '') || JSON.stringify(sc, null, 2));
+      setFeedback(`已提取 ${lines.length} 行屏幕文字`, 'ok');
     }
     renderAll();
   };

@@ -244,6 +244,8 @@ class RemoteAntigravityBridge:
         inbound_dir = Path(folder_info.inbound_path)
 
         staged: List[Dict[str, Any]] = []
+        ocr_blocks: List[str] = []
+        img_exts = {".png", ".jpg", ".jpeg", ".heic", ".webp"}
         for fname, content in uploaded_files or []:
             safe_name = Path(fname).name or "upload.bin"
             dest = inbound_dir / safe_name
@@ -252,23 +254,40 @@ class RemoteAntigravityBridge:
                 dest = inbound_dir / f"{dest.stem}_{idx}{dest.suffix}"
                 idx += 1
             dest.write_bytes(content)
-            rec = {
+            rec: Dict[str, Any] = {
                 "filename": dest.name,
                 "local_path": str(dest.resolve()),
                 "size_bytes": len(content),
                 "sha256": hashlib.sha256(content).hexdigest(),
             }
+            # Auto-run local Apple Vision Chinese OCR on phone screenshots/images
+            if dest.suffix.lower() in img_exts:
+                try:
+                    from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
+
+                    ocr_res = await ocr_image_async(dest)
+                    ocr_txt = str(ocr_res.get("text") or "").strip()
+                    if ocr_txt:
+                        ocr_file = dest.with_suffix(dest.suffix + ".ocr.txt")
+                        ocr_file.write_text(ocr_txt, encoding="utf-8")
+                        rec["ocr_path"] = str(ocr_file.resolve())
+                        rec["ocr_lines"] = int(ocr_res.get("line_count") or 0)
+                        ocr_blocks.append(f"### 屏幕/图片文字识别（{dest.name}）\n{ocr_txt[:2200]}")
+                except Exception:
+                    pass
             staged.append(rec)
             self.folder_mgr.record_imported_file(folder_path, rec)
 
         # Clean, human-readable prompt: user's exact words first, concise sandbox constraint at bottom
-        user_body = clean_text or "请整理并分析手机传来的附件内容。"
+        user_body = clean_text or "请整理并分析手机传来的内容。"
+        if ocr_blocks:
+            user_body = f"{user_body}\n\n" + "\n\n".join(ocr_blocks)
         meta_lines = [
             f"> 沙盘目录：`{folder_info.folder_path}`（所有文件读写仅限此目录；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）"
         ]
         if staged:
             names_joined = "、".join(f"`{f['filename']}`" for f in staged)
-            meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`）")
+            meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`，可直接用 read_file 查看原图或文件）")
         ag_prompt = f"{user_body}\n\n" + "\n".join(meta_lines)
 
         job_id = f"rjob_{secrets.token_hex(5)}"

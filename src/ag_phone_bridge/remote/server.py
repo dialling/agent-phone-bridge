@@ -407,6 +407,12 @@ def create_remote_app(
     </header>
 
     <section class="item">
+      <h2>截屏发给 Antigravity（推荐绑定「轻点背面两下」）</h2>
+      <p>在看微信聊天、小说、B站、抖音或游戏时，轻敲 iPhone 背面两下立即截屏并由电脑自动做高精度中文 OCR，让 Antigravity 直接看懂你当前屏幕。</p>
+      <a class="btn" href="/shortcuts/download/screen.shortcut?token={q_tok}&base_url={q_base}">添加「截屏发给 Antigravity」</a>
+    </section>
+
+    <section class="item">
       <h2>语音指挥 Antigravity</h2>
       <p>支持 Siri、操作按钮或蓝牙耳机免提口述中文，直接推送到电脑独立沙盘执行并朗读回复。</p>
       <a class="btn" href="/shortcuts/download/voice.shortcut?token={q_tok}&base_url={q_base}">添加「语音指挥 Antigravity」</a>
@@ -448,12 +454,13 @@ def create_remote_app(
     ) -> Response:
         if not remote_bridge.verify_token(token):
             raise HTTPException(status_code=401, detail="Invalid token")
-        if key not in {"voice", "share", "status"}:
+        if key not in {"screen", "voice", "share", "status"}:
             raise HTTPException(status_code=404, detail="Unknown shortcut key")
         effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
         sub = hashlib.sha256(f"{effective_base}|{remote_bridge.pairing_token}".encode("utf-8")).hexdigest()[:10]
         target_dir = shortcuts_dir / sub
         key_to_file = {
+            "screen": "截屏发给Antigravity.shortcut",
             "voice": "语音指挥Antigravity.shortcut",
             "share": "发送文件到Antigravity.shortcut",
             "status": "查Antigravity进度.shortcut",
