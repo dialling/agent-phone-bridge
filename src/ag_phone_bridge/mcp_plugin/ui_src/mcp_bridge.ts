@@ -164,6 +164,12 @@ export class LiteMcpApp {
     this.hostCapabilities = res?.hostCapabilities;
     this.hostContext = res?.hostContext;
     this.notify('ui/notifications/initialized', {});
+    try {
+      this.notify('ui/notifications/size-changed', {
+        width: Math.ceil(window.innerWidth || 0),
+        height: Math.ceil(document.documentElement.scrollHeight || 0),
+      });
+    } catch {}
   }
 
   callServerTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<ToolResultPayload> {

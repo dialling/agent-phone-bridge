@@ -209,6 +209,7 @@ class RemoteAntigravityBridge:
         self.public_base_url = (
             os.getenv("AG_PHONE_PUBLIC_URL") or persisted.get("public_base_url") or ""
         ).strip().rstrip("/")
+        self.registered_projects: List[Dict[str, str]] = self._normalize_projects(persisted.get("projects"))
         self.ag_client = ag_client or AntigravityClient(
             ls_address=os.getenv("ANTIGRAVITY_LS_ADDRESS") or persisted.get("ls_address"),
             csrf_token=os.getenv("ANTIGRAVITY_CSRF_TOKEN") or persisted.get("csrf_token"),
@@ -243,6 +244,8 @@ class RemoteAntigravityBridge:
         }
         if self.public_base_url:
             payload["public_base_url"] = self.public_base_url
+        if self.registered_projects:
+            payload["projects"] = self.registered_projects
         self.cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         try:
             os.chmod(self.cfg_path, 0o600)
@@ -298,6 +301,113 @@ class RemoteAntigravityBridge:
         if candidate.parent != self.sandbox_root.resolve():
             raise ValueError("文件夹必须位于独立沙盘根目录内。")
         return candidate
+
+    @staticmethod
+    def _normalize_projects(raw: Any) -> List[Dict[str, str]]:
+        out: List[Dict[str, str]] = []
+        if not isinstance(raw, list):
+            return out
+        seen: set[str] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            p_raw = str(item.get("path") or "").strip()
+            if not p_raw:
+                continue
+            p = Path(p_raw).expanduser().resolve()
+            if not p.exists() or not p.is_dir():
+                continue
+            key = str(p)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(
+                {
+                    "name": str(item.get("name") or p.name).strip() or p.name,
+                    "path": key,
+                    "project_id": str(item.get("project_id") or "").strip(),
+                    "pinned": "1" if item.get("pinned", True) else "0",
+                }
+            )
+        return out
+
+    def list_computer_projects(self, limit: int = 40) -> List[Dict[str, Any]]:
+        """List registered Antigravity projects plus auto-discovered local project directories (safe allowlist)."""
+        persisted = self._load_config()
+        registered = self._normalize_projects(persisted.get("projects")) or list(self.registered_projects)
+        self.registered_projects = registered
+
+        results: List[Dict[str, Any]] = []
+        seen: set[str] = {str(self.sandbox_root.resolve())}
+
+        for item in registered:
+            p_str = item["path"]
+            if p_str in seen:
+                continue
+            seen.add(p_str)
+            results.append(
+                {
+                    "id": f"project:{p_str}",
+                    "name": item["name"],
+                    "path": p_str,
+                    "project_id": item.get("project_id", ""),
+                    "pinned": True,
+                }
+            )
+
+        # Cross-machine auto-discovery of common workspace roots (only when not isolated in a test tmp_path)
+        home = Path.home().resolve()
+        if str(self.sandbox_root.resolve()).startswith(str(home)):
+            candidate_roots = [
+                home / "Projects",
+                home / "Workspace",
+                home / "Code",
+                home / "WeChatProjects",
+            ]
+            discovered: List[Tuple[float, Dict[str, Any]]] = []
+            for root in candidate_roots:
+                if not root.exists() or not root.is_dir():
+                    continue
+                r_str = str(root.resolve())
+                if r_str not in seen:
+                    seen.add(r_str)
+                    try:
+                        mt = root.stat().st_mtime
+                    except OSError:
+                        mt = 0.0
+                    discovered.append((mt, {"id": f"project:{r_str}", "name": root.name, "path": r_str, "project_id": "", "pinned": False}))
+                try:
+                    for child in root.iterdir():
+                        if not child.is_dir() or child.name.startswith("."):
+                            continue
+                        c_str = str(child.resolve())
+                        if c_str in seen:
+                            continue
+                        seen.add(c_str)
+                        try:
+                            mt = child.stat().st_mtime
+                        except OSError:
+                            mt = 0.0
+                        discovered.append(
+                            (mt, {"id": f"project:{c_str}", "name": child.name, "path": c_str, "project_id": "", "pinned": False})
+                        )
+                except OSError:
+                    pass
+            discovered.sort(key=lambda x: x[0], reverse=True)
+            results.extend(d[1] for d in discovered)
+
+        return results[:limit]
+
+    def _resolve_allowed_project(self, target_spec: str) -> Optional[Dict[str, Any]]:
+        """Resolve `project:<path>` strictly against the computer's allowlisted/discovered project list."""
+        raw_path = target_spec[len("project:") :].strip()
+        if not raw_path:
+            return None
+        wanted = str(Path(raw_path).expanduser().resolve())
+        for proj in self.list_computer_projects(limit=200):
+            if proj["path"] == wanted:
+                return proj
+        return None
 
     def list_work_folders(self, limit: int = 50) -> List[Dict[str, Any]]:
         """List selectable work folders inside `self.sandbox_root` (newest modified first)."""
@@ -380,7 +490,22 @@ class RemoteAntigravityBridge:
 
         short_title = self._build_short_label(task_name, clean_text)
         chosen_folder = (target_folder or "").strip()
-        if chosen_folder and chosen_folder != "__auto__":
+        explicit_project_id: Optional[str] = None
+        is_existing_project = False
+
+        if chosen_folder.startswith("project:"):
+            proj = self._resolve_allowed_project(chosen_folder)
+            if proj is None:
+                raise ValueError("所选项目文件夹不在允许的电脑项目列表中。")
+            folder_path = Path(proj["path"])
+            ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+            inbound_dir = folder_path / ".ag_phone_inbox" / ts_tag
+            folder_rel_path = proj["name"]
+            task_id = f"proj_{proj['name']}"
+            explicit_project_id = proj.get("project_id") or None
+            use_folder_manifest = False
+            is_existing_project = True
+        elif chosen_folder and chosen_folder != "__auto__":
             created = self.create_work_folder(chosen_folder)
             folder_path = Path(created["path"])
             inbound_dir = Path(created["inbound_path"])
@@ -401,6 +526,8 @@ class RemoteAntigravityBridge:
 
         staged: List[Dict[str, Any]] = []
         staged_paths: List[Path] = []
+        if uploaded_files:
+            inbound_dir.mkdir(parents=True, exist_ok=True)
         for fname, content in uploaded_files or []:
             safe_name = Path(fname).name or "upload.bin"
             dest = inbound_dir / safe_name
@@ -466,8 +593,9 @@ class RemoteAntigravityBridge:
             user_body = clean_text or "请整理并分析手机传来的内容。"
             if ocr_blocks:
                 user_body = f"{user_body}\n\n" + "\n\n".join(ocr_blocks)
+            dir_label = "目标项目目录" if is_existing_project else "独立工作目录"
             meta_lines = [
-                f"> 独立工作目录：`{folder_path}`（所有文件读写与最终回复产物请严格放在此目录内；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
+                f"> {dir_label}：`{folder_path}`（请在此目录内工作；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
                 f"> 执行策略：思考强度={THINKING_EFFORT_DIRECTIVES[effort_key]}；安全级别={SECURITY_LEVEL_DIRECTIVES[sec_key]}",
             ]
             if staged:
@@ -481,6 +609,7 @@ class RemoteAntigravityBridge:
                     title=f"📱 {short_title}",
                     model=clean_model,
                     tags=["remote-phone", source, f"effort:{effort_key}", f"security:{sec_key}"],
+                    project_id=explicit_project_id,
                 )
                 rec.conversation_id = str(conv.get("id") or "")
                 st = conv.get("state") or {}

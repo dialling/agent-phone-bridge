@@ -701,9 +701,15 @@ app.onhostcontextchanged = (ctx) => {
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 };
 
-// Immediate synchronous UI wiring before async handshake (0ms first interaction)
+// Immediate synchronous UI wiring + Frame-0 SSR boot render BEFORE async handshake (0ms paint)
 bindUI();
 switchTab('phone');
+const bootPayload = (window as unknown as { __BOOT?: DashboardState | null }).__BOOT;
+if (bootPayload && typeof bootPayload === 'object') {
+  receivedInitialResult = true;
+  applyDashboardPayload(bootPayload);
+  setFeedback('已就绪', 'ok');
+}
 
 async function init() {
   await app.connect();
@@ -715,12 +721,14 @@ async function init() {
   if (receivedInitialResult && phoneFiles.length > 0) {
     renderAll();
   }
-  // Only fall back to an explicit dashboard fetch if host didn't send tool-result
-  setTimeout(() => {
-    if (!receivedInitialResult) {
-      void refreshDashboard(true);
-    }
-  }, 120);
+  // Only fall back to an explicit dashboard fetch if neither SSR __BOOT nor host tool-result arrived
+  if (!receivedInitialResult) {
+    setTimeout(() => {
+      if (!receivedInitialResult) {
+        void refreshDashboard(true);
+      }
+    }, 120);
+  }
 }
 
 void init();

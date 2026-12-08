@@ -32,8 +32,9 @@ PANE_META: Dict[str, Any] = {
 
 APP_ONLY_META: Dict[str, Any] = {"ui": {"visibility": ["app"]}}
 
-_DEVICE_TTL_SECONDS = 3.0
-_GATEWAY_TTL_SECONDS = 4.0
+_DEVICE_TTL_SECONDS = 12.0
+_GATEWAY_TTL_SECONDS = 12.0
+_SNAPSHOT_TTL_SECONDS = 8.0
 
 
 def _resolve_workspace(workspace_root: Optional[str] = None) -> Path:
@@ -129,14 +130,17 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     phone = USBPhoneBridge()
 
-    # In-memory caches for sub-5ms panel open (SWR pattern)
+    # In-memory caches for <1ms zero-I/O panel open + SSR boot injection
     html_cache: Dict[str, Any] = {"path": "", "mtime_ns": 0, "content": ""}
     device_cache: Dict[str, Any] = {"devices": [], "ts": 0.0, "inflight": None}
     qr_cache: Dict[str, str] = {}
     gateway_cache: Dict[int, tuple[bool, float]] = {}
+    snapshot_cache: Dict[str, Any] = {"data": None, "boot_json": "null", "ts": 0.0, "inflight": None}
 
     def _get_panel_html_cached() -> str:
         override = os.getenv("AG_PHONE_PANEL_HTML", "").strip()
+        if not override and html_cache["content"]:
+            return html_cache["content"]
         path = Path(override).expanduser() if override else (Path(__file__).parent / "panel.html")
         try:
             stat = path.stat()
@@ -271,14 +275,40 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             payload["pairing"] = await _build_pairing_info(workspace_root=str(ws), allow_cached_gw=not fresh)
         return payload
 
+    def _update_snapshot_cache(payload: Dict[str, Any]) -> None:
+        safe_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+        snapshot_cache["data"] = payload
+        snapshot_cache["boot_json"] = safe_json
+        snapshot_cache["ts"] = time.monotonic()
+
+    async def _refresh_snapshot_bg(fresh_devices: bool = True) -> None:
+        inflight = snapshot_cache.get("inflight")
+        if inflight is not None and not inflight.done():
+            return
+
+        async def _run() -> None:
+            try:
+                data = await _collect_dashboard(None, fresh=fresh_devices, include_pairing=True)
+                _update_snapshot_cache(data)
+            except Exception:
+                pass
+            finally:
+                snapshot_cache["inflight"] = None
+
+        snapshot_cache["inflight"] = asyncio.create_task(_run())
+
     async def _warm_caches_bg() -> None:
         try:
             _get_panel_html_cached()
-            await asyncio.gather(
-                _refresh_devices_singleflight(),
-                _build_pairing_info(allow_cached_gw=False),
-                return_exceptions=True,
-            )
+            data = await _collect_dashboard(None, fresh=True, include_pairing=True)
+            _update_snapshot_cache(data)
+            # Keep RAM snapshot warm periodically so clicks after long idle are still 0-I/O instant
+            while True:
+                await asyncio.sleep(20.0)
+                data = await _collect_dashboard(None, fresh=True, include_pairing=True)
+                _update_snapshot_cache(data)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             pass
 
@@ -311,7 +341,11 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         meta={"ui": {"prefersBorder": False}},
     )
     def panel_html() -> str:
-        return _get_panel_html_cached()
+        tpl = _get_panel_html_cached()
+        boot = snapshot_cache.get("boot_json") or "null"
+        if "/*__BOOT__*/null" in tpl:
+            return tpl.replace("/*__BOOT__*/null", boot, 1)
+        return tpl
 
     @mcp.tool(
         name="open_phone_bridge_panel",
@@ -320,8 +354,16 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         meta=PANE_META,
     )
     async def open_phone_bridge_panel(workspace_root: Optional[str] = None) -> types.CallToolResult:
-        # Instant non-blocking SWR snapshot (<5ms); refreshes USB devices in background if stale.
-        state = await _collect_dashboard(workspace_root, fresh=False, include_pairing=True)
+        # Pure-RAM 0-I/O instant snapshot (<0.2ms); refreshes asynchronously if stale.
+        cached = snapshot_cache.get("data")
+        if cached is not None and not workspace_root:
+            if (time.monotonic() - float(snapshot_cache["ts"])) > _SNAPSHOT_TTL_SECONDS:
+                await _refresh_snapshot_bg(fresh_devices=True)
+            state = cached
+        else:
+            state = await _collect_dashboard(workspace_root, fresh=False, include_pairing=True)
+            if not workspace_root:
+                _update_snapshot_cache(state)
         summary = (
             f"已打开手机协同面板（沙盘目录：{state['sandbox_root']}，"
             f"Type-C 手机：{len(state['devices'])} 台，沙盘任务：{len(state['task_folders'])} 个）。"

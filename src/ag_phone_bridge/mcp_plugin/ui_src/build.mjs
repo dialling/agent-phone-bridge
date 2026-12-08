@@ -506,10 +506,20 @@ const html = `<!doctype html>
     </section>
   </main>
 
+  <script>window.__BOOT=/*__BOOT__*/null;</script>
   <script>${jsCode}</script>
 </body>
 </html>
 `;
 
-fs.writeFileSync(outHtml, html, 'utf8');
-console.log(`Built ${outHtml} (${html.length} bytes)`);
+// Minify CSS comments & redundant indentation outside <script> to keep panel.html ultra-small
+const [headPart, ...scriptParts] = html.split('<script>window.__BOOT=');
+const compactHead = headPart
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/<!--[\s\S]*?-->/g, '')
+  .replace(/\n\s+/g, '\n')
+  .replace(/\n{2,}/g, '\n');
+const finalHtml = compactHead + '<script>window.__BOOT=' + scriptParts.join('<script>window.__BOOT=');
+
+fs.writeFileSync(outHtml, finalHtml, 'utf8');
+console.log(`Built ${outHtml} (${finalHtml.length} bytes)`);

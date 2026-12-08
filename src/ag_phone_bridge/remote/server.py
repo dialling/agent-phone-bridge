@@ -151,6 +151,7 @@ def create_remote_app(
             "ok": True,
             "sandbox_root": str(remote_bridge.sandbox_root),
             "folders": remote_bridge.list_work_folders(limit=50),
+            "projects": remote_bridge.list_computer_projects(limit=50),
         }
 
     @app.post("/api/remote/folders")
@@ -171,6 +172,7 @@ def create_remote_app(
             "ok": True,
             "folder": folder,
             "folders": remote_bridge.list_work_folders(limit=50),
+            "projects": remote_bridge.list_computer_projects(limit=50),
         }
 
     @app.post("/api/remote/config/project")

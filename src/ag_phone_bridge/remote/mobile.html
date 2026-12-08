@@ -131,10 +131,10 @@
           <label class="field">
             <span class="field-lbl">模型类型</span>
             <select id="model-sel" onchange="onControlChange()">
+              <option value="pro">Gemini 4 Neon</option>
+              <option value="flash">Gemini 4 Carbon</option>
+              <option value="flash_lite">Gemini 4 Hydrogen</option>
               <option value="default">跟随电脑默认</option>
-              <option value="pro">Pro（强推理）</option>
-              <option value="flash">Flash（均衡）</option>
-              <option value="flash_lite">Flash Lite（轻量）</option>
               <option value="custom">自定义模型 ID…</option>
             </select>
           </label>
@@ -187,6 +187,7 @@
     let token = localStorage.getItem('vh_remote_token') || '';
     let mediaRec = null, chunks = [], recStream = null, isSending = false;
 
+    const MODEL_LABELS = { pro: 'Gemini 4 Neon', flash: 'Gemini 4 Carbon', flash_lite: 'Gemini 4 Hydrogen', default: '电脑默认模型' };
     const EFFORT_LABELS = { xhigh: '极高思考', high: '高思考', medium: '中思考', low: '低思考', off: '关闭思考' };
     const SEC_LABELS = { 'always-proceed': '极速', 'proceed-in-sandbox': '沙盘自动', 'request-review': '询问审核', strict: '严格只读' };
 
@@ -226,28 +227,45 @@
         setTimeout(() => inp.focus(), 30);
       }
     }
-    function renderFolderOptions(folders, selectName = null) {
+    function renderFolderOptions(folders, projects = [], selectValue = null) {
       const sel = document.getElementById('folder-sel');
-      const prev = selectName !== null ? selectName : (sel.value || localStorage.getItem('ag_pref_folder') || '__auto__');
-      const opts = ['<option value="__auto__">每次自动新建独立文件夹</option>'];
+      const prev = selectValue !== null ? selectValue : (sel.value || localStorage.getItem('ag_pref_folder') || '__auto__');
+      const esc = (s) => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+      const validValues = new Set(['__auto__']);
+
+      const sbOpts = ['<option value="__auto__">每次自动新建独立沙盘目录</option>'];
       for (const f of (folders || [])) {
         const n = String(f.name || '');
         if (!n) continue;
-        const safe = n.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-        opts.push(`<option value="${safe}">${safe}</option>`);
+        validValues.add(n);
+        sbOpts.push(`<option value="${esc(n)}">${esc(n)}</option>`);
       }
-      sel.innerHTML = opts.join('');
-      const hasPrev = prev === '__auto__' || (folders || []).some(f => f.name === prev);
-      sel.value = hasPrev ? prev : '__auto__';
+
+      const projOpts = [];
+      for (const p of (projects || [])) {
+        const id = String(p.id || '');
+        const label = String(p.name || '');
+        if (!id || !label) continue;
+        validValues.add(id);
+        const tag = p.pinned ? '（已开项目）' : '';
+        projOpts.push(`<option value="${esc(id)}">${esc(label)}${tag}</option>`);
+      }
+
+      let html = `<optgroup label="独立沙盘（不污染其他仓库）">${sbOpts.join('')}</optgroup>`;
+      if (projOpts.length) {
+        html += `<optgroup label="电脑已有项目文件夹">${projOpts.join('')}</optgroup>`;
+      }
+      sel.innerHTML = html;
+      sel.value = validValues.has(prev) ? prev : '__auto__';
       localStorage.setItem('ag_pref_folder', sel.value);
     }
-    async function loadFolders(selectName = null) {
+    async function loadFolders(selectValue = null) {
       if (!token) return;
       try {
         const res = await fetch(BASE + '/api/remote/folders?token=' + encodeURIComponent(token), { headers: authHeaders() });
         if (!res.ok) return;
         const data = await res.json();
-        renderFolderOptions(data.folders || [], selectName);
+        renderFolderOptions(data.folders || [], data.projects || [], selectValue);
       } catch {}
     }
     async function createNewFolder() {
@@ -265,7 +283,7 @@
         });
         const data = await res.json();
         if (res.ok && data.ok && data.folder) {
-          renderFolderOptions(data.folders || [], data.folder.name);
+          renderFolderOptions(data.folders || [], data.projects || [], data.folder.name);
           toggleNewFolderBox(false);
           st.textContent = `已创建并选中工作文件夹：${data.folder.name}`;
         } else {
@@ -542,7 +560,7 @@
           const tone = running ? 'warn' : (j.error ? 'err' : 'ok');
           const label = running ? '执行中' : (j.error ? '异常' : '已完成');
           const metaTags = [
-            j.model === 'default' ? '默认模型' : j.model,
+            MODEL_LABELS[j.model] || j.model || '电脑默认模型',
             EFFORT_LABELS[j.thinking_effort] || '',
             SEC_LABELS[j.security_level] || '',
           ].filter(Boolean).join('  ');

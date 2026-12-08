@@ -184,3 +184,25 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         assert r_tgt.status_code == 200
         assert r_tgt.json()["job"]["task_rel_path"] == "周报工作区"
         assert r_tgt.json()["job"]["task_folder"] == str((sandbox_dir / "周报工作区").resolve())
+
+        # Computer existing project folders list + allowlist dispatch + path escape block
+        ext_proj = tmp_path / "existing_app"
+        ext_proj.mkdir()
+        bridge.registered_projects = [{"name": "existing_app", "path": str(ext_proj.resolve()), "project_id": "pid_ext_1", "pinned": "1"}]
+        bridge._save_config()
+
+        r_ls2 = client.get("/api/remote/folders", headers=hdrs).json()
+        assert any(p["name"] == "existing_app" and p["project_id"] == "pid_ext_1" for p in r_ls2["projects"])
+
+        r_proj = client.post(
+            "/api/remote/dispatch",
+            headers=hdrs,
+            json={"text": "检查现有项目结构", "target_folder": f"project:{ext_proj.resolve()}", "model": "pro"},
+        )
+        assert r_proj.status_code == 200
+        assert r_proj.json()["job"]["task_folder"] == str(ext_proj.resolve())
+        assert ag.prompts[-1]["project_id"] == "pid_ext_1"
+        assert ag.prompts[-1]["model"] == "pro"
+
+        # Non-allowlisted project path must be rejected
+        assert client.post("/api/remote/dispatch", headers=hdrs, json={"text": "bad", "target_folder": "project:/etc"}).status_code == 400
