@@ -109,7 +109,7 @@ def create_remote_app(
         CORSMiddleware,
         allow_origins=["*"],
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
     app.state.bridge = remote_bridge
@@ -428,7 +428,7 @@ def create_remote_app(
 
     @app.get("/api/remote/conversations")
     async def list_remote_conversations(
-        limit: int = Query(default=30, ge=1, le=60),
+        limit: int = Query(default=50, ge=1, le=80),
         include_archived: bool = Query(default=False),
         token: Optional[str] = Query(default=None),
         authorization: Optional[str] = Header(default=None),
@@ -464,11 +464,35 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
-        body = await request.json()
-        text = str(body.get("text") or body.get("reply") or "").strip()
-        model = str(body.get("model") or "default").strip()
-        thinking_effort = str(body.get("thinking_effort") or "medium").strip()
-        security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+        ctype = (request.headers.get("content-type") or "").lower()
+        text = ""
+        model = "default"
+        thinking_effort = "medium"
+        security_level = "proceed-in-sandbox"
+        force_new = False
+        staged_files: List[Tuple[str, bytes]] = []
+
+        if "application/json" in ctype:
+            body = await request.json()
+            text = str(body.get("text") or body.get("reply") or "").strip()
+            model = str(body.get("model") or "default").strip()
+            thinking_effort = str(body.get("thinking_effort") or "medium").strip()
+            security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+            force_new = str(body.get("force_new_conversation") or "").strip().lower() in {"1", "true", "yes"}
+        else:
+            form = await request.form()
+            text = str(form.get("text") or form.get("reply") or "").strip()
+            model = str(form.get("model") or "default").strip()
+            thinking_effort = str(form.get("thinking_effort") or "medium").strip()
+            security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
+            force_new = str(form.get("force_new_conversation") or "").strip().lower() in {"1", "true", "yes"}
+            for key in ("files", "file"):
+                for item in form.getlist(key):
+                    if hasattr(item, "read"):
+                        data = await item.read()
+                        if data:
+                            staged_files.append((getattr(item, "filename", "upload.bin") or "upload.bin", data))
+
         try:
             return await remote_bridge.reply_to_conversation(
                 conv_id,
@@ -476,6 +500,8 @@ def create_remote_app(
                 model=model,
                 thinking_effort=thinking_effort,
                 security_level=security_level,
+                uploaded_files=staged_files,
+                force_new_conversation=force_new,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -483,6 +509,19 @@ def create_remote_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.delete("/api/remote/conversations/{conv_id}/queue/{reply_id}")
+    @app.post("/api/remote/conversations/{conv_id}/queue/{reply_id}/cancel")
+    async def cancel_remote_queued_reply(
+        conv_id: str,
+        reply_id: str,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        ok = remote_bridge.cancel_pending_reply(conv_id, reply_id)
+        return {"ok": ok, "reply_id": reply_id}
 
     @app.patch("/api/remote/conversations/{conv_id}")
     @app.post("/api/remote/conversations/{conv_id}/update")

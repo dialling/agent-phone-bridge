@@ -67,7 +67,19 @@ class _FakeAG(AntigravityClient):
                 "metadata": {"projectId": self.project_id, "tags": ["remote-phone"]},
                 "annotations": {"title": "正在进行的对话", "pinned": False, "archived": False},
                 "state": {"runState": "RUN_STATE_RUNNING", "summary": "运行中", "updateTime": "2026-12-08T11:40:00Z"},
-            }
+            },
+            {
+                "id": "conv_older_1",
+                "metadata": {"projectId": self.project_id, "tags": []},
+                "annotations": {"title": "较早的对话", "pinned": False, "archived": False},
+                "state": {"runState": "RUN_STATE_IDLE", "summary": "空闲", "updateTime": "2026-12-08T08:00:00Z"},
+            },
+            {
+                "id": "conv_ext_1",
+                "metadata": {"projectId": "pid_ext_1", "tags": []},
+                "annotations": {"title": "另一文件夹对话", "pinned": False, "archived": False},
+                "state": {"runState": "RUN_STATE_IDLE", "summary": "空闲", "updateTime": "2026-12-08T10:00:00Z"},
+            },
         ]
 
     async def update_conversation(self, conversation_id: str, annotations: Dict[str, Any]) -> Dict[str, Any]:
@@ -258,12 +270,21 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         # Non-allowlisted project path must be rejected
         assert client.post("/api/remote/dispatch", headers=hdrs, json={"text": "bad", "target_folder": "project:/etc"}).status_code == 400
 
-        # Live conversations list, detail, rename/pin, and reply/modify continuation
+        # Live conversations list (grouped by desktop folder, sorted chronologically by chat time)
         r_convs = client.get("/api/remote/conversations", headers=hdrs)
         assert r_convs.status_code == 200
         cdata = r_convs.json()
         assert cdata["running_count"] >= 1
         assert any(c["id"] == "conv_live_1" and c["running"] is True for c in cdata["conversations"])
+        groups = cdata["groups"]
+        assert len(groups) >= 2
+        ext_grp = next(g for g in groups if g["folder_name"] == "existing_app")
+        assert any(c["id"] == "conv_ext_1" for c in ext_grp["conversations"])
+        ext_times = [c["updated_at"] for c in ext_grp["conversations"]]
+        assert ext_times == sorted(ext_times, reverse=True)
+        sb_grp = next(g for g in groups if any(c["id"] == "conv_live_1" for c in g["conversations"]))
+        sb_ids = [c["id"] for c in sb_grp["conversations"]]
+        assert sb_ids.index("conv_live_1") < sb_ids.index("conv_older_1")
 
         r_det = client.get("/api/remote/conversations/conv_live_1", headers=hdrs)
         assert r_det.status_code == 200 and r_det.json()["conversation"]["id"] == "conv_live_1"
@@ -271,8 +292,34 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         r_upd = client.post("/api/remote/conversations/conv_live_1/update", headers=hdrs, json={"title": "改后的标题", "pinned": True})
         assert r_upd.status_code == 200 and r_upd.json()["title"] == "改后的标题" and r_upd.json()["pinned"] is True
 
-        r_rep = client.post("/api/remote/conversations/conv_live_1/reply", headers=hdrs, json={"text": "改成方案 B 执行", "model": "pro"})
-        assert r_rep.status_code == 200 and r_rep.json()["ok"] is True
-        assert "conversation://conv_live_1" in ag.prompts[-1]["prompt"]
-        assert "改成方案 B 执行" in ag.prompts[-1]["prompt"]
-        assert ag.prompts[-1]["environment_id"] == "env_1"
+        # In-session reply with file upload: MUST NOT create a new 💬 续 conversation!
+        prompts_before = len(ag.prompts)
+        r_rep = client.post(
+            "/api/remote/conversations/conv_live_1/reply",
+            headers=hdrs,
+            data={"text": "改成方案 B 执行", "model": "pro"},
+            files=[("files", ("spec.txt", b"hello attachment", "text/plain"))],
+        )
+        assert r_rep.status_code == 200
+        rep_json = r_rep.json()
+        assert rep_json["ok"] is True
+        assert rep_json["stayed_in_conversation"] is True
+        assert rep_json["conversation_id"] == "conv_live_1"
+        assert len(ag.prompts) == prompts_before  # Zero new fork conversation created!
+        assert rep_json["attachments"][0]["filename"] == "spec.txt"
+        assert Path(rep_json["attachments"][0]["local_path"]).exists()
+
+        # Simulate open aux_pane claiming & delivering via official app.sendMessage()
+        claimed = bridge.claim_pending_reply(pane_id="pane_test", bound_conv_id="conv_live_1")
+        assert claimed is not None and claimed["reply_id"] == rep_json["reply_id"]
+        assert "改成方案 B 执行" in claimed["delivery_text"]
+        assert "spec.txt" in claimed["delivery_text"]
+        bridge.ack_pending_reply(claimed["reply_id"], ok=True)
+        assert bridge.get_reply_status(claimed["reply_id"])["status"] == "delivered"
+        assert bridge.is_aux_pane_connected("conv_live_1") is True
+
+        # Queue another message and cancel it cleanly
+        q2 = bridge.enqueue_in_session_reply("conv_live_1", "临时排队消息", "临时排队消息")
+        r_can = client.post(f"/api/remote/conversations/conv_live_1/queue/{q2['reply_id']}/cancel", headers=hdrs)
+        assert r_can.status_code == 200 and r_can.json()["ok"] is True
+        assert bridge.list_pending_replies("conv_live_1") == []

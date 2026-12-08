@@ -5,6 +5,8 @@ import json
 import os
 import re
 import secrets
+import time
+import urllib.parse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +43,9 @@ class RemoteJobRecord:
     security_level: str = "proceed-in-sandbox"
     harness: str = "antigravity"
     response_file: str = ""
+    updated_at: str = ""
+    turns: List[Dict[str, Any]] = field(default_factory=list)
+    pending_queue: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -288,6 +293,9 @@ class RemoteAntigravityBridge:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.cfg_path = self.state_dir / "remote_bridge.json"
         self.jobs_path = self.state_dir / "remote_jobs.json"
+        self.reply_queue_path = self.state_dir / "in_session_replies.json"
+        self.aux_panes_path = self.state_dir / "aux_panes.json"
+        self._job_reply_locks: Dict[str, Any] = {}
 
         persisted = self._load_config()
         resolved_sandbox = sandbox_root
@@ -439,7 +447,8 @@ class RemoteAntigravityBridge:
             return {}
         try:
             raw = json.loads(self.jobs_path.read_text(encoding="utf-8"))
-            return {k: RemoteJobRecord(**v) for k, v in raw.items()}
+            valid_fields = set(RemoteJobRecord.__dataclass_fields__.keys())
+            return {k: RemoteJobRecord(**{fk: fv for fk, fv in v.items() if fk in valid_fields}) for k, v in raw.items()}
         except Exception:
             return {}
 
@@ -859,29 +868,302 @@ class RemoteAntigravityBridge:
                         pass
         return ordered
 
-    def _project_name_map(self) -> Dict[str, str]:
-        mp: Dict[str, str] = {}
+    def _load_antigravity_projects(self) -> List[Dict[str, str]]:
+        """Auto-discover Antigravity desktop project ID -> folder name & path from ~/.gemini/config/projects/*.json."""
+        # Skip scanning real ~/.gemini when running inside an isolated test tmp_path
+        home = Path.home().resolve()
+        if not str(self.sandbox_root.resolve()).startswith(str(home)):
+            return []
+        proj_dir = home / ".gemini" / "config" / "projects"
+        if not proj_dir.is_dir():
+            return []
+        found: List[Dict[str, str]] = []
+        try:
+            for fp in sorted(proj_dir.glob("*.json")):
+                try:
+                    data = json.loads(fp.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                pid = str(data.get("id") or fp.stem).strip()
+                name = str(data.get("name") or "").strip()
+                folder_path = ""
+                resources = (data.get("projectResources") or {}).get("resources") or []
+                for res in resources:
+                    if isinstance(res, dict) and res.get("folderUri"):
+                        uri = str(res["folderUri"]).strip()
+                        if uri.startswith("file://"):
+                            folder_path = urllib.parse.unquote(uri[len("file://") :])
+                            break
+                if not name and folder_path:
+                    name = Path(folder_path).name
+                if pid and (name or folder_path):
+                    found.append({"project_id": pid, "name": name or pid[:8], "path": folder_path})
+        except OSError:
+            pass
+        return found
+
+    def _project_maps(self) -> Tuple[Dict[str, str], Dict[str, str]]:
+        name_map: Dict[str, str] = {}
+        path_map: Dict[str, str] = {}
+        for item in self._load_antigravity_projects():
+            pid = item["project_id"]
+            if item["name"]:
+                name_map[pid] = item["name"]
+            if item["path"]:
+                path_map[pid] = item["path"]
         for p in self.list_computer_projects(limit=100):
             pid = str(p.get("project_id") or "").strip()
             if pid:
-                mp[pid] = str(p.get("name") or "")
-        return mp
+                if p.get("name"):
+                    name_map[pid] = str(p["name"])
+                if p.get("path"):
+                    path_map[pid] = str(p["path"])
+        return name_map, path_map
+
+    def _project_name_map(self) -> Dict[str, str]:
+        return self._project_maps()[0]
+
+    # ------------------------------------------------------------------
+    # Cross-Process In-Session Reply Queue & Live MCP Aux-Pane Registry
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _atomic_write_json(path: Path, data: Any) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + f".tmp.{secrets.token_hex(3)}")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _load_json_safe(self, path: Path, default: Any) -> Any:
+        if not path.exists():
+            return default
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return default
+
+    def register_aux_pane(self, pane_id: str, bound_conv_id: str = "", can_send: bool = True) -> Dict[str, Any]:
+        """Record a live heartbeat from an Antigravity `aux_pane` MCP App instance capable of `app.sendMessage()`."""
+        pid = (pane_id or "").strip() or "default"
+        now = time.time()
+        panes = self._load_json_safe(self.aux_panes_path, {})
+        if not isinstance(panes, dict):
+            panes = {}
+        # Prune stale panes older than 30s
+        panes = {k: v for k, v in panes.items() if isinstance(v, dict) and (now - float(v.get("ts") or 0)) < 30.0}
+        entry = {
+            "pane_id": pid,
+            "bound_conv_id": (bound_conv_id or "").strip(),
+            "can_send": bool(can_send),
+            "ts": now,
+        }
+        panes[pid] = entry
+        self._atomic_write_json(self.aux_panes_path, panes)
+        return entry
+
+    def get_connected_pane_convs(self, max_age_sec: float = 8.0) -> set[str]:
+        now = time.time()
+        panes = self._load_json_safe(self.aux_panes_path, {})
+        if not isinstance(panes, dict):
+            return set()
+        out: set[str] = set()
+        for v in panes.values():
+            if not isinstance(v, dict):
+                continue
+            if v.get("can_send") and (now - float(v.get("ts") or 0)) <= max_age_sec:
+                cid = str(v.get("bound_conv_id") or "").strip()
+                if cid:
+                    out.add(cid)
+        return out
+
+    def is_aux_pane_connected(self, conv_id: str, max_age_sec: float = 8.0) -> bool:
+        cid = (conv_id or "").strip()
+        if not cid:
+            return False
+        return cid in self.get_connected_pane_convs(max_age_sec=max_age_sec)
+
+    def _load_reply_queue(self) -> List[Dict[str, Any]]:
+        raw = self._load_json_safe(self.reply_queue_path, [])
+        return raw if isinstance(raw, list) else []
+
+    def _save_reply_queue(self, items: List[Dict[str, Any]]) -> None:
+        # Keep recent 200 items max (all queued/delivering + recent delivered/cancelled)
+        active = [x for x in items if x.get("status") in {"queued", "delivering"}]
+        history = [x for x in items if x.get("status") not in {"queued", "delivering"}][-80:]
+        self._atomic_write_json(self.reply_queue_path, history + active)
+
+    def list_pending_replies(self, conv_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        items = self._load_reply_queue()
+        now = time.time()
+        out: List[Dict[str, Any]] = []
+        changed = False
+        for it in items:
+            # Recover stuck "delivering" items after 15s
+            if it.get("status") == "delivering" and (now - float(it.get("claimed_ts") or 0)) > 15.0:
+                it["status"] = "queued"
+                changed = True
+            if it.get("status") not in {"queued", "delivering"}:
+                continue
+            if conv_id is not None and it.get("conv_id") != conv_id:
+                continue
+            out.append(it)
+        if changed:
+            self._save_reply_queue(items)
+        return out
+
+    def enqueue_in_session_reply(
+        self,
+        conv_id: str,
+        user_text: str,
+        delivery_text: str,
+        attachments: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        items = self._load_reply_queue()
+        item = {
+            "reply_id": f"rep_{secrets.token_hex(5)}",
+            "conv_id": conv_id,
+            "user_text": user_text,
+            "delivery_text": delivery_text,
+            "attachments": attachments or [],
+            "status": "queued",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_ts": time.time(),
+            "claimed_ts": 0.0,
+            "delivered_at": "",
+            "error": "",
+        }
+        items.append(item)
+        self._save_reply_queue(items)
+        return item
+
+    def claim_pending_reply(self, pane_id: str, bound_conv_id: str = "") -> Optional[Dict[str, Any]]:
+        """Atomically claim the oldest queued mobile reply matching `bound_conv_id` for `app.sendMessage()`."""
+        self.register_aux_pane(pane_id=pane_id, bound_conv_id=bound_conv_id, can_send=True)
+        cid = (bound_conv_id or "").strip()
+        if not cid:
+            return None
+        items = self._load_reply_queue()
+        now = time.time()
+        for it in items:
+            if it.get("status") == "delivering" and (now - float(it.get("claimed_ts") or 0)) > 15.0:
+                it["status"] = "queued"
+            if it.get("conv_id") == cid and it.get("status") == "queued":
+                it["status"] = "delivering"
+                it["claimed_by"] = pane_id
+                it["claimed_ts"] = now
+                self._save_reply_queue(items)
+                return dict(it)
+        return None
+
+    def ack_pending_reply(self, reply_id: str, ok: bool, error: str = "") -> Optional[Dict[str, Any]]:
+        items = self._load_reply_queue()
+        for it in items:
+            if it.get("reply_id") == reply_id:
+                if ok:
+                    it["status"] = "delivered"
+                    it["delivered_at"] = datetime.now(timezone.utc).isoformat()
+                    it["error"] = ""
+                else:
+                    it["status"] = "queued"
+                    it["error"] = str(error or "")[:240]
+                self._save_reply_queue(items)
+                return dict(it)
+        return None
+
+    def get_reply_status(self, reply_id: str) -> Optional[Dict[str, Any]]:
+        for it in self._load_reply_queue():
+            if it.get("reply_id") == reply_id:
+                return dict(it)
+        return None
+
+    def cancel_pending_reply(self, conv_id: str, reply_id: str) -> bool:
+        raw_id = (conv_id or "").strip()
+        if raw_id.startswith("job:") or raw_id in self._jobs:
+            jid = raw_id[4:] if raw_id.startswith("job:") else raw_id
+            rec = self._jobs.get(jid)
+            if rec is None:
+                return False
+            before = len(rec.pending_queue)
+            rec.pending_queue = [q for q in rec.pending_queue if q.get("reply_id") != reply_id]
+            if len(rec.pending_queue) != before:
+                self._save_jobs()
+                return True
+            return False
+
+        items = self._load_reply_queue()
+        for it in items:
+            if it.get("conv_id") == raw_id and it.get("reply_id") == reply_id and it.get("status") in {"queued", "delivering"}:
+                it["status"] = "cancelled"
+                self._save_reply_queue(items)
+                return True
+        return False
+
+    async def _stage_reply_files(
+        self,
+        target_dir: Path,
+        uploaded_files: Optional[List[Tuple[str, bytes]]],
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Stage uploaded phone images/files with SHA-256 and offline Apple Vision OCR for screenshots."""
+        import asyncio as _asyncio
+
+        staged: List[Dict[str, Any]] = []
+        ocr_blocks: List[str] = []
+        if not uploaded_files:
+            return staged, ocr_blocks
+        target_dir.mkdir(parents=True, exist_ok=True)
+        img_exts = {".png", ".jpg", ".jpeg", ".heic", ".webp"}
+        for fname, content in uploaded_files:
+            safe_name = Path(fname).name or "upload.bin"
+            dest = target_dir / safe_name
+            idx = 1
+            while dest.exists():
+                dest = target_dir / f"{dest.stem}_{idx}{dest.suffix}"
+                idx += 1
+            dest.write_bytes(content)
+            rec_file: Dict[str, Any] = {
+                "filename": dest.name,
+                "local_path": str(dest.resolve()),
+                "size_bytes": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            }
+            if dest.suffix.lower() in img_exts:
+                try:
+                    from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
+
+                    ocr_res = await _asyncio.wait_for(ocr_image_async(dest), timeout=8.0)
+                    ocr_txt = str(ocr_res.get("text") or "").strip()
+                    if ocr_txt:
+                        ocr_file = dest.with_suffix(dest.suffix + ".ocr.txt")
+                        ocr_file.write_text(ocr_txt, encoding="utf-8")
+                        rec_file["ocr_path"] = str(ocr_file.resolve())
+                        rec_file["ocr_lines"] = int(ocr_res.get("line_count") or 0)
+                        ocr_blocks.append(f"### 图片文字识别（{dest.name}）\n{ocr_txt[:2000]}")
+                except Exception:
+                    pass
+            staged.append(rec_file)
+        return staged, ocr_blocks
 
     async def list_live_conversations(
         self,
-        limit: int = 30,
+        limit: int = 50,
         include_archived: bool = False,
         brain_root: Optional[Path] = None,
     ) -> Dict[str, Any]:
-        """List active & recent conversations across Antigravity and CLI/API harnesses (running ones first)."""
-        proj_names = self._project_name_map()
+        """List active & recent conversations grouped by desktop project/folder and ordered chronologically by chat time."""
+        proj_names, proj_paths = self._project_maps()
+        connected_convs = self.get_connected_pane_convs()
+        pending_all = self.list_pending_replies()
+        pending_by_conv: Dict[str, int] = {}
+        for p_it in pending_all:
+            c_key = str(p_it.get("conv_id") or "")
+            pending_by_conv[c_key] = pending_by_conv.get(c_key, 0) + 1
+
         items: List[Dict[str, Any]] = []
         seen_ag_ids: set[str] = set()
 
         if self.ag_client.is_configured or self.ag_client._reload_from_config():
             try:
                 convs = await self.ag_client.list_conversations(
-                    page_size=min(50, max(10, limit)),
+                    page_size=min(80, max(20, limit)),
                     include_archived=include_archived,
                     all_projects=True,
                 )
@@ -893,10 +1175,18 @@ class RemoteAntigravityBridge:
                     meta = c.get("metadata") or {}
                     ann = c.get("annotations") or {}
                     st = c.get("state") or {}
-                    pid = str(meta.get("projectId") or "")
+                    pid = str(meta.get("projectId") or "").strip()
                     run_state = str(st.get("runState") or "RUN_STATE_IDLE")
                     title = str(ann.get("title") or st.get("summary") or f"对话 {cid[:8]}").strip()
                     updated_at = str(st.get("updateTime") or meta.get("createTime") or "")
+                    if not pid or pid == "outside-of-project":
+                        folder_key = "__outside__"
+                        folder_name = "独立会话"
+                        folder_path = ""
+                    else:
+                        folder_key = f"proj:{pid}"
+                        folder_name = proj_names.get(pid) or f"项目 {pid[:8]}"
+                        folder_path = proj_paths.get(pid, "")
                     items.append(
                         {
                             "id": cid,
@@ -908,25 +1198,38 @@ class RemoteAntigravityBridge:
                             "run_state": run_state,
                             "running": run_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"},
                             "project_id": pid,
-                            "project_name": proj_names.get(pid, ""),
+                            "project_name": folder_name,
+                            "folder_key": folder_key,
+                            "folder_name": folder_name,
+                            "folder_path": folder_path,
                             "pinned": bool(ann.get("pinned")),
                             "starred": bool(ann.get("starred")),
                             "archived": bool(ann.get("archived")),
                             "tags": list(ann.get("tags") or meta.get("tags") or []),
                             "updated_at": updated_at,
                             "can_annotate": True,
+                            "pane_connected": cid in connected_convs,
+                            "pending_count": pending_by_conv.get(cid, 0),
                         }
                     )
             except Exception:
                 pass
 
-        # Include non-Antigravity CLI/API harness jobs (and any Antigravity job not already listed above)
-        for j in sorted(self._jobs.values(), key=lambda x: x.created_at, reverse=True)[:limit]:
+        # Include non-Antigravity CLI/API harness jobs
+        for j in sorted(self._jobs.values(), key=lambda x: x.updated_at or x.created_at, reverse=True)[:limit]:
             if j.conversation_id and j.conversation_id in seen_ag_ids:
                 continue
             adapter = self.harness_registry.get(j.harness or "antigravity")
             h_name = adapter.short_name if adapter else (j.harness or "Agent")
             run_state = j.antigravity_run_state or "RUN_STATE_IDLE"
+            folder_label = Path(j.task_folder).name if j.task_folder else (j.task_rel_path or "独立沙盘")
+            # Match known Antigravity project folder if job ran inside one
+            matched_key = f"dir:{j.task_folder or folder_label}"
+            for pid_k, p_path in proj_paths.items():
+                if p_path and j.task_folder and str(Path(j.task_folder).resolve()) == str(Path(p_path).resolve()):
+                    matched_key = f"proj:{pid_k}"
+                    folder_label = proj_names.get(pid_k) or folder_label
+                    break
             items.append(
                 {
                     "id": f"job:{j.job_id}",
@@ -938,22 +1241,57 @@ class RemoteAntigravityBridge:
                     "run_state": run_state,
                     "running": run_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"},
                     "project_id": "",
-                    "project_name": j.task_rel_path,
+                    "project_name": folder_label,
+                    "folder_key": matched_key,
+                    "folder_name": folder_label,
+                    "folder_path": j.task_folder,
                     "pinned": False,
                     "starred": False,
                     "archived": False,
                     "tags": [j.source],
-                    "updated_at": j.created_at,
+                    "updated_at": j.updated_at or j.created_at,
                     "can_annotate": False,
+                    "pane_connected": True,
+                    "pending_count": len(j.pending_queue),
                 }
             )
 
-        items.sort(key=lambda x: (1 if x["running"] else 0, 1 if x["pinned"] else 0, x["updated_at"]), reverse=True)
-        running_count = sum(1 for x in items if x["running"])
+        # Sort chronologically by most recent chat time descending (matching desktop sidebar)
+        items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+        sliced = items[:limit]
+
+        # Build desktop-style folder groups, ordered by each folder's most recent conversation time
+        group_map: Dict[str, Dict[str, Any]] = {}
+        for it in sliced:
+            gk = str(it.get("folder_key") or "__outside__")
+            g = group_map.get(gk)
+            if g is None:
+                g = {
+                    "folder_key": gk,
+                    "folder_name": str(it.get("folder_name") or "独立会话"),
+                    "folder_path": str(it.get("folder_path") or ""),
+                    "latest_updated_at": str(it.get("updated_at") or ""),
+                    "running_count": 0,
+                    "conversations": [],
+                }
+                group_map[gk] = g
+            g["conversations"].append(it)
+            if it.get("running"):
+                g["running_count"] += 1
+            if str(it.get("updated_at") or "") > g["latest_updated_at"]:
+                g["latest_updated_at"] = str(it.get("updated_at") or "")
+
+        groups = list(group_map.values())
+        for g in groups:
+            g["conversations"].sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+        groups.sort(key=lambda g: (0 if g["folder_key"] == "__outside__" else 1, g["latest_updated_at"]), reverse=True)
+
+        running_count = sum(1 for x in sliced if x["running"])
         return {
-            "conversations": items[:limit],
+            "conversations": sliced,
+            "groups": groups,
             "running_count": running_count,
-            "total": len(items[:limit]),
+            "total": len(sliced),
         }
 
     async def get_conversation_detail(
@@ -963,7 +1301,7 @@ class RemoteAntigravityBridge:
         limit: int = 40,
         brain_root: Optional[Path] = None,
     ) -> Dict[str, Any]:
-        """Return live status, metadata, and chronological messages for an Antigravity conversation or CLI job."""
+        """Return live status, metadata, chronological messages, and pending queued replies for a conversation."""
         raw_id = (conv_id or "").strip()
         if raw_id.startswith("job:") or raw_id in self._jobs:
             jid = raw_id[4:] if raw_id.startswith("job:") else raw_id
@@ -973,15 +1311,18 @@ class RemoteAntigravityBridge:
             rec = await self.refresh_job(jid)
             adapter = self.harness_registry.get(rec.harness or "antigravity")
             msgs: List[Dict[str, Any]] = []
-            if rec.user_text:
-                msgs.append({"role": "user", "text": rec.user_text, "created_at": rec.created_at})
-            resp_txt = ""
-            if rec.response_file and Path(rec.response_file).exists():
-                resp_txt = Path(rec.response_file).read_text(encoding="utf-8", errors="replace").strip()
-            elif rec.summary or rec.error:
-                resp_txt = rec.summary or f"错误：{rec.error}"
-            if resp_txt:
-                msgs.append({"role": "assistant", "text": resp_txt[:8000], "created_at": rec.created_at})
+            if rec.turns:
+                msgs = list(rec.turns)
+            else:
+                if rec.user_text:
+                    msgs.append({"role": "user", "text": rec.user_text, "created_at": rec.created_at})
+                resp_txt = ""
+                if rec.response_file and Path(rec.response_file).exists():
+                    resp_txt = Path(rec.response_file).read_text(encoding="utf-8", errors="replace").strip()
+                elif rec.summary or rec.error:
+                    resp_txt = rec.summary or f"错误：{rec.error}"
+                if resp_txt:
+                    msgs.append({"role": "assistant", "text": resp_txt[:8000], "created_at": rec.updated_at or rec.created_at})
             return {
                 "id": f"job:{rec.job_id}",
                 "kind": "job",
@@ -997,6 +1338,8 @@ class RemoteAntigravityBridge:
                 "starred": False,
                 "archived": False,
                 "can_annotate": False,
+                "pane_connected": True,
+                "pending_replies": list(rec.pending_queue),
                 "latest_activity": "后台执行中…" if rec.antigravity_run_state == "RUN_STATE_RUNNING" else "",
                 "messages": msgs[-limit:],
             }
@@ -1009,11 +1352,12 @@ class RemoteAntigravityBridge:
         ann = conv.get("annotations") or {}
         st = conv.get("state") or {}
         pid = str(meta.get("projectId") or "")
-        proj_names = self._project_name_map()
+        proj_names, proj_paths = self._project_maps()
         run_state = str(st.get("runState") or "RUN_STATE_IDLE")
         tr = read_antigravity_transcript(raw_id, brain_root=brain_root, limit=limit)
+        cid_norm = str(conv.get("id") or raw_id)
         return {
-            "id": str(conv.get("id") or raw_id),
+            "id": cid_norm,
             "kind": "antigravity",
             "harness": "antigravity",
             "harness_name": "Antigravity",
@@ -1023,16 +1367,125 @@ class RemoteAntigravityBridge:
             "running": run_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"},
             "project_id": pid,
             "environment_id": str(meta.get("environmentId") or ""),
-            "project_name": proj_names.get(pid, ""),
+            "project_name": proj_names.get(pid, "独立会话" if pid == "outside-of-project" else ""),
+            "project_path": proj_paths.get(pid, ""),
             "pinned": bool(ann.get("pinned")),
             "starred": bool(ann.get("starred")),
             "archived": bool(ann.get("archived")),
             "tags": list(ann.get("tags") or meta.get("tags") or []),
             "updated_at": str(st.get("updateTime") or meta.get("createTime") or ""),
             "can_annotate": True,
+            "pane_connected": self.is_aux_pane_connected(cid_norm),
+            "pending_replies": self.list_pending_replies(cid_norm),
             "latest_activity": tr["latest_activity"] if run_state == "RUN_STATE_RUNNING" else "",
             "messages": tr["messages"],
         }
+
+    async def _drain_job_queue(self, job_id: str) -> None:
+        import asyncio as _asyncio
+
+        lock = self._job_reply_locks.get(job_id)
+        if lock is None:
+            lock = _asyncio.Lock()
+            self._job_reply_locks[job_id] = lock
+        if lock.locked():
+            return
+        async with lock:
+            while True:
+                rec = self._jobs.get(job_id)
+                if rec is None or not rec.pending_queue:
+                    break
+                # Wait briefly if initial dispatch is still running
+                if rec.antigravity_run_state == "RUN_STATE_RUNNING":
+                    await _asyncio.sleep(0.3)
+                    continue
+                item = rec.pending_queue.pop(0)
+                rec.antigravity_run_state = "RUN_STATE_RUNNING"
+                rec.updated_at = datetime.now(timezone.utc).isoformat()
+                if not rec.turns and rec.user_text:
+                    rec.turns.append({"role": "user", "text": rec.user_text, "created_at": rec.created_at})
+                    if rec.response_file and Path(rec.response_file).exists():
+                        rec.turns.append(
+                            {
+                                "role": "assistant",
+                                "text": Path(rec.response_file).read_text(encoding="utf-8", errors="replace").strip()[:8000],
+                                "created_at": rec.created_at,
+                            }
+                        )
+                rec.turns.append(
+                    {
+                        "role": "user",
+                        "text": item["user_text"],
+                        "created_at": item["created_at"],
+                        "attachments": item.get("attachments") or [],
+                    }
+                )
+                self._save_jobs()
+
+                adapter = self.harness_registry.get(rec.harness or "antigravity")
+                if adapter is None:
+                    rec.antigravity_run_state = "DISPATCH_FAILED"
+                    rec.error = f"未知引擎：{rec.harness}"
+                    self._save_jobs()
+                    break
+
+                folder_path = Path(rec.task_folder)
+                ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+                is_sb = str(folder_path.resolve()).startswith(str(self.sandbox_root.resolve()) + os.sep)
+                inbound_dir = (folder_path / "inbound") if is_sb else (folder_path / ".ag_phone_inbox" / ts_tag)
+                history_lines: List[str] = []
+                for t in rec.turns[-8:-1]:
+                    r_lbl = "用户" if t.get("role") == "user" else "助手"
+                    history_lines.append(f"- **{r_lbl}**：{str(t.get('text') or '')[:600]}")
+                prompt = item["delivery_text"]
+                if history_lines:
+                    prompt += "\n\n### 本会话上文\n" + "\n".join(history_lines)
+
+                req = HarnessRunRequest(
+                    prompt=prompt,
+                    short_title=rec.task_rel_path[:20],
+                    folder_path=folder_path,
+                    folder_rel_path=rec.task_rel_path,
+                    inbound_dir=inbound_dir,
+                    is_existing_project=not is_sb,
+                    model=item.get("model") or rec.model or "default",
+                    thinking_effort=item.get("thinking_effort") or rec.thinking_effort,
+                    security_level=item.get("security_level") or rec.security_level,
+                    source="mobile_reply",
+                )
+                try:
+                    self.power_mgr.notify_work_started(f"job_{job_id}")
+                except Exception:
+                    pass
+                try:
+                    res = await adapter.execute(req)
+                    rec.antigravity_run_state = res.run_state
+                    rec.response_file = res.response_file or rec.response_file
+                    rec.summary = res.summary or rec.summary
+                    rec.error = res.error
+                    reply_body = ""
+                    if res.response_file and Path(res.response_file).exists():
+                        reply_body = Path(res.response_file).read_text(encoding="utf-8", errors="replace").strip()
+                    elif res.summary or res.error:
+                        reply_body = res.summary or f"错误：{res.error}"
+                    if reply_body:
+                        rec.turns.append(
+                            {
+                                "role": "assistant",
+                                "text": reply_body[:8000],
+                                "created_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                        )
+                except Exception as exc:
+                    rec.antigravity_run_state = "DISPATCH_FAILED"
+                    rec.error = str(exc)
+                finally:
+                    rec.updated_at = datetime.now(timezone.utc).isoformat()
+                    self._save_jobs()
+                    try:
+                        self.power_mgr.notify_work_finished(f"job_{job_id}")
+                    except Exception:
+                        pass
 
     async def reply_to_conversation(
         self,
@@ -1042,99 +1495,163 @@ class RemoteAntigravityBridge:
         model: str = "default",
         thinking_effort: str = "medium",
         security_level: str = "proceed-in-sandbox",
+        uploaded_files: Optional[List[Tuple[str, bytes]]] = None,
+        wait_delivery_seconds: float = 2.6,
+        force_new_conversation: bool = False,
         brain_root: Optional[Path] = None,
     ) -> Dict[str, Any]:
-        """Reply to or modify direction of an existing Antigravity conversation or CLI harness session."""
+        """Send or queue a follow-up message (with optional images & files) directly inside the existing conversation."""
+        import asyncio as _asyncio
+
         clean_reply = (reply_text or "").strip()
-        if not clean_reply:
-            raise ValueError("回复内容不能为空。")
+        if not clean_reply and not uploaded_files:
+            raise ValueError("回复内容与附件不能同时为空。")
 
         raw_id = (conv_id or "").strip()
+        ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        # 1. CLI / API Harness job conversation: append in-place into the SAME job session (queue if running!)
         if raw_id.startswith("job:") or raw_id in self._jobs:
             jid = raw_id[4:] if raw_id.startswith("job:") else raw_id
             prev = self._jobs.get(jid)
             if prev is None:
                 raise KeyError(f"未找到任务对话：{raw_id}")
-            prev_resp = ""
-            if prev.response_file and Path(prev.response_file).exists():
-                prev_resp = Path(prev.response_file).read_text(encoding="utf-8", errors="replace").strip()[-1800:]
-            ctx_prompt = (
-                f"{clean_reply}\n\n"
-                f"> 这是对上一个任务的续聊/修改指令（原目录：`{prev.task_folder}`）。\n"
-                f"> 上一轮需求：{prev.user_text[:400]}\n"
-                + (f"> 上一轮回复摘要：{prev_resp[:1200]}" if prev_resp else "")
-            )
-            # Reuse the same sandbox folder or project path
-            target_folder = prev.task_rel_path
-            try:
-                p_res = Path(prev.task_folder).resolve()
-                if not str(p_res).startswith(str(self.sandbox_root.resolve()) + os.sep):
-                    target_folder = f"project:{p_res}"
-            except Exception:
-                pass
-            new_job = await self.dispatch_task(
-                instruction=ctx_prompt,
-                source="mobile_reply",
-                task_name=f"续：{self._build_short_label('', clean_reply)}",
-                model=model or prev.model or "default",
-                thinking_effort=thinking_effort or prev.thinking_effort,
-                security_level=security_level or prev.security_level,
-                background=True,
-                target_folder=target_folder,
-                harness=prev.harness,
-            )
+            folder_path = Path(prev.task_folder)
+            is_sb = str(folder_path.resolve()).startswith(str(self.sandbox_root.resolve()) + os.sep)
+            upload_dir = (folder_path / "inbound") if is_sb else (folder_path / ".ag_phone_inbox" / ts_tag)
+            staged, ocr_blocks = await self._stage_reply_files(upload_dir, uploaded_files)
+
+            user_visible = clean_reply or f"发送了 {len(staged)} 个文件：" + "、".join(f["filename"] for f in staged)
+            delivery_parts = [clean_reply or "请查看并处理刚上传的图片/文件。"]
+            if staged:
+                att_lines = "\n".join(f"- `{f['filename']}` -> `{f['local_path']}`" for f in staged)
+                delivery_parts.append(f"### 手机端新增附件\n{att_lines}")
+            if ocr_blocks:
+                delivery_parts.extend(ocr_blocks)
+            delivery_text = "\n\n".join(delivery_parts)
+
+            q_item = {
+                "reply_id": f"rep_{secrets.token_hex(5)}",
+                "conv_id": f"job:{prev.job_id}",
+                "user_text": user_visible,
+                "delivery_text": delivery_text,
+                "attachments": staged,
+                "model": model or prev.model or "default",
+                "thinking_effort": thinking_effort or prev.thinking_effort,
+                "security_level": security_level or prev.security_level,
+                "status": "queued",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            was_running = prev.antigravity_run_state == "RUN_STATE_RUNNING"
+            prev.pending_queue.append(q_item)
+            self._save_jobs()
+            _asyncio.create_task(self._drain_job_queue(prev.job_id))
             return {
                 "ok": True,
                 "kind": "job",
-                "new_id": f"job:{new_job.job_id}",
+                "delivery_mode": "in_session_queued" if was_running else "in_session",
+                "status": "queued" if was_running else "delivered",
+                "stayed_in_conversation": True,
+                "conversation_id": f"job:{prev.job_id}",
+                "new_id": f"job:{prev.job_id}",
                 "original_id": f"job:{prev.job_id}",
-                "title": new_job.task_rel_path,
-                "run_state": new_job.antigravity_run_state,
-                "job": new_job.to_dict(),
+                "reply_id": q_item["reply_id"],
+                "attachments": staged,
+                "run_state": "RUN_STATE_RUNNING",
             }
 
-        # Antigravity conversation: continue cleanly in the exact same projectId & environmentId with linked transcript context
+        # 2. Antigravity conversation: stage files cleanly + deliver DIRECTLY into THIS conversation (queue if running, publish if idle!)
         detail = await self.get_conversation_detail(raw_id, limit=8, brain_root=brain_root)
-        recent_lines: List[str] = []
-        for m in detail.get("messages", [])[-6:]:
-            role_lbl = "用户" if m.get("role") == "user" else "助手"
-            snippet = str(m.get("text") or "").strip().replace("\n", " ")[:360]
-            if snippet:
-                recent_lines.append(f"- **{role_lbl}**：{snippet}")
-        ctx_block = "\n".join(recent_lines)
-        orig_title = detail.get("title") or raw_id[:8]
-        effort_key = thinking_effort if thinking_effort in THINKING_EFFORT_DIRECTIVES else "medium"
-        sec_key = security_level if security_level in SECURITY_LEVEL_DIRECTIVES else "proceed-in-sandbox"
+        cid = str(detail.get("id") or raw_id)
+        proj_path = str(detail.get("project_path") or "").strip()
+        if proj_path and Path(proj_path).is_dir():
+            upload_dir = Path(proj_path) / ".ag_phone_inbox" / ts_tag
+        else:
+            upload_dir = self.sandbox_root / "_conv_uploads" / cid[:12] / ts_tag
+        staged, ocr_blocks = await self._stage_reply_files(upload_dir, uploaded_files)
 
-        prompt = (
-            f"{clean_reply}\n\n"
-            f"> 手机端续聊/修改自原对话：[{orig_title}](conversation://{raw_id})（ID: `{raw_id}`）\n"
-            f"> 请承接原对话的上下文、文件与进度继续执行；如需完整历史可直接读取该对话的 `transcript.jsonl`。\n"
-            f"> 执行策略：思考强度={THINKING_EFFORT_DIRECTIVES[effort_key]}；安全级别={SECURITY_LEVEL_DIRECTIVES[sec_key]}\n"
-            + (f"\n### 原对话最近上下文\n{ctx_block}\n" if ctx_block else "")
+        user_visible = clean_reply or f"发送了 {len(staged)} 个文件：" + "、".join(f["filename"] for f in staged)
+        delivery_parts = [clean_reply or "请查看并处理我刚从手机发来的图片/文件。"]
+        if staged:
+            att_lines = "\n".join(f"- `{f['filename']}` -> `{f['local_path']}`" for f in staged)
+            delivery_parts.append(f"### 手机端新增附件（请用 read_file 查看）\n{att_lines}")
+        if ocr_blocks:
+            delivery_parts.extend(ocr_blocks)
+        delivery_text = "\n\n".join(delivery_parts)
+
+        # Explicit opt-in only: create a separate branched conversation ONLY when caller sets force_new_conversation=True
+        if force_new_conversation:
+            orig_title = detail.get("title") or cid[:8]
+            prompt = (
+                f"{delivery_text}\n\n"
+                f"> 承接原对话：[{orig_title}](conversation://{cid})（ID: `{cid}`）\n"
+            )
+            conv = await self.ag_client.create_conversation(
+                prompt_text=prompt,
+                title=f"💬 续：{orig_title}"[:60],
+                model=model or "default",
+                tags=["remote-phone", "mobile-reply", f"reply-to:{cid}"],
+                project_id=detail.get("project_id") or None,
+                environment_id=detail.get("environment_id") or None,
+            )
+            new_cid = str(conv.get("id") or "")
+            st = conv.get("state") or {}
+            return {
+                "ok": True,
+                "kind": "antigravity",
+                "delivery_mode": "new_conversation",
+                "status": "delivered",
+                "stayed_in_conversation": False,
+                "conversation_id": new_cid,
+                "new_id": new_cid,
+                "original_id": cid,
+                "attachments": staged,
+                "run_state": str(st.get("runState") or "RUN_STATE_RUNNING"),
+            }
+
+        # Default behavior: NEVER spawn a new conversation! Enqueue for in-session delivery via official MCP App `app.sendMessage()`.
+        queued_item = self.enqueue_in_session_reply(
+            conv_id=cid,
+            user_text=user_visible,
+            delivery_text=delivery_text,
+            attachments=staged,
         )
-        new_title = f"💬 续：{orig_title}"[:60] if not orig_title.startswith("💬 续：") else orig_title[:60]
-        conv = await self.ag_client.create_conversation(
-            prompt_text=prompt,
-            title=new_title,
-            model=model or "default",
-            tags=["remote-phone", "mobile-reply", f"reply-to:{raw_id}"],
-            project_id=detail.get("project_id") or None,
-            environment_id=detail.get("environment_id") or None,
-        )
-        new_cid = str(conv.get("id") or "")
-        st = conv.get("state") or {}
         try:
-            self.power_mgr.notify_work_started(f"ag_{new_cid or raw_id}")
+            self.power_mgr.notify_work_started(f"ag_{cid}")
         except Exception:
             pass
+
+        # Wait briefly (up to wait_delivery_seconds) for the open `万物协同` aux_pane to deliver immediately via `app.sendMessage()`
+        deadline = time.monotonic() + max(0.0, float(wait_delivery_seconds))
+        delivered = False
+        while time.monotonic() < deadline:
+            cur = self.get_reply_status(queued_item["reply_id"])
+            if cur and cur.get("status") == "delivered":
+                delivered = True
+                break
+            await _asyncio.sleep(0.1)
+
+        was_running = bool(detail.get("running"))
+        pane_live = delivered or self.is_aux_pane_connected(cid)
+        if delivered:
+            msg_hint = "已加入本会话排队消息（当前轮次完成后自动执行）" if was_running else "已直接发布到当前会话"
+        else:
+            msg_hint = "已在本会话排队等待送达（在电脑该会话右侧打开「万物协同」侧栏即自动原位发送，不会另开新对话）"
         return {
             "ok": True,
             "kind": "antigravity",
-            "new_id": new_cid,
-            "original_id": raw_id,
-            "title": new_title,
-            "run_state": str(st.get("runState") or "RUN_STATE_RUNNING"),
+            "delivery_mode": "in_session" if delivered else "queued_for_pane",
+            "status": "delivered" if delivered else "queued",
+            "queued_in_running_conv": bool(delivered and was_running),
+            "stayed_in_conversation": True,
+            "pane_connected": pane_live,
+            "conversation_id": cid,
+            "new_id": cid,
+            "original_id": cid,
+            "reply_id": queued_item["reply_id"],
+            "attachments": staged,
+            "message": msg_hint,
+            "run_state": detail.get("run_state") or "RUN_STATE_RUNNING",
         }
 
     async def modify_conversation(

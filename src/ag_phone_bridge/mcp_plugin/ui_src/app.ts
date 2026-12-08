@@ -99,6 +99,7 @@ type DashboardState = {
   task_folders?: TaskFolder[];
   pairing?: PairingInfo;
   keep_awake?: KeepAwakeInfo;
+  bound_conversation_id?: string;
 };
 
 const app = new LiteMcpApp({ name: 'Antigravity Phone Bridge', version: '0.2.2' });
@@ -119,6 +120,11 @@ let phoneTelemetry: Record<string, unknown> | null = null;
 let liveActive = false;
 let livePollTimer: number | null = null;
 let liveSessionInfo: Record<string, unknown> | null = null;
+const paneId = 'pane_' + Math.random().toString(36).slice(2, 10);
+let boundConvId = '';
+let panePollTimer: number | null = null;
+let panePollBusy = false;
+let paneConvsLoaded = false;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -1166,11 +1172,110 @@ function bindUI() {
   };
 }
 
+function renderPaneBindOptions(convs: Array<{ id: string; title: string; folder_name?: string; running?: boolean }>) {
+  const bar = document.getElementById('pane-bind-bar') as HTMLDivElement | null;
+  const sel = document.getElementById('pane-conv-sel') as HTMLSelectElement | null;
+  if (!bar || !sel || !canSendMessage) return;
+  bar.hidden = false;
+  if (convs.length) {
+    sel.innerHTML = convs
+      .map((c) => {
+        const prefix = c.folder_name ? `[${c.folder_name}] ` : '';
+        return `<option value="${escapeHtml(c.id)}">${escapeHtml(prefix + c.title)}</option>`;
+      })
+      .join('');
+    if (boundConvId && convs.some((c) => c.id === boundConvId)) {
+      sel.value = boundConvId;
+    } else if (!boundConvId && convs[0]) {
+      boundConvId = convs[0].id;
+      sel.value = boundConvId;
+    }
+  }
+}
+
+async function pollInSessionReplies(loadConvs = false) {
+  if (!canSendMessage || panePollBusy) return;
+  panePollBusy = true;
+  try {
+    const res = await app.callServerTool({
+      name: 'app_pane_poll_replies',
+      arguments: {
+        pane_id: paneId,
+        bound_conv_id: boundConvId,
+        can_send: true,
+        include_conversations: loadConvs || !paneConvsLoaded,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (sc.bound_conv_id && !boundConvId) {
+      boundConvId = String(sc.bound_conv_id);
+    }
+    if (Array.isArray(sc.conversations)) {
+      paneConvsLoaded = true;
+      renderPaneBindOptions(sc.conversations as Array<{ id: string; title: string; folder_name?: string; running?: boolean }>);
+    } else if (canSendMessage) {
+      const bar = document.getElementById('pane-bind-bar') as HTMLDivElement | null;
+      if (bar) bar.hidden = false;
+    }
+    const claimed = sc.claimed as { reply_id?: string; delivery_text?: string; user_text?: string } | null;
+    if (claimed && claimed.reply_id && claimed.delivery_text) {
+      try {
+        await app.sendMessage({
+          role: 'user',
+          content: [{ type: 'text', text: claimed.delivery_text }],
+        });
+        await app.callServerTool({
+          name: 'app_pane_ack_reply',
+          arguments: {
+            reply_id: claimed.reply_id,
+            ok: true,
+            ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+          },
+        });
+        setFeedback(`已将手机消息直接送入本会话`, 'ok');
+      } catch (err) {
+        await app.callServerTool({
+          name: 'app_pane_ack_reply',
+          arguments: {
+            reply_id: claimed.reply_id,
+            ok: false,
+            error: String(err),
+            ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+          },
+        });
+      }
+    }
+  } catch {
+    // ignore transient poll hiccup
+  } finally {
+    panePollBusy = false;
+  }
+}
+
+function startPaneReplyBridge() {
+  if (!canSendMessage || panePollTimer !== null) return;
+  const sel = document.getElementById('pane-conv-sel') as HTMLSelectElement | null;
+  if (sel) {
+    sel.onchange = () => {
+      boundConvId = sel.value;
+      void pollInSessionReplies(false);
+    };
+  }
+  void pollInSessionReplies(true);
+  panePollTimer = window.setInterval(() => {
+    void pollInSessionReplies(false);
+  }, 700);
+}
+
 // Register handlers BEFORE connect so zero notifications are missed
 app.ontoolresult = (result) => {
   if (result.structuredContent) {
     receivedInitialResult = true;
     const payload = result.structuredContent as DashboardState;
+    if (payload.bound_conversation_id) {
+      boundConvId = payload.bound_conversation_id;
+    }
     applyDashboardPayload(payload);
     setFeedback('已就绪', 'ok');
     if (payload.devices_stale) {
@@ -1200,6 +1305,9 @@ async function init() {
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   const caps = app.getHostCapabilities();
   canSendMessage = Boolean((caps as Record<string, unknown> | undefined)?.message);
+  if (canSendMessage) {
+    startPaneReplyBridge();
+  }
   if (receivedInitialResult && phoneFiles.length > 0) {
     renderAll();
   }

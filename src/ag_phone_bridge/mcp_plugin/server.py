@@ -362,20 +362,30 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
     @mcp.tool(
         name="open_phone_bridge_panel",
         title="万物协同",
-        description="Open or refresh the Phone Bridge panel showing USB Type-C connected phones, pairing QR codes, and isolated sandbox task folders.",
+        description=(
+            "Open or refresh the 万物协同 (Phone Bridge) panel showing USB Type-C connected phones, pairing QR codes, "
+            "and isolated sandbox task folders. Pass `conversation_id` when opening inside a conversation to bind mobile "
+            "in-session replies directly to this conversation via app.sendMessage()."
+        ),
         meta=PANE_META,
     )
-    async def open_phone_bridge_panel(workspace_root: Optional[str] = None) -> types.CallToolResult:
+    async def open_phone_bridge_panel(
+        workspace_root: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+    ) -> types.CallToolResult:
         # Pure-RAM 0-I/O instant snapshot (<0.2ms); refreshes asynchronously if stale.
         cached = snapshot_cache.get("data")
         if cached is not None and not workspace_root:
             if (time.monotonic() - float(snapshot_cache["ts"])) > _SNAPSHOT_TTL_SECONDS:
                 await _refresh_snapshot_bg(fresh_devices=True)
-            state = cached
+            state = dict(cached)
         else:
             state = await _collect_dashboard(workspace_root, fresh=False, include_pairing=True)
             if not workspace_root:
                 _update_snapshot_cache(state)
+        bound_cid = (conversation_id or os.getenv("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+        if bound_cid:
+            state["bound_conversation_id"] = bound_cid
         summary = (
             f"已打开万物协同面板（沙盘目录：{state['sandbox_root']}，"
             f"Type-C 手机：{len(state['devices'])} 台，沙盘任务：{len(state['task_folders'])} 个）。"
@@ -1182,6 +1192,61 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             # Refresh token / AGY credentials if updated on disk
             br.ag_client._reload_from_config()
         return br
+
+    @mcp.tool(name="app_pane_poll_replies", meta=APP_ONLY_META)
+    async def app_pane_poll_replies(
+        pane_id: str,
+        bound_conv_id: str = "",
+        can_send: bool = True,
+        include_conversations: bool = False,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        """Heartbeat from an Antigravity `aux_pane` MCP App and atomically claim the next mobile reply for `app.sendMessage()`."""
+        br = _get_bridge(workspace_root)
+        cid = (bound_conv_id or "").strip()
+        conv_opts: List[Dict[str, Any]] = []
+        if include_conversations or not cid:
+            try:
+                live = await br.list_live_conversations(limit=25, include_archived=False)
+                ag_convs = [c for c in live.get("conversations", []) if c.get("kind") == "antigravity"]
+                conv_opts = [
+                    {
+                        "id": c["id"],
+                        "title": c.get("title") or c["id"][:8],
+                        "folder_name": c.get("folder_name") or "",
+                        "running": bool(c.get("running")),
+                    }
+                    for c in ag_convs[:20]
+                ]
+                if not cid and ag_convs:
+                    running = [c for c in ag_convs if c.get("running")]
+                    cid = str((running[0] if running else ag_convs[0])["id"])
+            except Exception:
+                pass
+
+        claimed = br.claim_pending_reply(pane_id=pane_id, bound_conv_id=cid) if can_send else None
+        pending_cnt = len(br.list_pending_replies(cid)) if cid else 0
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "bound_conv_id": cid,
+            "claimed": claimed,
+            "pending_count": pending_cnt,
+        }
+        if include_conversations:
+            payload["conversations"] = conv_opts
+        return _result("ok", payload)
+
+    @mcp.tool(name="app_pane_ack_reply", meta=APP_ONLY_META)
+    async def app_pane_ack_reply(
+        reply_id: str,
+        ok: bool = True,
+        error: str = "",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        """Acknowledge delivery of a mobile in-session reply after `app.sendMessage()` resolves."""
+        br = _get_bridge(workspace_root)
+        updated = br.ack_pending_reply(reply_id=reply_id, ok=ok, error=error)
+        return _result("ok", {"ok": True, "reply": updated})
 
     @mcp.tool(
         name="agent_list_harnesses",

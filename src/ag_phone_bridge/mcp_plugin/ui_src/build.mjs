@@ -557,6 +557,32 @@ const html = `<!doctype html>
     .tel-sub { font-size: 11px; color: var(--ink-2); }
     .tel-bar { height: 4px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
     .tel-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+    .pane-bind-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface-1);
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .pane-bind-bar[hidden] { display: none; }
+    .pane-bind-left { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+    .pane-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+    .pane-bind-select {
+      flex: 1;
+      min-width: 0;
+      max-width: 240px;
+      background: var(--surface-0);
+      color: var(--ink-1);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 3px 6px;
+      font-size: 11px;
+    }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -591,6 +617,14 @@ const html = `<!doctype html>
         <span id="tab-tasks-count" class="tab-count"></span>
       </button>
     </nav>
+
+    <div id="pane-bind-bar" class="pane-bind-bar" hidden>
+      <div class="pane-bind-left">
+        <span class="pane-dot" aria-hidden="true"></span>
+        <span id="pane-bind-label">手机消息直达本会话</span>
+      </div>
+      <select id="pane-conv-sel" class="pane-bind-select" aria-label="绑定接收手机回复的会话"></select>
+    </div>
 
     <div id="awake-bar" class="awake-bar" data-active="false">
       <div class="awake-main">
