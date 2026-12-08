@@ -124,7 +124,7 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
 
         # Direct builder & inline QR SVG verification
         svg = make_qr_svg("http://127.0.0.1:8787/android?token=tok_demo_123")
-        assert "<svg" in svg and "</svg>" in svg
+        assert "<svg" in svg and "</svg>" in svg and 'viewBox="0 0 ' in svg
         assert len(build_android_http_shortcuts_json("http://127.0.0.1:8787", "tok_demo_123")["variables"]) == 2
         assert "android_termux" in build_android_termux_helper("http://127.0.0.1:8787", "tok_demo_123")
 

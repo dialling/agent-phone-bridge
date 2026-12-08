@@ -202,10 +202,9 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         lan_ip = get_lan_ip()
         base = (custom_base_url.strip() or persisted_public_url or f"http://{lan_ip}:{port}").rstrip("/")
         q_tok = urllib.parse.quote(tok, safe="")
-        q_base = urllib.parse.quote(base, safe="")
 
-        iphone_url = f"{base}/shortcuts?token={q_tok}&base_url={q_base}"
-        android_url = f"{base}/android?token={q_tok}&base_url={q_base}"
+        iphone_url = f"{base}/shortcuts?token={q_tok}"
+        android_url = f"{base}/android?token={q_tok}"
         mobile_url = f"{base}/mobile?token={q_tok}"
 
         gateway_running = await _is_gateway_running(port, allow_cached=allow_cached_gw)

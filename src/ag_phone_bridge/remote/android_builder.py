@@ -10,11 +10,11 @@ from ag_phone_bridge.phone.usb_bridge import USBPhoneBridge, USBPhoneError
 
 
 def make_qr_svg(content: str) -> str:
-    """Generate a crisp, self-contained inline SVG QR code with guaranteed high contrast on dark & light themes."""
+    """Generate a crisp, responsive inline SVG QR code with viewBox and 4-module quiet zone."""
     import segno
 
     qr = segno.make(content, error="M")
-    return qr.svg_inline(scale=4, border=2, dark="#111317", light="#ffffff")
+    return qr.svg_inline(omitsize=True, border=4, dark="#111317", light="#ffffff")
 
 
 def build_android_http_shortcuts_json(base_url: str, token: str) -> Dict[str, Any]:
