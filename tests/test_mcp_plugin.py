@@ -7,7 +7,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_mcp_plugin_server_two_tab_ui_and_no_mic_tools(tmp_path: Path) -> None:
+async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path: Path) -> None:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -15,6 +15,7 @@ async def test_mcp_plugin_server_two_tab_ui_and_no_mic_tools(tmp_path: Path) -> 
     assert panel_path.exists()
     html = panel_path.read_text(encoding="utf-8")
     assert "Type-C 手机" in html
+    assert "手机配对" in html
     assert "沙盘任务" in html
     assert "开始说话" not in html  # Module 1 removed as requested
 
@@ -32,6 +33,9 @@ async def test_mcp_plugin_server_two_tab_ui_and_no_mic_tools(tmp_path: Path) -> 
             assert "phone_list_apps" in tools
             assert "phone_read_context" in tools
             assert "phone_pull_file" in tools
+            assert "phone_push_android_plugin" in tools
+            assert "app_get_pairing_info" in tools
+            assert "app_export_client_bundle" in tools
             assert "sandbox_open_task_folder" in tools
             assert "sandbox_list_task_folders" in tools
             assert "sandbox_finalize_task_folder" in tools
@@ -45,6 +49,18 @@ async def test_mcp_plugin_server_two_tab_ui_and_no_mic_tools(tmp_path: Path) -> 
 
             res = await session.read_resource("ui://phone-bridge/panel.html")
             assert "手机协同" in res.contents[0].text
+
+            pair = await session.call_tool(
+                "app_get_pairing_info",
+                {"custom_base_url": "http://100.64.0.1:8787", "workspace_root": str(tmp_path)},
+            )
+            assert pair.is_error is not True
+            sc = pair.structured_content
+            assert sc["base_url"] == "http://100.64.0.1:8787"
+            assert "/shortcuts?token=" in sc["iphone_url"]
+            assert "/android?token=" in sc["android_url"]
+            assert "<svg" in sc["iphone_qr_svg"]
+            assert "<svg" in sc["android_qr_svg"]
 
             created = await session.call_tool(
                 "sandbox_open_task_folder",

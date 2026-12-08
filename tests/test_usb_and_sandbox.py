@@ -42,11 +42,13 @@ class _MockAndroidBridge(USBPhoneBridge):
     def __init__(self, connected: bool = True) -> None:
         super().__init__(adb_path="adb")
         self.connected = connected
+        self.adb_calls: List[List[str]] = []
 
     async def _detect_ios(self):
         return []
 
     async def _run_adb(self, args: List[str], serial: Optional[str] = None, timeout: float = 15.0):
+        self.adb_calls.append(list(args))
         if not self.connected:
             return 0, b"List of devices attached\n\n", b""
         if args[:2] == ["devices", "-l"]:
@@ -111,3 +113,23 @@ def test_ios_system_junk_filter() -> None:
     assert _is_ios_system_junk("meta.plist", "/PhotoData/meta.plist") is True
     assert _is_ios_system_junk("IMG_9663.HEIC", "/DCIM/109APPLE/IMG_9663.HEIC") is False
     assert _is_ios_system_junk("合同扫描件.pdf", "/Documents/合同扫描件.pdf") is False
+
+
+@pytest.mark.asyncio
+async def test_push_android_bundle_via_adb() -> None:
+    from ag_phone_bridge.remote import push_android_bundle_via_adb
+
+    b = _MockAndroidBridge(connected=True)
+    res = await push_android_bundle_via_adb(
+        bridge=b,
+        base_url="http://192.168.1.9:8787",
+        token="tok_android_1",
+        open_browser=True,
+    )
+    assert res["ok"] is True
+    assert res["remote_dir"] == "/sdcard/Download/Antigravity"
+    assert len(res["pushed_files"]) == 2
+    assert res["opened_url"] == "http://192.168.1.9:8787/android?token=tok_android_1"
+    push_cmds = [c for c in b.adb_calls if c and c[0] == "push"]
+    assert len(push_cmds) == 2
+    assert any(c[:3] == ["shell", "am", "start"] for c in b.adb_calls)

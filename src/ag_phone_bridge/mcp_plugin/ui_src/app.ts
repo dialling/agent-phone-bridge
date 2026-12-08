@@ -48,6 +48,20 @@ type PhoneApp = {
   file_sharing?: string;
 };
 
+type PairingInfo = {
+  gateway_running: boolean;
+  base_url: string;
+  lan_ip: string;
+  port: number;
+  token: string;
+  iphone_url: string;
+  android_url: string;
+  mobile_url: string;
+  iphone_qr_svg: string;
+  android_qr_svg: string;
+  mobile_qr_svg: string;
+};
+
 type DashboardState = {
   workspace_root?: string;
   sandbox_root?: string;
@@ -55,10 +69,12 @@ type DashboardState = {
   task_folders?: TaskFolder[];
 };
 
-const app = new App({ name: 'Antigravity Phone Bridge', version: '0.1.0' }, {});
+const app = new App({ name: 'Antigravity Phone Bridge', version: '0.2.0' }, {});
 
 let state: DashboardState = {};
-let activeTab: 'phone' | 'tasks' = 'phone';
+let pairing: PairingInfo | null = null;
+let activeTab: 'phone' | 'pair' | 'tasks' = 'phone';
+let pairPlatform: 'iphone' | 'android' = 'iphone';
 let activeCategory = 'wechat';
 let canSendMessage = false;
 let phoneFiles: PhoneFile[] = [];
@@ -89,7 +105,7 @@ function setFeedback(text: string, tone: 'neutral' | 'ok' | 'warn' | 'err' = 'ne
   el.dataset.tone = tone;
 }
 
-function switchTab(tab: 'phone' | 'tasks') {
+function switchTab(tab: 'phone' | 'pair' | 'tasks') {
   activeTab = tab;
   document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
     const selected = btn.dataset.tab === tab;
@@ -99,6 +115,135 @@ function switchTab(tab: 'phone' | 'tasks') {
   document.querySelectorAll<HTMLElement>('[data-panel]').forEach((pane) => {
     pane.hidden = pane.dataset.panel !== tab;
   });
+  if (tab === 'pair' && !pairing) {
+    void loadPairingInfo();
+  }
+}
+
+function renderPairing() {
+  const box = $<HTMLDivElement>('pair-content');
+  if (!pairing) {
+    box.innerHTML = '<div class="empty-state"><p class="empty-sub">正在生成配对二维码与下载包</p></div>';
+    return;
+  }
+
+  const baseInput = $<HTMLInputElement>('pair-base-url');
+  if (!baseInput.value) baseInput.value = pairing.base_url;
+
+  const gwPill = $<HTMLSpanElement>('gw-status');
+  gwPill.textContent = pairing.gateway_running ? '远程服务运行中' : '远程服务未启动（请在终端运行 ag-phone remote）';
+  gwPill.dataset.tone = pairing.gateway_running ? 'ok' : 'warn';
+
+  document.querySelectorAll<HTMLButtonElement>('[data-os]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.os === pairPlatform);
+  });
+
+  if (pairPlatform === 'iphone') {
+    box.innerHTML = `
+      <div class="pair-grid">
+        <div class="qr-frame" aria-label="iPhone 快捷指令安装二维码">${pairing.iphone_qr_svg}</div>
+        <div class="pair-info">
+          <p class="pair-title">iPhone 快捷指令（4 个 Apple 官方签名）</p>
+          <p class="pair-desc">用 iPhone 相机扫描二维码，在 Safari 一键添加：轻点背面截屏 OCR、Siri 语音指挥、微信共享传文件、蓝牙耳机查进度。</p>
+          <code class="pair-url">${escapeHtml(pairing.iphone_url)}</code>
+          <div class="pair-actions">
+            <button id="btn-export-iphone" class="btn-primary btn-sm">导出 .shortcut 并在访达打开（隔空投送）</button>
+            <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
+          </div>
+        </div>
+      </div>`;
+    $<HTMLButtonElement>('btn-export-iphone').onclick = () => void exportClientBundle('iphone');
+    $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.iphone_url);
+  } else {
+    box.innerHTML = `
+      <div class="pair-grid">
+        <div class="qr-frame" aria-label="Android 插件安装二维码">${pairing.android_qr_svg}</div>
+        <div class="pair-info">
+          <p class="pair-title">Android 安卓手机插件（3 种方式）</p>
+          <p class="pair-desc">用安卓手机扫码即可安装免 App 桌面 PWA，或导入开源 HTTP Shortcuts 配置包（支持系统分享菜单、桌面小组件、语音朗读）及 Termux 脚本。</p>
+          <code class="pair-url">${escapeHtml(pairing.android_url)}</code>
+          <div class="pair-actions">
+            <button id="btn-push-android" class="btn-primary btn-sm">经 Type-C 一键推送到已连安卓手机</button>
+            <button id="btn-export-android" class="btn-ghost btn-sm">导出配置包并在访达打开</button>
+            <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
+          </div>
+        </div>
+      </div>`;
+    $<HTMLButtonElement>('btn-push-android').onclick = () => void pushAndroidViaUSB();
+    $<HTMLButtonElement>('btn-export-android').onclick = () => void exportClientBundle('android');
+    $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.android_url);
+  }
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    setFeedback('已复制安装链接', 'ok');
+  } catch {
+    setFeedback('请手动选中上方链接复制', 'neutral');
+  }
+}
+
+async function loadPairingInfo(customBaseUrl = '') {
+  setFeedback('正在生成二维码', 'neutral');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_get_pairing_info',
+      arguments: {
+        custom_base_url: customBaseUrl,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    if (res.structuredContent) {
+      pairing = res.structuredContent as PairingInfo;
+      renderPairing();
+      setFeedback(pairing.gateway_running ? '配对就绪' : '请启动远程网关', pairing.gateway_running ? 'ok' : 'warn');
+    }
+  } catch (err) {
+    setFeedback(`加载配对信息失败：${String(err)}`, 'err');
+  }
+}
+
+async function exportClientBundle(target: 'iphone' | 'android') {
+  setFeedback(target === 'iphone' ? '正在签发并导出 4 个 Apple 快捷指令' : '正在导出安卓快捷配置包', 'warn');
+  try {
+    const base = $<HTMLInputElement>('pair-base-url').value.trim();
+    const res = await app.callServerTool({
+      name: 'app_export_client_bundle',
+      arguments: {
+        target,
+        custom_base_url: base,
+        open_finder: true,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    setFeedback(`已导出至 ${String(sc.out_dir || '下载目录')} 并在访达打开`, 'ok');
+  } catch (err) {
+    setFeedback(`导出失败：${String(err)}`, 'err');
+  }
+}
+
+async function pushAndroidViaUSB() {
+  setFeedback('正在通过 Type-C 推送安卓快捷包', 'warn');
+  try {
+    const base = $<HTMLInputElement>('pair-base-url').value.trim();
+    const res = await app.callServerTool({
+      name: 'phone_push_android_plugin',
+      arguments: {
+        base_url: base,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.error) {
+      setFeedback(String(sc.error || '推送失败'), 'err');
+    } else {
+      setFeedback(`已推送至手机 ${String(sc.remote_dir || '/sdcard/Download/Antigravity')}`, 'ok');
+    }
+  } catch (err) {
+    setFeedback(`推送失败：${String(err)}`, 'err');
+  }
 }
 
 function renderAll() {
@@ -115,7 +260,7 @@ function renderAll() {
   const devs = state.devices || [];
   if (devs.length === 0) {
     devBox.innerHTML =
-      '<div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），再点右上角刷新。</p></div>';
+      '<div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），或切到「手机配对」扫码无线远程使用。</p></div>';
   } else {
     devBox.innerHTML = devs
       .map(
@@ -218,7 +363,7 @@ function renderAll() {
   const folders = state.task_folders || [];
   if (folders.length === 0) {
     folderBox.innerHTML =
-      '<div class="empty-state"><p class="empty-title">暂无沙盘任务目录</p><p class="empty-sub">通过 iPhone 快捷指令或手机网页远程下达任务后，会自动在独立沙盘中建立隔离目录。</p></div>';
+      '<div class="empty-state"><p class="empty-title">暂无沙盘任务目录</p><p class="empty-sub">通过 iPhone 快捷指令或安卓插件远程下达任务后，会自动在独立沙盘中建立隔离目录。</p></div>';
   } else {
     folderBox.innerHTML = folders
       .map(
@@ -293,6 +438,9 @@ async function refreshDashboard() {
       renderAll();
       setFeedback('已就绪', 'ok');
     }
+    if (activeTab === 'pair') {
+      await loadPairingInfo($<HTMLInputElement>('pair-base-url').value.trim());
+    }
   } catch (err) {
     setFeedback(`刷新失败：${String(err)}`, 'err');
   }
@@ -343,8 +491,19 @@ async function init() {
   canSendMessage = Boolean((caps as Record<string, unknown> | undefined)?.message);
 
   document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
-    btn.onclick = () => switchTab(btn.dataset.tab as 'phone' | 'tasks');
+    btn.onclick = () => switchTab(btn.dataset.tab as 'phone' | 'pair' | 'tasks');
   });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-os]').forEach((btn) => {
+    btn.onclick = () => {
+      pairPlatform = (btn.dataset.os as 'iphone' | 'android') || 'iphone';
+      renderPairing();
+    };
+  });
+
+  $<HTMLButtonElement>('btn-update-qr').onclick = () => {
+    void loadPairingInfo($<HTMLInputElement>('pair-base-url').value.trim());
+  };
 
   document.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((chip) => {
     chip.onclick = () => {

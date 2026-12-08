@@ -2,8 +2,8 @@
 
 将你的手机与运行中的 Mac **Google Antigravity** 打通的两个独立核心能力：
 
-1. **离机手机远程指挥 Antigravity**：人不在电脑边（Mac 保持开机），通过 **iPhone 快捷指令（Siri / 蓝牙耳机 / 微信共享菜单）**、**手机网页控制台** 或 **Telegram 机器人**，直接把语音、文字或文件推送到电脑上的 Antigravity，在**独立沙盘目录**中隔离执行并回传语音汇报。
-2. **Type-C 有线手机多应用数据读取**：用 Type-C 数据线连接手机与 Mac，按分类浏览并经 SHA-256 校验拉取手机中的特定文件（微信、文档、哔哩哔哩缓存与 `entry.json` 标题解析、抖音、游戏数据、小说/电子书、已装应用与 Android 屏幕/通知）。
+1. **离机手机远程指挥 Antigravity**：人不在电脑边（Mac 保持开机），通过 **iPhone 快捷指令（含轻点背面一键截屏识字 / Siri / 蓝牙耳机 / 微信共享菜单）**、**Android 安卓插件（一键导入 HTTP Shortcuts 配置包 / PWA 桌面应用与系统分享 / Termux 脚本 / Type-C 一键推送）**、**手机网页控制台** 或 **Telegram 机器人**，直接把语音、文字、截屏或文件推送到电脑上的 Antigravity，在**独立沙盘目录**中隔离执行并回传语音汇报。
+2. **Type-C 有线手机多应用数据与实时屏幕读取**：用 Type-C 数据线连接手机与 Mac，支持 **一键截取当前手机屏幕并离线中英文 OCR（iPhone CoreMediaIO + Apple Vision / Android ADB）**，并按分类过滤系统垃圾文件、经 SHA-256 校验拉取微信、文档、哔哩哔哩缓存（含 `entry.json` 标题解析）、抖音、游戏数据、小说与已装应用。
 
 ---
 
@@ -11,23 +11,25 @@
 
 ```text
 [离机远程模式]
-  iPhone 快捷指令 (Siri / 蓝牙耳机 / 微信分享)
+  iPhone 快捷指令 (轻点背面截屏 / Siri / 蓝牙耳机 / 微信分享)
+  Android 插件 (HTTP Shortcuts 一键导入 / PWA 桌面应用 / Termux / ADB 推送)
   手机浏览器 (/mobile) / Telegram Bot (5G 免穿透)
         │  HTTPS / LAN / Tailscale + Bearer Token
         ▼
   ag-phone remote (FastAPI Gateway, :8787)
         ├── 创建独立沙盘子目录 (<sandbox>/YYYYMMDD_HHMMSS_<短名>/)
-        ├── 手机附件 SHA-256 落盘 inbound/
+        ├── 手机附件 / 截屏 SHA-256 落盘 inbound/（图片自动本地 Vision OCR）
         └── 调用 Antigravity ConversationService/CreateConversation
               └── 在指定「沙盘」项目自动执行，写入 RESULT_SUMMARY.txt -> 回传手机朗读
 
-[Type-C 有线模式]
-  iPhone (usbmux / AFC / HouseArrest) | Android (ADB)
-        │  USB Type-C
+[Type-C 有线与桌面配对模式]
+  iPhone (usbmux / AFC / HouseArrest / CoreMediaIO+Vision) | Android (ADB)
+        │  USB Type-C & 局域网二维码配对
         ▼
-  Antigravity 原生 MCP 插件 (ag-phone-mcp + 侧边栏双分栏面板)
-        ├── Tab 1: Type-C 手机（微信 / 文档 / B站 / 抖音 / 游戏 / 小说 / 已装应用）
-        └── Tab 2: 沙盘任务（打开 / 固化 RECEIPT.json / 清理）
+  Antigravity 原生 MCP 插件 (ag-phone-mcp + 侧边栏三分栏面板)
+        ├── Tab 1: Type-C 手机（看当前手机屏幕 OCR / 微信 / 文档 / B站 / 抖音 / 游戏 / 小说 / 已装应用）
+        ├── Tab 2: 手机配对（iPhone & Android 实时二维码 / 导出至访达隔空投送 / 安卓 Type-C 一键推送）
+        └── Tab 3: 沙盘任务（打开 / 固化 RECEIPT.json / 清理）
 ```
 
 ---
@@ -52,9 +54,9 @@ chmod +x scripts/install_antigravity_plugin.sh
 ./scripts/install_antigravity_plugin.sh
 ```
 
-安装后在 Antigravity 左侧边栏或对话右侧 `+` 菜单即可打开 **手机协同** 面板（提供 **Type-C 手机** 与 **沙盘任务** 两个专注分栏）。
+安装后在 Antigravity 左侧边栏或对话右侧 `+` 菜单即可打开 **手机协同** 面板（提供 **Type-C 手机**、**手机配对**、**沙盘任务** 三个分栏），点击 **手机配对** 即可直接扫码给 iPhone 或 Android 安装客户端，或通过访达导出 / Type-C 一键推送。
 
-### 3. 启动手机远程遥控与 iPhone 快捷指令一键安装
+### 3. 启动手机远程遥控与 iPhone / Android 客户端安装
 
 在 Antigravity 终端内运行（自动继承 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`）：
 
@@ -65,14 +67,19 @@ chmod +x scripts/install_antigravity_plugin.sh
   --sandbox "$HOME/Projects/沙盘"
 ```
 
-启动后终端会输出 **快捷指令一键安装页**（`http://<Mac局域网IP>:8787/shortcuts?token=<Token>`）：
+启动后可直接打开 Antigravity 左侧 **手机协同 → 手机配对** 扫码，或在手机浏览器访问对应安装页：
 
-1. 在 iPhone **Safari** 打开该链接，一键安装 3 个 Apple 官方签名的 `.shortcut`：
+1. **iPhone 快捷指令**（`/shortcuts?token=<Token>`，自动 Apple 签名，4 个快捷指令一键安装）：
+   - **截屏发给 Antigravity**（推荐绑定「轻点背面两下」：微信/抖音/小说看到任何画面轻敲手机背面，瞬间截屏并离线 OCR 传进电脑沙盘）；
    - **语音指挥 Antigravity**：戴蓝牙耳机喊 Siri、按操作按钮或轻点背面说话，直接推送到电脑独立沙盘执行并朗读确认；
    - **发送文件到 Antigravity**：自动加入 iOS 共享菜单，在微信 / 相册 / 文件 / B站 / 抖音点「分享」直达电脑沙盘；
    - **查 Antigravity 进度**：随时喊 Siri 播报电脑最近任务的执行结果。
-2. **外出 5G 远程连回 Mac（任选其一）**：
-   - **Tailscale（推荐）**：手机与 Mac 各装 Tailscale，把 Mac 的 `http://100.x.x.x:8787` 填进 `/shortcuts` 页面底部一键重签 3 个快捷指令；
+2. **Android 安卓插件**（`/android?token=<Token>`，三种零门槛方式任选）：
+   - **PWA 桌面应用（免安装 APK）**：手机 Chrome 扫码打开后点「添加到主屏幕」，支持微信/相册/文件直接通过系统「分享」发送给 Antigravity；
+   - **开源 HTTP Shortcuts 一键导入包**（`antigravity-android-shortcuts.json`）：对标 iPhone 快捷指令，导入即得「语音/文字指挥」「微信分享文件」「查进度并语音朗读」3 条指令，支持桌面小组件与下拉磁贴；
+   - **Type-C 一键推送 & Termux 脚本**（`ag-android-helper.sh`）：在 Antigravity **手机配对** 页点「Type-C 一键推送到安卓手机」自动经 ADB 推送至 `/sdcard/Download/Antigravity/` 并拉起手机配置页。
+3. **外出 5G 远程连回 Mac（任选其一）**：
+   - **Tailscale（推荐）**：手机与 Mac 各装 Tailscale，把 Mac 的 `http://100.x.x.x:8787` 填进面板「自定义远程地址」或 `/shortcuts`、`/android` 页面底部一键更新二维码与重签配置包；
    - **Cloudflare Tunnel**：运行 `cloudflared tunnel --url http://127.0.0.1:8787`，将生成的 `https://*.trycloudflare.com` 填入重签；
    - **Telegram 免穿透模式**：`export TELEGRAM_BOT_TOKEN="..."` 后启动 `ag-phone remote`，外出直接给私密机器人发文字、语音条或文件。
 

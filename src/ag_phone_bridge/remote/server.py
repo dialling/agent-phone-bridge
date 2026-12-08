@@ -16,6 +16,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
 
+from ag_phone_bridge.remote.android_builder import (
+    build_android_http_shortcuts_json,
+    build_android_termux_helper,
+)
 from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
 from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
 from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts
@@ -481,6 +485,156 @@ def create_remote_app(
             content=raw,
             media_type="application/x-apple-shortcut",
             headers={"Content-Disposition": f'attachment; filename="{key}.shortcut"; filename*=UTF-8\'\'{encoded_name}'},
+        )
+
+    # ------------------------------------------------------------------
+    # Android Client Plugin & PWA Endpoints (/android, /manifest.webmanifest, /sw.js)
+    # ------------------------------------------------------------------
+    @app.get("/manifest.webmanifest")
+    async def pwa_manifest(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+    ) -> Response:
+        import json as _json
+
+        q_tok = f"?token={urllib.parse.quote(token, safe='')}" if token else ""
+        manifest = {
+            "name": "Antigravity 手机协同",
+            "short_name": "AG 协同",
+            "start_url": f"/mobile{q_tok}",
+            "display": "standalone",
+            "background_color": "#111317",
+            "theme_color": "#111317",
+            "share_target": {
+                "action": f"/api/remote/dispatch{q_tok}",
+                "method": "POST",
+                "enctype": "multipart/form-data",
+                "params": {
+                    "title": "task_name",
+                    "text": "text",
+                    "files": [{"name": "files", "accept": ["*/*"]}],
+                },
+            },
+        }
+        return Response(content=_json.dumps(manifest, ensure_ascii=False), media_type="application/manifest+json")
+
+    @app.get("/sw.js")
+    async def pwa_service_worker() -> Response:
+        js = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));"
+        return Response(content=js, media_type="application/javascript")
+
+    @app.get("/android", response_class=HTMLResponse)
+    async def android_installer_page(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        base_url: Optional[str] = Query(default=None),
+    ) -> HTMLResponse:
+        if not remote_bridge.verify_token(token):
+            raise HTTPException(status_code=401, detail="请在链接中携带有效 ?token=... 访问安卓安装页")
+        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        tok = remote_bridge.pairing_token
+        q_base = urllib.parse.quote(effective_base, safe="")
+        q_tok = urllib.parse.quote(tok, safe="")
+        html = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>安卓手机配置 · Antigravity</title>
+  <style>
+    /* hallmark v2.0.0 | scope: android-installer | theme: obsidian-studio */
+    :root {{
+      --surface-0: #111317; --surface-1: #181b21; --surface-2: #22262f;
+      --ink-1: #eceef2; --ink-2: #8e96a3; --ink-inv: #111317;
+      --line: #282d37; --accent: #eceef2; --focus-ring: #58a6ff;
+      --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      --font-code: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }}
+    *, *::before, *::after {{ box-sizing: border-box; }}
+    html, body {{ margin: 0; padding: 0; overflow-x: clip; background: var(--surface-0); color: var(--ink-1); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }}
+    main {{ max-width: 540px; margin-inline: auto; padding: 20px 16px 36px; display: flex; flex-direction: column; gap: 20px; }}
+    h1 {{ margin: 0; font-size: 20px; font-weight: 600; }}
+    h2 {{ margin: 0 0 6px; font-size: 15px; font-weight: 600; }}
+    p {{ margin: 0; font-size: 13px; color: var(--ink-2); }}
+    code {{ font-family: var(--font-code); font-size: 12px; color: var(--ink-1); background: var(--surface-2); padding: 2px 6px; border-radius: 5px; }}
+    .item {{ border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 10px; }}
+    a.btn, button {{ display: block; width: 100%; text-align: center; text-decoration: none; background: var(--accent); color: var(--ink-inv); font-weight: 600; padding: 11px 14px; border-radius: 8px; border: 1px solid transparent; font-size: 14px; cursor: pointer; font-family: var(--font-body); }}
+    a.btn-sec {{ background: var(--surface-1); color: var(--ink-1); border-color: var(--line); }}
+    input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); }}
+    a:focus-visible, button:focus-visible, input:focus-visible {{ outline: 2px solid var(--focus-ring); outline-offset: 2px; }}
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>安卓手机快捷插件配置</h1>
+      <p style="margin-top:6px">绑定电脑地址 <code>{effective_base}</code>，以下三种方式任选其一即可远程指挥电脑上的 Antigravity。</p>
+    </header>
+
+    <section class="item">
+      <h2>方式 1：免装 App · 安装桌面 PWA 应用（推荐）</h2>
+      <p>点击下方打开手机控制台，在 Chrome / Edge 菜单点「添加到主屏幕 / 安装应用」，即可生成桌面独立图标，支持语音输入、蓝牙耳机播放汇报与多文件上传。</p>
+      <a class="btn" href="/mobile?token={q_tok}">打开并安装桌面 PWA 控制台</a>
+    </section>
+
+    <section class="item">
+      <h2>方式 2：开源「HTTP Shortcuts」一键导入（对标 iPhone 快捷指令）</h2>
+      <p>安装免费开源的 <strong>HTTP Shortcuts</strong>（支持微信/相册/文件「系统分享菜单」、桌面小组件、下拉控制中心磁贴与语音朗读），下载下方配置包后在 App 内「导入 / 导出 → 从文件导入」即可自动装好 3 条快捷指令。</p>
+      <a class="btn" href="/android/download/antigravity-android-shortcuts.json?token={q_tok}&base_url={q_base}">下载安卓快捷指令配置包 (.json)</a>
+      <a class="btn btn-sec" href="https://http-shortcuts.rmy.ch/" target="_blank" rel="noopener">获取开源 HTTP Shortcuts App (F-Droid / Play)</a>
+    </section>
+
+    <section class="item">
+      <h2>方式 3：Termux 命令行脚本（进阶用户）</h2>
+      <p>已配好电脑地址与密钥，在 Termux 中可直接执行 <code>bash ag-android-helper.sh say "指令"</code> 或 <code>send 文件路径</code>。</p>
+      <a class="btn btn-sec" href="/android/download/ag-android-helper.sh?token={q_tok}&base_url={q_base}">下载 Termux 伴侣脚本 (.sh)</a>
+    </section>
+
+    <section class="item">
+      <h2>切换外网远程地址（Tailscale 或 Cloudflare）</h2>
+      <form method="get" action="/android" style="display:flex;flex-direction:column;gap:8px">
+        <input type="hidden" name="token" value="{tok}" />
+        <input name="base_url" value="{effective_base}" placeholder="http://100.x.x.x:8787 或 https://xxx.trycloudflare.com" />
+        <button type="submit">按新地址重新生成配置包</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>"""
+        return HTMLResponse(html)
+
+    @app.get("/android/download/antigravity-android-shortcuts.json")
+    async def download_android_shortcuts(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        base_url: Optional[str] = Query(default=None),
+    ) -> Response:
+        import json as _json
+
+        if not remote_bridge.verify_token(token):
+            raise HTTPException(status_code=401, detail="Invalid token")
+        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        payload = build_android_http_shortcuts_json(effective_base, remote_bridge.pairing_token)
+        return Response(
+            content=_json.dumps(payload, ensure_ascii=False, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="antigravity-android-shortcuts.json"'},
+        )
+
+    @app.get("/android/download/ag-android-helper.sh")
+    async def download_android_termux(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        base_url: Optional[str] = Query(default=None),
+    ) -> Response:
+        if not remote_bridge.verify_token(token):
+            raise HTTPException(status_code=401, detail="Invalid token")
+        effective_base = (base_url or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        script = build_android_termux_helper(effective_base, remote_bridge.pairing_token)
+        return Response(
+            content=script,
+            media_type="text/x-shellscript",
+            headers={"Content-Disposition": 'attachment; filename="ag-android-helper.sh"'},
         )
 
     return app

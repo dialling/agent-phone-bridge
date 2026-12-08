@@ -11,6 +11,15 @@ from mcp import types
 from mcp.server.mcpserver import MCPServer
 
 from ag_phone_bridge.phone import USBPhoneBridge, USBPhoneError
+from ag_phone_bridge.remote import (
+    RemoteAntigravityBridge,
+    build_android_http_shortcuts_json,
+    build_android_termux_helper,
+    generate_all_iphone_shortcuts,
+    make_qr_svg,
+    push_android_bundle_via_adb,
+)
+from ag_phone_bridge.remote.server import get_lan_ip
 from ag_phone_bridge.sandbox import TaskFolderError, TaskFolderManager
 
 APP_URI = "ui://phone-bridge/panel.html"
@@ -314,9 +323,126 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         except TaskFolderError as exc:
             return _result(str(exc), {"error": str(exc)}, is_error=True)
 
+    @mcp.tool(
+        name="phone_push_android_plugin",
+        title="经 Type-C 一键安装安卓手机快捷配置包",
+        description=(
+            "Push pre-configured Android HTTP Shortcuts JSON (`antigravity-android-shortcuts.json`) and Termux helper "
+            "(`ag-android-helper.sh`) to `/sdcard/Download/Antigravity/` over USB Type-C ADB and open the setup page on Android."
+        ),
+    )
+    async def phone_push_android_plugin(
+        base_url: str = "",
+        serial: Optional[str] = None,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        try:
+            info = await _build_pairing_info(workspace_root=workspace_root, custom_base_url=base_url)
+            res = await push_android_bundle_via_adb(
+                bridge=phone,
+                base_url=info["base_url"],
+                token=info["token"],
+                serial=serial,
+                open_browser=True,
+            )
+            txt = (
+                f"已通过 Type-C 推送安卓插件包至手机 `{res['remote_dir']}` "
+                f"（包含 HTTP Shortcuts 一键导入 JSON 与 Termux 脚本），并已在手机浏览器打开配置页。"
+            )
+            return _result(txt, res)
+        except USBPhoneError as exc:
+            return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    async def _build_pairing_info(
+        workspace_root: Optional[str] = None,
+        custom_base_url: str = "",
+        port: int = 8787,
+    ) -> Dict[str, Any]:
+        import urllib.parse
+
+        import httpx
+
+        ws = _resolve_workspace(workspace_root)
+        bridge = RemoteAntigravityBridge(workspace_root=ws)
+        tok = bridge.pairing_token
+        lan_ip = get_lan_ip()
+        base = (custom_base_url.strip() or f"http://{lan_ip}:{port}").rstrip("/")
+        q_tok = urllib.parse.quote(tok, safe="")
+        q_base = urllib.parse.quote(base, safe="")
+
+        iphone_url = f"{base}/shortcuts?token={q_tok}&base_url={q_base}"
+        android_url = f"{base}/android?token={q_tok}&base_url={q_base}"
+        mobile_url = f"{base}/mobile?token={q_tok}"
+
+        gateway_running = False
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                r = await client.get(f"http://127.0.0.1:{port}/api/remote/health", headers={"X-VH-Token": tok})
+                gateway_running = r.status_code == 200
+        except Exception:
+            gateway_running = False
+
+        return {
+            "gateway_running": gateway_running,
+            "base_url": base,
+            "lan_ip": lan_ip,
+            "port": port,
+            "token": tok,
+            "iphone_url": iphone_url,
+            "android_url": android_url,
+            "mobile_url": mobile_url,
+            "iphone_qr_svg": make_qr_svg(iphone_url),
+            "android_qr_svg": make_qr_svg(android_url),
+            "mobile_qr_svg": make_qr_svg(mobile_url),
+        }
+
     @mcp.tool(name="app_get_dashboard_state", meta=APP_ONLY_META)
     async def app_get_dashboard_state(workspace_root: Optional[str] = None) -> types.CallToolResult:
         return _result("ok", await _collect_dashboard(workspace_root))
+
+    @mcp.tool(name="app_get_pairing_info", meta=APP_ONLY_META)
+    async def app_get_pairing_info(
+        custom_base_url: str = "",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        info = await _build_pairing_info(workspace_root=workspace_root, custom_base_url=custom_base_url)
+        return _result("ok", info)
+
+    @mcp.tool(name="app_export_client_bundle", meta=APP_ONLY_META)
+    async def app_export_client_bundle(
+        target: str = "iphone",
+        custom_base_url: str = "",
+        open_finder: bool = True,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        import asyncio
+        import shutil
+        import subprocess
+
+        info = await _build_pairing_info(workspace_root=workspace_root, custom_base_url=custom_base_url)
+        downloads = Path.home() / "Downloads"
+        if target == "android":
+            out_dir = downloads / "Antigravity-Android-Plugin"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            p_json = out_dir / "antigravity-android-shortcuts.json"
+            p_sh = out_dir / "ag-android-helper.sh"
+            p_json.write_text(
+                json.dumps(build_android_http_shortcuts_json(info["base_url"], info["token"]), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            p_sh.write_text(build_android_termux_helper(info["base_url"], info["token"]), encoding="utf-8")
+            files = [str(p_json), str(p_sh)]
+        else:
+            out_dir = downloads / "Antigravity-iPhone-Shortcuts"
+            built = await asyncio.to_thread(
+                generate_all_iphone_shortcuts, info["base_url"], info["token"], out_dir, True
+            )
+            files = [str(it.path) for it in built]
+
+        if open_finder and shutil.which("open"):
+            subprocess.Popen(["open", str(out_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        return _result(f"已导出至 {out_dir}", {"ok": True, "target": target, "out_dir": str(out_dir), "files": files})
 
     return mcp
 

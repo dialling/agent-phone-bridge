@@ -10,8 +10,11 @@ from fastapi.testclient import TestClient
 from ag_phone_bridge.remote import (
     AntigravityClient,
     RemoteAntigravityBridge,
+    build_android_http_shortcuts_json,
+    build_android_termux_helper,
     create_remote_app,
     generate_all_iphone_shortcuts,
+    make_qr_svg,
 )
 
 
@@ -94,3 +97,33 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         built = generate_all_iphone_shortcuts("http://127.0.0.1:8787", "tok_demo_123", tmp_path / "sc", sign=False)
         assert {b.key for b in built} == {"screen", "voice", "share", "status"}
         assert all(b.path.exists() and b.size_bytes > 500 for b in built)
+
+        # Android plugin routes: /android setup page, HTTP Shortcuts JSON, Termux helper, PWA manifest & sw.js
+        r_and = client.get("/android?token=tok_demo_123")
+        assert r_and.status_code == 200
+        assert "HTTP Shortcuts" in r_and.text and "PWA" in r_and.text
+
+        r_json = client.get("/android/download/antigravity-android-shortcuts.json?token=tok_demo_123&base_url=https://demo.trycloudflare.com")
+        assert r_json.status_code == 200
+        sc_pkg = r_json.json()
+        shortcuts = sc_pkg["categories"][0]["shortcuts"]
+        assert len(shortcuts) == 3
+        assert all("https://demo.trycloudflare.com" in s["url"] for s in shortcuts)
+        assert all(s["headers"][0]["value"] == "tok_demo_123" for s in shortcuts)
+
+        r_sh = client.get("/android/download/ag-android-helper.sh?token=tok_demo_123")
+        assert r_sh.status_code == 200
+        assert 'AG_TOKEN="tok_demo_123"' in r_sh.text
+
+        r_manifest = client.get("/manifest.webmanifest?token=tok_demo_123")
+        assert r_manifest.status_code == 200
+        mf = r_manifest.json()
+        assert mf["share_target"]["action"].startswith("/api/remote/dispatch?token=tok_demo_123")
+
+        assert client.get("/sw.js").status_code == 200
+
+        # Direct builder & inline QR SVG verification
+        svg = make_qr_svg("http://127.0.0.1:8787/android?token=tok_demo_123")
+        assert "<svg" in svg and "</svg>" in svg
+        assert len(build_android_http_shortcuts_json("http://127.0.0.1:8787", "tok_demo_123")["variables"]) == 2
+        assert "android_termux" in build_android_termux_helper("http://127.0.0.1:8787", "tok_demo_123")

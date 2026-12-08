@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link id="pwa-manifest" rel="manifest" href="/manifest.webmanifest" />
   <title>Antigravity 手机遥控</title>
   <style>
     /* hallmark v2.0.0 | scope: mobile-remote | theme: obsidian-studio */
@@ -68,7 +69,8 @@
     <header>
       <h1>Antigravity 手机遥控</h1>
       <div class="hdr-right">
-        <a id="shortcuts-link" class="link-plain" href="/shortcuts">安装快捷指令</a>
+        <a id="shortcuts-link" class="link-plain" href="/shortcuts">iPhone</a>
+        <a id="android-link" class="link-plain" href="/android">Android</a>
         <span id="conn-pill" class="status">连接中</span>
       </div>
     </header>
@@ -119,8 +121,17 @@
     let mediaRec = null, chunks = [], recStream = null;
 
     function authHeaders() {
-      if (token) document.getElementById('shortcuts-link').href = '/shortcuts?token=' + encodeURIComponent(token);
+      if (token) {
+        const q = encodeURIComponent(token);
+        document.getElementById('shortcuts-link').href = '/shortcuts?token=' + q;
+        document.getElementById('android-link').href = '/android?token=' + q;
+        const mf = document.getElementById('pwa-manifest');
+        if (mf) mf.setAttribute('href', '/manifest.webmanifest?token=' + q);
+      }
       return token ? { 'X-VH-Token': token } : {};
+    }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
     function saveToken() {
       token = document.getElementById('token-input').value.trim();

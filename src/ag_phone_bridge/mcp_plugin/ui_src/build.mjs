@@ -107,7 +107,7 @@ const html = `<!doctype html>
 
     .tabs {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: var(--space-1);
       padding: 3px;
       border-radius: var(--radius-md);
@@ -311,6 +311,54 @@ const html = `<!doctype html>
     }
     .sandbox-bar code { font-family: var(--font-code); font-size: 11px; color: var(--ink-1); }
 
+    /* Pairing & QR section */
+    .pair-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) 0;
+      border-bottom: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    .pair-grid {
+      display: grid;
+      grid-template-columns: 168px minmax(0, 1fr);
+      gap: var(--space-4);
+      align-items: start;
+      padding: var(--space-3) 0;
+    }
+    @media (max-width: 480px) {
+      .pair-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .qr-frame {
+      width: 168px;
+      height: 168px;
+      padding: 6px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--line);
+      background: var(--surface-1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-frame svg { width: 100%; height: 100%; display: block; border-radius: 4px; }
+    .pair-info { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+    .pair-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink-1); }
+    .pair-desc { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.55; }
+    .pair-url {
+      display: block;
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-1);
+      border: 1px solid var(--line);
+      font-family: var(--font-code);
+      font-size: 11px;
+      color: var(--ink-2);
+      word-break: break-all;
+    }
+    .pair-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: 4px; }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
@@ -333,6 +381,10 @@ const html = `<!doctype html>
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.2"/><line x1="11" y1="17.5" x2="13" y2="17.5"/></svg>
         <span>Type-C 手机</span>
         <span id="tab-phone-count" class="tab-count"></span>
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="pair">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><path d="M14 14h2v2h-2zM18 14h2.5v2.5H18zM14 18h6.5v2.5H14z"/></svg>
+        <span>手机配对</span>
       </button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="tasks">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
@@ -372,7 +424,25 @@ const html = `<!doctype html>
       <div id="phone-results" class="flat-list"></div>
     </section>
 
-    <!-- Tab 2: Isolated Sandbox Tasks -->
+    <!-- Tab 2: Phone Pairing & Client Downloads (iPhone Shortcuts + Android Plugin + QR) -->
+    <section class="panel" data-panel="pair" hidden>
+      <div class="pair-bar">
+        <div class="chip-bar" role="group" aria-label="手机系统选择">
+          <button class="chip active" data-os="iphone">iPhone 快捷指令</button>
+          <button class="chip" data-os="android">Android 安卓插件</button>
+        </div>
+        <span id="gw-status" class="status-text" data-tone="neutral">检查远程网关</span>
+      </div>
+
+      <div id="pair-content"></div>
+
+      <div class="toolbar">
+        <input id="pair-base-url" class="search-input" type="url" placeholder="自定义远程地址（如 Tailscale http://100.x.x.x:8787 或 Cloudflare https://...）" />
+        <button id="btn-update-qr" class="btn-ghost">更新二维码</button>
+      </div>
+    </section>
+
+    <!-- Tab 3: Isolated Sandbox Tasks -->
     <section class="panel" data-panel="tasks" hidden>
       <div class="sandbox-bar">
         <span>独立沙盘目录</span>
