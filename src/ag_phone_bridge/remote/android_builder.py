@@ -17,6 +17,17 @@ def make_qr_svg(content: str) -> str:
     return qr.svg_inline(omitsize=True, border=4, dark="#111317", light="#ffffff")
 
 
+def make_qr_png(content: str, scale: int = 12) -> bytes:
+    """Generate a high-resolution white-bordered PNG QR code suitable for saving or clipboard paste."""
+    import io
+    import segno
+
+    buf = io.BytesIO()
+    qr = segno.make(content, error="M")
+    qr.save(buf, kind="png", scale=scale, border=4, dark="#111317", light="#ffffff")
+    return buf.getvalue()
+
+
 def build_android_http_shortcuts_json(base_url: str, token: str) -> Dict[str, Any]:
     """Build a ready-to-import JSON package for Android open-source 'HTTP Shortcuts' (ch.rmy.android.http_shortcuts).
 

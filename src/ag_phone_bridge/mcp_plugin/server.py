@@ -758,6 +758,92 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             subprocess.Popen(["open", str(sb)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return _result(f"已打开独立沙盘目录 {sb}", {"ok": True, "sandbox_root": str(sb)})
 
+    @mcp.tool(name="app_qr_action", meta=APP_ONLY_META)
+    async def app_qr_action(
+        action: str = "save",
+        target: str = "iphone",
+        custom_base_url: str = "",
+        reveal_in_finder: bool = True,
+        save_dir: str = "",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        """Save the pairing QR code as a crisp PNG or copy the PNG image directly to the macOS clipboard."""
+        import base64
+        import shutil
+        import subprocess
+        import tempfile
+
+        from ag_phone_bridge.remote.android_builder import make_qr_png
+
+        info = await _build_pairing_info(
+            workspace_root=workspace_root, custom_base_url=custom_base_url, allow_cached_gw=True
+        )
+        t = (target or "iphone").strip().lower()
+        url_map = {
+            "iphone": ("iphone_url", "agent-phone-iphone-qr.png", "iPhone 快捷指令"),
+            "android": ("android_url", "agent-phone-android-qr.png", "Android 插件"),
+            "mobile": ("mobile_url", "agent-phone-mobile-qr.png", "手机网页控制台"),
+        }
+        url_key, fname, label = url_map.get(t, url_map["iphone"])
+        qr_url = str(info[url_key])
+        png_bytes = await asyncio.to_thread(make_qr_png, qr_url, 12)
+
+        act = (action or "save").strip().lower()
+        if act == "save":
+            out_dir = Path(save_dir).expanduser().resolve() if save_dir.strip() else (Path.home() / "Downloads")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            dest = out_dir / fname
+            dest.write_bytes(png_bytes)
+            if reveal_in_finder and shutil.which("open"):
+                subprocess.Popen(["open", "-R", str(dest)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return _result(
+                f"已保存 {label} 二维码至 {dest}",
+                {"ok": True, "action": "save", "target": t, "saved_path": str(dest), "size_bytes": len(png_bytes)},
+            )
+
+        if act == "copy":
+            copied_native = False
+            osascript = shutil.which("osascript")
+            if osascript:
+                with tempfile.NamedTemporaryFile(prefix="ag_qr_", suffix=".png", delete=False) as tf:
+                    tf.write(png_bytes)
+                    tmp_path = tf.name
+                try:
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
+                        [
+                            osascript,
+                            "-e",
+                            "on run argv",
+                            "-e",
+                            "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)",
+                            "-e",
+                            "end run",
+                            tmp_path,
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                    )
+                    copied_native = proc.returncode == 0
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+            return _result(
+                f"已复制 {label} 二维码图片到剪贴板" if copied_native else "已生成二维码图片",
+                {
+                    "ok": True,
+                    "action": "copy",
+                    "target": t,
+                    "copied_native": copied_native,
+                    "png_base64": "" if copied_native else base64.b64encode(png_bytes).decode("ascii"),
+                    "size_bytes": len(png_bytes),
+                },
+            )
+
+        return _result(f"不支持的操作：{action}", {"ok": False, "error": f"Unsupported action: {action}"}, is_error=True)
+
     @mcp.tool(name="app_install_all_harnesses", meta=APP_ONLY_META)
     async def app_install_all_harnesses(
         target: str = "all",

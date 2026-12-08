@@ -164,6 +164,8 @@ function renderPairing() {
           <code class="pair-url">${escapeHtml(pairing.iphone_url)}</code>
           <div class="pair-actions">
             <button id="btn-export-iphone" class="btn-primary btn-sm">导出 .shortcut 并在访达打开（隔空投送）</button>
+            <button id="btn-save-qr" class="btn-ghost btn-sm">保存二维码</button>
+            <button id="btn-copy-qr" class="btn-ghost btn-sm">复制二维码</button>
             <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
           </div>
           <div id="export-progress" class="export-progress" hidden>
@@ -176,6 +178,8 @@ function renderPairing() {
         </div>
       </div>`;
     $<HTMLButtonElement>('btn-export-iphone').onclick = () => void exportClientBundle('iphone');
+    $<HTMLButtonElement>('btn-save-qr').onclick = () => void handleQrAction('save', 'iphone');
+    $<HTMLButtonElement>('btn-copy-qr').onclick = () => void handleQrAction('copy', 'iphone');
     $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.iphone_url);
   } else {
     box.innerHTML = `
@@ -188,6 +192,8 @@ function renderPairing() {
           <div class="pair-actions">
             <button id="btn-push-android" class="btn-primary btn-sm">经 Type-C 一键推送到已连安卓手机</button>
             <button id="btn-export-android" class="btn-ghost btn-sm">导出配置包并在访达打开</button>
+            <button id="btn-save-qr" class="btn-ghost btn-sm">保存二维码</button>
+            <button id="btn-copy-qr" class="btn-ghost btn-sm">复制二维码</button>
             <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
           </div>
           <div id="export-progress" class="export-progress" hidden>
@@ -201,6 +207,8 @@ function renderPairing() {
       </div>`;
     $<HTMLButtonElement>('btn-push-android').onclick = () => void pushAndroidViaUSB();
     $<HTMLButtonElement>('btn-export-android').onclick = () => void exportClientBundle('android');
+    $<HTMLButtonElement>('btn-save-qr').onclick = () => void handleQrAction('save', 'android');
+    $<HTMLButtonElement>('btn-copy-qr').onclick = () => void handleQrAction('copy', 'android');
     $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.android_url);
   }
 
@@ -224,6 +232,53 @@ async function copyText(text: string) {
     setFeedback('已复制安装链接', 'ok');
   } catch {
     setFeedback('请手动选中上方链接复制', 'neutral');
+  }
+}
+
+async function handleQrAction(action: 'save' | 'copy', target: 'iphone' | 'android') {
+  const btn = document.getElementById(action === 'save' ? 'btn-save-qr' : 'btn-copy-qr') as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  setFeedback(action === 'save' ? '正在保存二维码 PNG' : '正在复制二维码图片', 'neutral');
+  try {
+    const base = $<HTMLInputElement>('pair-base-url').value.trim();
+    const res = await app.callServerTool({
+      name: 'app_qr_action',
+      arguments: {
+        action,
+        target,
+        custom_base_url: base,
+        reveal_in_finder: action === 'save',
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false) {
+      throw new Error(String(sc.error || '操作失败'));
+    }
+    if (action === 'save') {
+      setFeedback(`已保存二维码至 ${String(sc.saved_path || '下载目录')}`, 'ok');
+      return;
+    }
+    if (sc.copied_native) {
+      setFeedback('已复制二维码图片，可直接 ⌘V 粘贴', 'ok');
+      return;
+    }
+    // Browser ClipboardItem fallback for non-macOS hosts
+    const b64 = String(sc.png_base64 || '');
+    if (b64 && navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: 'image/png' });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      setFeedback('已复制二维码图片', 'ok');
+    } else {
+      setFeedback('请点「保存二维码」获取图片文件', 'warn');
+    }
+  } catch (err) {
+    setFeedback(`${action === 'save' ? '保存' : '复制'}二维码失败：${String(err)}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 

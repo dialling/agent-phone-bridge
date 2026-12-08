@@ -36,6 +36,7 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             assert "phone_push_android_plugin" in tools
             assert "app_get_pairing_info" in tools
             assert "app_export_client_bundle" in tools
+            assert "app_qr_action" in tools
             assert "sandbox_open_task_folder" in tools
             assert "sandbox_list_task_folders" in tools
             assert "sandbox_finalize_task_folder" in tools
@@ -61,6 +62,21 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             assert "/android?token=" in sc["android_url"]
             assert "<svg" in sc["iphone_qr_svg"]
             assert "<svg" in sc["android_qr_svg"]
+
+            qr_save = await session.call_tool(
+                "app_qr_action",
+                {
+                    "action": "save",
+                    "target": "iphone",
+                    "custom_base_url": "http://100.64.0.1:8787",
+                    "reveal_in_finder": False,
+                    "save_dir": str(tmp_path / "qr_out"),
+                    "workspace_root": str(tmp_path),
+                },
+            )
+            assert qr_save.is_error is not True
+            saved_png = Path(qr_save.structured_content["saved_path"])
+            assert saved_png.exists() and saved_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
             created = await session.call_tool(
                 "sandbox_open_task_folder",
