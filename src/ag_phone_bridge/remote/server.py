@@ -140,6 +140,39 @@ def create_remote_app(
             "lan_ip": get_lan_ip(),
         }
 
+    @app.get("/api/remote/folders")
+    async def list_remote_folders(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        return {
+            "ok": True,
+            "sandbox_root": str(remote_bridge.sandbox_root),
+            "folders": remote_bridge.list_work_folders(limit=50),
+        }
+
+    @app.post("/api/remote/folders")
+    async def create_remote_folder(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        raw_name = str(body.get("name") or "").strip()
+        try:
+            folder = remote_bridge.create_work_folder(raw_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "folder": folder,
+            "folders": remote_bridge.list_work_folders(limit=50),
+        }
+
     @app.post("/api/remote/config/project")
     async def update_target_project(
         request: Request,
@@ -183,6 +216,7 @@ def create_remote_app(
         model = "default"
         thinking_effort = "medium"
         security_level = "proceed-in-sandbox"
+        target_folder = ""
         source = "mobile_web"
         transcript = ""
         background = False
@@ -195,6 +229,7 @@ def create_remote_app(
             model = str(body.get("model") or "default").strip()
             thinking_effort = str(body.get("thinking_effort") or "medium").strip()
             security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+            target_folder = str(body.get("target_folder") or "").strip()
             source = str(body.get("source") or "shortcut").strip()
             background = str(body.get("background") or "").strip().lower() in {"1", "true", "yes"}
         else:
@@ -204,6 +239,7 @@ def create_remote_app(
             model = str(form.get("model") or "default").strip()
             thinking_effort = str(form.get("thinking_effort") or "medium").strip()
             security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
+            target_folder = str(form.get("target_folder") or "").strip()
             source = str(form.get("source") or "mobile_web").strip()
             background = str(form.get("background") or "").strip().lower() in {"1", "true", "yes"}
 
@@ -228,16 +264,20 @@ def create_remote_app(
         if not combined and not staged_files:
             raise HTTPException(status_code=400, detail="未收到有效指令、语音或文件")
 
-        job = await remote_bridge.dispatch_task(
-            instruction=combined,
-            source=source,
-            task_name=task_name,
-            model=model,
-            thinking_effort=thinking_effort,
-            security_level=security_level,
-            uploaded_files=staged_files,
-            background=background,
-        )
+        try:
+            job = await remote_bridge.dispatch_task(
+                instruction=combined,
+                source=source,
+                task_name=task_name,
+                model=model,
+                thinking_effort=thinking_effort,
+                security_level=security_level,
+                uploaded_files=staged_files,
+                background=background,
+                target_folder=target_folder,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "ok": not bool(job.error),
             "transcript": transcript,

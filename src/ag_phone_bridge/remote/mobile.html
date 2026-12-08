@@ -49,6 +49,11 @@
     .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .field-lbl { font-size: 11px; color: var(--ink-2); }
     .custom-model-wrap[hidden] { display: none; }
+    .folder-bar { display: flex; gap: 6px; align-items: center; }
+    .folder-bar select { flex: 1; min-width: 0; }
+    .new-folder-box { display: flex; gap: 6px; align-items: center; }
+    .new-folder-box[hidden] { display: none; }
+    .new-folder-box input { flex: 1; min-width: 0; }
     .chk-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); user-select: none; }
     .chk-row input { width: auto; accent-color: var(--accent); }
     .prog-track { height: 4px; width: 100%; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
@@ -108,6 +113,20 @@
           <input id="compress-img" type="checkbox" checked />
           <span>图片极速压缩上传（6MB 截图压至 ~150KB，提速数十倍且文字清晰）</span>
         </label>
+        <div class="field">
+          <span class="field-lbl">工作文件夹</span>
+          <div class="folder-bar">
+            <select id="folder-sel" onchange="onFolderChange()">
+              <option value="__auto__">每次自动新建独立文件夹</option>
+            </select>
+            <button type="button" class="sm" onclick="toggleNewFolderBox(true)">+ 新建</button>
+          </div>
+          <div id="new-folder-box" class="new-folder-box" hidden>
+            <input id="new-folder-name" type="text" placeholder="输入新文件夹名称（如：论文笔记）" onkeydown="if(event.key==='Enter'){event.preventDefault();createNewFolder();}" />
+            <button type="button" class="sm" onclick="createNewFolder()">创建</button>
+            <button type="button" class="sm" onclick="toggleNewFolderBox(false)">取消</button>
+          </div>
+        </div>
         <div class="ctrl-grid">
           <label class="field">
             <span class="field-lbl">模型类型</span>
@@ -195,6 +214,67 @@
       if (m === 'custom') return document.getElementById('custom-model-input').value.trim() || 'default';
       return m;
     }
+    function onFolderChange() {
+      localStorage.setItem('ag_pref_folder', document.getElementById('folder-sel').value);
+    }
+    function toggleNewFolderBox(show) {
+      const box = document.getElementById('new-folder-box');
+      box.hidden = !show;
+      if (show) {
+        const inp = document.getElementById('new-folder-name');
+        inp.value = '';
+        setTimeout(() => inp.focus(), 30);
+      }
+    }
+    function renderFolderOptions(folders, selectName = null) {
+      const sel = document.getElementById('folder-sel');
+      const prev = selectName !== null ? selectName : (sel.value || localStorage.getItem('ag_pref_folder') || '__auto__');
+      const opts = ['<option value="__auto__">每次自动新建独立文件夹</option>'];
+      for (const f of (folders || [])) {
+        const n = String(f.name || '');
+        if (!n) continue;
+        const safe = n.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+        opts.push(`<option value="${safe}">${safe}</option>`);
+      }
+      sel.innerHTML = opts.join('');
+      const hasPrev = prev === '__auto__' || (folders || []).some(f => f.name === prev);
+      sel.value = hasPrev ? prev : '__auto__';
+      localStorage.setItem('ag_pref_folder', sel.value);
+    }
+    async function loadFolders(selectName = null) {
+      if (!token) return;
+      try {
+        const res = await fetch(BASE + '/api/remote/folders?token=' + encodeURIComponent(token), { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        renderFolderOptions(data.folders || [], selectName);
+      } catch {}
+    }
+    async function createNewFolder() {
+      const inp = document.getElementById('new-folder-name');
+      const st = document.getElementById('send-status');
+      const name = inp.value.trim();
+      if (!name) { st.textContent = '请输入新文件夹名称'; return; }
+      if (!token) { st.textContent = '请先输入配对 Token'; document.getElementById('auth-box').hidden = false; return; }
+      st.textContent = '正在创建文件夹…';
+      try {
+        const res = await fetch(BASE + '/api/remote/folders?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok && data.folder) {
+          renderFolderOptions(data.folders || [], data.folder.name);
+          toggleNewFolderBox(false);
+          st.textContent = `已创建并选中工作文件夹：${data.folder.name}`;
+        } else {
+          st.textContent = '创建失败：' + (data.detail || `HTTP ${res.status}`);
+        }
+      } catch (err) {
+        st.textContent = '创建失败：' + (err && err.message ? err.message : String(err));
+      }
+    }
 
     function authHeaders() {
       const q = token ? '?token=' + encodeURIComponent(token) : '';
@@ -222,6 +302,7 @@
         const h = await res.json();
         pill.textContent = h.antigravity_connected ? '已连接' : '未绑定 AGY';
         pill.dataset.tone = h.antigravity_connected ? 'ok' : 'warn';
+        loadFolders();
         loadJobs();
       } catch { pill.textContent = '离线'; pill.dataset.tone = 'err'; }
     }
@@ -366,6 +447,7 @@
       const model = getSelectedModel();
       const thinking_effort = document.getElementById('effort-sel').value;
       const security_level = document.getElementById('sec-sel').value;
+      const target_folder = document.getElementById('folder-sel').value || '__auto__';
 
       try {
         let status = 0, ok = false, rawText = '';
@@ -377,7 +459,7 @@
             const res = await fetch(url, {
               method: 'POST',
               headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text, model, thinking_effort, security_level, source: 'mobile_web', background: true }),
+              body: JSON.stringify({ text, model, thinking_effort, security_level, target_folder, source: 'mobile_web', background: true }),
               signal: ctrl.signal,
             });
             status = res.status;
@@ -393,6 +475,7 @@
           fd.append('model', model);
           fd.append('thinking_effort', thinking_effort);
           fd.append('security_level', security_level);
+          fd.append('target_folder', target_folder);
           fd.append('source', 'mobile_web');
           fd.append('background', '1');
           let totalOrig = 0, totalNew = 0;
@@ -424,6 +507,7 @@
           document.getElementById('file-input').value = '';
           setSendBar(true, 1, 'ok');
           st.textContent = `已秒达电脑（${ms}ms）：${data.job?.task_rel_path || '已创建独立目录'}`;
+          loadFolders();
           loadJobs();
           setTimeout(loadJobs, 1800);
         } else {

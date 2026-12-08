@@ -284,6 +284,67 @@ class RemoteAntigravityBridge:
             return False
         return secrets.compare_digest(token.strip(), self.pairing_token)
 
+    @staticmethod
+    def _sanitize_folder_name(raw_name: str) -> str:
+        name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (raw_name or "").strip())
+        name = re.sub(r"\s+", " ", name).strip(" ._-")
+        return name[:60]
+
+    def _resolve_sandbox_folder(self, folder_name: str) -> Path:
+        safe = self._sanitize_folder_name(folder_name)
+        if not safe or safe in {".", ".."}:
+            raise ValueError("文件夹名称不能为空或包含非法字符。")
+        candidate = (self.sandbox_root / safe).resolve()
+        if candidate.parent != self.sandbox_root.resolve():
+            raise ValueError("文件夹必须位于独立沙盘根目录内。")
+        return candidate
+
+    def list_work_folders(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """List selectable work folders inside `self.sandbox_root` (newest modified first)."""
+        self.sandbox_root.mkdir(parents=True, exist_ok=True)
+        items: List[Tuple[float, Dict[str, Any]]] = []
+        for entry in self.sandbox_root.iterdir():
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            items.append(
+                (
+                    mtime,
+                    {
+                        "name": entry.name,
+                        "path": str(entry.resolve()),
+                        "updated_at": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
+                    },
+                )
+            )
+        items.sort(key=lambda x: x[0], reverse=True)
+        return [it[1] for it in items[:limit]]
+
+    def create_work_folder(self, folder_name: str) -> Dict[str, Any]:
+        """Create (or ensure) a named work folder inside `self.sandbox_root` with `inbound/` & `output/`."""
+        target = self._resolve_sandbox_folder(folder_name)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "inbound").mkdir(exist_ok=True)
+        (target / "output").mkdir(exist_ok=True)
+        task_md = target / "TASK.md"
+        if not task_md.exists():
+            task_md.write_text(
+                f"# {target.name}\n\n"
+                f"- 工作目录：`{target}`\n"
+                f"- 手机附件：`inbound/`\n"
+                f"- 结果产物：`output/`\n",
+                encoding="utf-8",
+            )
+        return {
+            "name": target.name,
+            "path": str(target),
+            "inbound_path": str(target / "inbound"),
+            "output_path": str(target / "output"),
+        }
+
     async def dispatch_task(
         self,
         instruction: str,
@@ -294,9 +355,12 @@ class RemoteAntigravityBridge:
         security_level: str = "proceed-in-sandbox",
         uploaded_files: Optional[List[Tuple[str, bytes]]] = None,
         background: bool = False,
+        target_folder: str = "",
     ) -> RemoteJobRecord:
-        """Create a dedicated standalone sandbox folder, stage uploaded phone files, and dispatch to Antigravity.
+        """Create or reuse a sandbox work folder, stage uploaded phone files, and dispatch to Antigravity.
 
+        When `target_folder` is given (non-empty and not `__auto__`), reuses/creates that named folder
+        inside `self.sandbox_root`; otherwise creates a new timestamped subfolder automatically.
         When `background=True`, stages files and returns immediately (<5ms) while Vision OCR and
         Antigravity `CreateConversation` run asynchronously in the background.
         """
@@ -315,13 +379,25 @@ class RemoteAntigravityBridge:
         clean_model = (model or "default").strip() or "default"
 
         short_title = self._build_short_label(task_name, clean_text)
-        folder_info = self.folder_mgr.open_task_folder(
-            task_name=short_title,
-            requirement=clean_text or "处理手机远程上传的文件",
-            phone_context=f"来源：{source}（手机远程推送）",
-        )
-        folder_path = Path(folder_info.folder_path)
-        inbound_dir = Path(folder_info.inbound_path)
+        chosen_folder = (target_folder or "").strip()
+        if chosen_folder and chosen_folder != "__auto__":
+            created = self.create_work_folder(chosen_folder)
+            folder_path = Path(created["path"])
+            inbound_dir = Path(created["inbound_path"])
+            folder_rel_path = created["name"]
+            task_id = f"dir_{created['name']}"
+            use_folder_manifest = (folder_path / ".task_meta.json").exists()
+        else:
+            folder_info = self.folder_mgr.open_task_folder(
+                task_name=short_title,
+                requirement=clean_text or "处理手机远程上传的文件",
+                phone_context=f"来源：{source}（手机远程推送）",
+            )
+            folder_path = Path(folder_info.folder_path)
+            inbound_dir = Path(folder_info.inbound_path)
+            folder_rel_path = folder_info.rel_path
+            task_id = folder_info.task_id
+            use_folder_manifest = True
 
         staged: List[Dict[str, Any]] = []
         staged_paths: List[Path] = []
@@ -341,7 +417,11 @@ class RemoteAntigravityBridge:
             }
             staged.append(rec_file)
             staged_paths.append(dest)
-            self.folder_mgr.record_imported_file(folder_path, rec_file)
+            if use_folder_manifest:
+                try:
+                    self.folder_mgr.record_imported_file(folder_path, rec_file)
+                except Exception:
+                    pass
 
         job_id = f"rjob_{secrets.token_hex(5)}"
         rec = RemoteJobRecord(
@@ -350,12 +430,12 @@ class RemoteAntigravityBridge:
             user_text=clean_text,
             source=source,
             model=clean_model,
-            task_id=folder_info.task_id,
-            task_folder=folder_info.folder_path,
-            task_rel_path=folder_info.rel_path,
+            task_id=task_id,
+            task_folder=str(folder_path),
+            task_rel_path=folder_rel_path,
             conversation_id="",
             antigravity_run_state="RUN_STATE_RUNNING",
-            summary=f"已接收，正在沙盘目录 {folder_info.rel_path} 启动 Antigravity…",
+            summary=f"已接收，正在沙盘目录 {folder_rel_path} 启动 Antigravity…",
             uploaded_files=staged,
             error="",
             thinking_effort=effort_key,
@@ -387,7 +467,7 @@ class RemoteAntigravityBridge:
             if ocr_blocks:
                 user_body = f"{user_body}\n\n" + "\n\n".join(ocr_blocks)
             meta_lines = [
-                f"> 独立工作目录：`{folder_info.folder_path}`（所有文件读写与最终回复产物请严格放在此新建目录内；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
+                f"> 独立工作目录：`{folder_path}`（所有文件读写与最终回复产物请严格放在此目录内；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
                 f"> 执行策略：思考强度={THINKING_EFFORT_DIRECTIVES[effort_key]}；安全级别={SECURITY_LEVEL_DIRECTIVES[sec_key]}",
             ]
             if staged:
@@ -405,7 +485,7 @@ class RemoteAntigravityBridge:
                 rec.conversation_id = str(conv.get("id") or "")
                 st = conv.get("state") or {}
                 rec.antigravity_run_state = str(st.get("runState") or "RUN_STATE_RUNNING")
-                rec.summary = str(st.get("summary") or f"已派发到独立沙盘目录 {folder_info.rel_path}")
+                rec.summary = str(st.get("summary") or f"已派发到独立沙盘目录 {folder_rel_path}")
                 rec.error = ""
             except Exception as exc:
                 rec.antigravity_run_state = "DISPATCH_FAILED"

@@ -164,3 +164,23 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         )
         assert r_bg.status_code == 200 and r_bg.json()["ok"] is True
         assert Path(r_bg.json()["job"]["task_folder"]).exists()
+
+        # Mobile work folder create, list, path-jail reject, and targeted dispatch
+        r_mk = client.post("/api/remote/folders", headers=hdrs, json={"name": "周报工作区"})
+        assert r_mk.status_code == 200 and r_mk.json()["folder"]["name"] == "周报工作区"
+        assert (sandbox_dir / "周报工作区" / "inbound").is_dir()
+
+        r_ls = client.get("/api/remote/folders", headers=hdrs)
+        assert r_ls.status_code == 200
+        assert any(f["name"] == "周报工作区" for f in r_ls.json()["folders"])
+
+        assert client.post("/api/remote/folders", headers=hdrs, json={"name": ".."}).status_code == 400
+
+        r_tgt = client.post(
+            "/api/remote/dispatch",
+            headers=hdrs,
+            json={"text": "把今天进度汇总进周报", "target_folder": "周报工作区"},
+        )
+        assert r_tgt.status_code == 200
+        assert r_tgt.json()["job"]["task_rel_path"] == "周报工作区"
+        assert r_tgt.json()["job"]["task_folder"] == str((sandbox_dir / "周报工作区").resolve())
