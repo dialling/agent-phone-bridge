@@ -1,8 +1,8 @@
 {
   "name": "voiceharness",
   "displayName": "手机协同",
-  "version": "0.1.0",
-  "description": "Antigravity 手机协同插件：支持 Type-C 有线多应用文件读取（微信/文档/B站/抖音/游戏/小说）与离机手机远程下达沙盘任务（iPhone 快捷指令 / 手机网页 / Telegram）。",
+  "version": "0.2.0",
+  "description": "Agent Phone Bridge 手机协同插件：支持 Type-C 有线多应用文件与屏幕 OCR 读取、独立沙盘隔离，以及离机手机远程调度 Antigravity / DeepSeek dsh / WorkBuddy AI / Codex / Claude Code。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开手机协同面板，查看 Type-C 已连接的手机与沙盘任务",

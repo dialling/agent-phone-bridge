@@ -29,7 +29,7 @@ class OptionalLocalASR:
             from faster_whisper import WhisperModel
         except ImportError as exc:
             raise RuntimeError(
-                "未安装可选依赖 faster-whisper（运行 `pip install 'antigravity-phone-bridge[asr]'` 开启音频转写；"
+                "未安装可选依赖 faster-whisper（运行 `pip install 'agent-phone-bridge[asr]'` 开启音频转写；"
                 "iPhone 快捷指令自带系统听写，无需此依赖）。"
             ) from exc
 

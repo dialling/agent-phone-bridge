@@ -2,10 +2,11 @@
 name: phone-bridge
 description: >-
   Bridge USB Type-C phones (Android ADB & iPhone usbmux/AFC) and remote mobile control
-  (iPhone Shortcuts / Mobile Web / Telegram) directly into Antigravity isolated sandbox folders.
+  (iPhone Shortcuts / Android / Mobile Web / Telegram) into isolated sandbox folders for
+  Antigravity, DeepSeek Harness (dsh), WorkBuddy AI, Codex, Claude Code, and any MCP AgentHarness.
 ---
 
-# Antigravity Phone Bridge 使用指南
+# Agent Phone Bridge 使用指南
 
 ## 1. Type-C 有线手机多应用与屏幕读取
 1. 调用 `phone_detect_usb` 检测已连接的 Android (`adb`) 或 iPhone/iPad (`pymobiledevice3`)。

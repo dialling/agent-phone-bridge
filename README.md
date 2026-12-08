@@ -1,4 +1,6 @@
-# Antigravity Phone Bridge
+# Agent Phone Bridge
+
+> 原仓库名 `antigravity-phone-bridge`，现已升级为通用多 **AgentHarness** 手机协同桥。
 
 将你的手机与运行中的 Mac **Antigravity / DeepSeek Harness (`dsh`) / WorkBuddy AI / OpenAI Codex / Claude Code** 等任意 **AgentHarness** 打通的两个独立核心能力：
 
@@ -45,8 +47,8 @@
 ### 1. 安装依赖
 
 ```bash
-git clone https://github.com/dialling/antigravity-phone-bridge.git
-cd antigravity-phone-bridge
+git clone https://github.com/dialling/agent-phone-bridge.git
+cd agent-phone-bridge
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ".[dev]"
 # 可选：如果要在手机网页/Telegram 直接上传语音条并离线转中文，追加 [asr]

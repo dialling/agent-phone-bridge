@@ -3,9 +3,9 @@ requires = ["hatchling>=1.24.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "antigravity-phone-bridge"
-version = "0.1.0"
-description = "Control Antigravity remotely from your phone (iPhone Shortcuts / Mobile Web / Telegram) and bridge phone files over USB Type-C into isolated sandbox folders."
+name = "agent-phone-bridge"
+version = "0.2.0"
+description = "Universal phone-to-AgentHarness bridge (Antigravity, DeepSeek Harness dsh, WorkBuddy AI, Codex, Claude Code, Cursor): remote iPhone/Android control and USB Type-C MCP file/OCR bridge."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -32,6 +32,8 @@ dev = [
 ]
 
 [project.scripts]
+agent-phone = "ag_phone_bridge.cli:main"
+agent-phone-mcp = "ag_phone_bridge.mcp_plugin.server:main"
 ag-phone = "ag_phone_bridge.cli:main"
 ag-phone-mcp = "ag_phone_bridge.mcp_plugin.server:main"
 
