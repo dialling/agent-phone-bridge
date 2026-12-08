@@ -523,6 +523,7 @@ const html = `<!doctype html>
         </div>
       </div>
       <div class="awake-actions">
+        <button id="btn-awake-gui" class="btn-ghost btn-sm" hidden>黑屏可用桌面</button>
         <button id="btn-awake-lid" class="btn-ghost btn-sm" hidden>授权合盖</button>
         <button id="btn-awake-toggle" class="btn-primary btn-sm">开启</button>
       </div>

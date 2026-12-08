@@ -51,7 +51,7 @@ def is_lid_closed() -> bool:
 
 
 def is_display_asleep() -> bool:
-    """Return True on macOS when the built-in main display is asleep (backlight OFF) via CoreGraphics."""
+    """Return True on macOS when the built-in main display is asleep via CoreGraphics."""
     if platform.system() != "Darwin":
         return False
     try:
@@ -59,14 +59,78 @@ def is_display_asleep() -> bool:
         cg.CGMainDisplayID.restype = ctypes.c_uint32
         cg.CGDisplayIsAsleep.argtypes = [ctypes.c_uint32]
         cg.CGDisplayIsAsleep.restype = ctypes.c_bool
-        did = cg.CGMainDisplayID()
-        return bool(cg.CGDisplayIsAsleep(did))
+        return bool(cg.CGDisplayIsAsleep(cg.CGMainDisplayID()))
+    except Exception:
+        return False
+
+
+def is_screen_locked() -> bool:
+    """Return True on macOS when the user GUI session is currently on the Lock Screen."""
+    if platform.system() != "Darwin":
+        return False
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cg.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+        cf.CFBooleanGetValue.restype = ctypes.c_bool
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+
+        d = cg.CGSessionCopyCurrentDictionary()
+        if not d:
+            return False
+        key = cf.CFStringCreateWithCString(None, b"CGSSessionScreenIsLocked", 0x08000100)
+        val = cf.CFDictionaryGetValue(d, key)
+        locked = bool(cf.CFBooleanGetValue(val)) if val else False
+        cf.CFRelease(key)
+        cf.CFRelease(d)
+        return locked
+    except Exception:
+        return False
+
+
+def get_display_brightness() -> Optional[float]:
+    """Read current main display backlight level [0.0, 1.0] via macOS DisplayServices."""
+    if platform.system() != "Darwin":
+        return None
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        ds = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
+        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        ds.DisplayServicesGetBrightness.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_float)]
+        ds.DisplayServicesGetBrightness.restype = ctypes.c_int
+        val = ctypes.c_float(-1.0)
+        rc = ds.DisplayServicesGetBrightness(cg.CGMainDisplayID(), ctypes.byref(val))
+        if rc == 0 and 0.0 <= val.value <= 1.0:
+            return round(float(val.value), 4)
+    except Exception:
+        pass
+    return None
+
+
+def set_display_brightness(level: float) -> bool:
+    """Set main display hardware backlight level [0.0, 1.0] (0.0 = backlight OFF without locking GUI session)."""
+    if platform.system() != "Darwin":
+        return False
+    clamped = max(0.0, min(1.0, float(level)))
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        ds = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
+        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        ds.DisplayServicesSetBrightness.argtypes = [ctypes.c_uint32, ctypes.c_float]
+        ds.DisplayServicesSetBrightness.restype = ctypes.c_int
+        rc = ds.DisplayServicesSetBrightness(cg.CGMainDisplayID(), ctypes.c_float(clamped))
+        return rc == 0
     except Exception:
         return False
 
 
 def sleep_display_now() -> bool:
-    """Force the macOS display backlight OFF immediately (no admin privileges needed)."""
+    """Force the macOS display asleep immediately (triggers macOS Lock Screen; no admin needed)."""
     if platform.system() != "Darwin":
         return False
     pmset = shutil.which("pmset") or "/usr/bin/pmset"
@@ -80,16 +144,18 @@ def sleep_display_now() -> bool:
 
 
 class KeepAwakeManager:
-    """3-state low-power MacBook clamshell manager for remote phone-to-AgentHarness tasks.
+    """Dual-mode low-power MacBook clamshell manager for remote phone-to-AgentHarness tasks.
 
-    States:
-      - `off`: normal macOS lid-close sleep restored.
-      - `standby` (合盖低能耗待机): `pmset -a disablesleep 1 lowpowermode 1`, display forced OFF via
-        `pmset displaysleepnow` whenever lid is closed (`AppleClamshellState = Yes`), and NO idle
-        `caffeinate` assertion held so CPU/disk drop to minimal standby draw while Wi-Fi/SSH stay alive.
-      - `working` (收到手机任务自动唤醒工作): scoped `caffeinate -i -m -s` (never `-d`/`-u`, so closed
-        lid screen stays pitch black!) keeps CPU/SSD/network responsive while tasks run, then drops
-        back to `standby` automatically after `work_cooldown_seconds` of inactivity.
+    Lid-close policies:
+      - `gui_ready=True` (合盖黑屏 · GUI 可用):
+          Sets hardware display backlight to 0% (`DisplayServicesSetBrightness(0.0)`) on lid close
+          and automatically restores the exact saved brightness when the lid opens, while holding
+          `caffeinate -d -i` so the desktop WindowServer stays UNLOCKED — enabling `computer-use`,
+          `screencapture`, AppleScript UI automation, and headed desktop apps with 0 backlight power!
+      - `gui_ready=False` (合盖锁屏 · 更安全):
+          Calls `pmset displaysleepnow` on lid close (triggers Lock Screen) and releases idle
+          `caffeinate` during standby; best for pure code/CLI/API tasks in shared spaces.
+    Both modes combine `pmset -a disablesleep 1 lowpowermode 1` + demand-wake on incoming phone tasks.
     """
 
     def __init__(self, workspace_root: Path, work_cooldown_seconds: float = 90.0) -> None:
@@ -193,7 +259,7 @@ class KeepAwakeManager:
             return False, f"未找到 osascript，请在终端运行 sudo {cmd_str}"
 
         if disable_sleep is True:
-            prompt_msg = "Agent Phone Bridge 需要授权以开启 MacBook 合盖低能耗待机（息屏不休眠 + 低电量模式）"
+            prompt_msg = "Agent Phone Bridge 需要授权以开启 MacBook 合盖低能耗待机（黑屏不休眠 + 低电量模式）"
         elif disable_sleep is False:
             prompt_msg = "Agent Phone Bridge 需要授权以关闭合盖待机并恢复 MacBook 原厂电源设置"
         else:
@@ -214,27 +280,42 @@ class KeepAwakeManager:
             return False, str(exc)
 
     def _set_pmset_disablesleep(self, disable_sleep: bool, prompt_admin: bool = True) -> tuple[bool, str]:
-        """Backward-compatible helper delegating to `_apply_pmset`."""
         return self._apply_pmset(disable_sleep=disable_sleep, prompt_admin=prompt_admin)
 
-    def _start_caffeinate(self, *, light_only: bool = False) -> Optional[int]:
-        """Spawn a tracked caffeinate process WITHOUT `-d` or `-u` so the display can stay pitch black."""
+    def _start_caffeinate(self, *, light_only: bool = False, keep_gui_unlocked: bool = False) -> Optional[int]:
+        """Spawn a tracked caffeinate process.
+
+        - `keep_gui_unlocked=True`: adds `-d` so macOS doesn't trigger Screen Lock while hardware
+          backlight is kept at 0% by `DisplayServicesSetBrightness(0.0)` during lid-close GUI mode.
+        - `keep_gui_unlocked=False`: omits `-d` and `-u` so display sleeps & locks normally.
+        """
+        st_data = self._load_state()
+        want_flags = (
+            ["-d", "-i"] if (keep_gui_unlocked and light_only)
+            else ["-d", "-i", "-m", "-s"] if keep_gui_unlocked
+            else ["-i"] if light_only
+            else ["-i", "-m", "-s"]
+        )
         existing = self._read_tracked_pid()
-        if existing is not None:
+        if existing is not None and st_data.get("caffeinate_flags") == want_flags:
             return existing
+        if existing is not None:
+            self._stop_caffeinate()
+
         self.state_dir.mkdir(parents=True, exist_ok=True)
         if self._is_macos():
             caff = shutil.which("caffeinate") or "/usr/bin/caffeinate"
             if not Path(caff).exists():
                 return None
-            flags = ["-i"] if light_only else ["-i", "-m", "-s"]
             proc = subprocess.Popen(
-                [caff, *flags],
+                [caff, *want_flags],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
             self.pid_path.write_text(str(proc.pid), encoding="utf-8")
+            st_data["caffeinate_flags"] = want_flags
+            self._save_state(st_data)
             return proc.pid
         inhib = shutil.which("systemd-inhibit")
         if inhib:
@@ -262,18 +343,48 @@ class KeepAwakeManager:
                 self.pid_path.unlink()
         except OSError:
             pass
+        st_data = self._load_state()
+        if "caffeinate_flags" in st_data:
+            st_data.pop("caffeinate_flags", None)
+            self._save_state(st_data)
         return stopped
+
+    def _dim_backlight_zero(self, st_data: Dict[str, Any]) -> bool:
+        """Save current non-zero brightness once and drop hardware backlight to 0.0 (pitch black, unlocked)."""
+        cur = get_display_brightness()
+        if cur is not None and cur >= 0.05 and not st_data.get("dimmed_by_bridge"):
+            st_data["saved_brightness"] = cur
+        if cur is None or cur > 0.005:
+            if set_display_brightness(0.0):
+                st_data["dimmed_by_bridge"] = True
+                self._save_state(st_data)
+                return True
+        else:
+            if not st_data.get("dimmed_by_bridge"):
+                st_data["dimmed_by_bridge"] = True
+                self._save_state(st_data)
+        return False
+
+    def _restore_backlight_if_dimmed(self, st_data: Dict[str, Any]) -> bool:
+        """Restore the user's saved display brightness cleanly when the lid opens or keep-awake turns off."""
+        if not st_data.get("dimmed_by_bridge"):
+            return False
+        saved = float(st_data.get("saved_brightness") or 0.55)
+        target = saved if saved >= 0.05 else 0.5
+        ok = set_display_brightness(target)
+        st_data["dimmed_by_bridge"] = False
+        self._save_state(st_data)
+        return ok
 
     def _prune_active_jobs(self, st_data: Dict[str, Any], now: Optional[float] = None) -> Dict[str, float]:
         ts_now = now if now is not None else time.time()
         raw = st_data.get("active_jobs")
         if not isinstance(raw, dict):
             return {}
-        # Drop any stale job older than 45 minutes so a crashed process never locks working mode forever
         return {str(k): float(v) for k, v in raw.items() if (ts_now - float(v)) < 2700.0}
 
     def notify_work_started(self, job_id: str) -> Dict[str, Any]:
-        """Transition from low-power standby to active working state when a remote phone task arrives."""
+        """Transition from standby to active working state when a remote phone task arrives."""
         st_data = self._load_state()
         now = time.time()
         jobs = self._prune_active_jobs(st_data, now)
@@ -283,9 +394,9 @@ class KeepAwakeManager:
         self._save_state(st_data)
 
         lid_on, _ = self._read_pmset_flags()
+        gui_ready = bool(st_data.get("gui_ready", False))
         if lid_on or self._read_tracked_pid() is not None:
-            # Hold full CPU/disk/network work assertion (still NO -d/-u so closed lid screen stays OFF)
-            self._start_caffeinate(light_only=False)
+            self._start_caffeinate(light_only=False, keep_gui_unlocked=gui_ready)
         return self.status()
 
     def notify_work_finished(self, job_id: str) -> Dict[str, Any]:
@@ -300,29 +411,56 @@ class KeepAwakeManager:
         return self.status()
 
     def tick(self, now: Optional[float] = None) -> Dict[str, Any]:
-        """Periodic lightweight watchdog tick (~2.5s):
-        1. If keep-awake is active and MacBook lid is CLOSED while display is lit, force display OFF.
-        2. If in lid-close mode with 0 active remote jobs past cooldown, release `caffeinate` -> low-power standby.
+        """Periodic lightweight watchdog tick (~2.0-2.5s):
+        - In `gui_ready` mode:
+            * Lid CLOSED -> drop hardware backlight to 0.0 (pitch black, desktop stays unlocked for GUI/computer-use!)
+              and keep lightweight `caffeinate -d -i` so macOS doesn't lock the GUI session.
+            * Lid OPEN -> immediately restore saved brightness!
+        - In `lock_screen` mode:
+            * Lid CLOSED & display awake -> `pmset displaysleepnow` (triggers Lock Screen).
+            * Idle past cooldown -> stop `caffeinate` for minimal standby draw.
         """
         ts_now = now if now is not None else time.time()
         lid_on, _ = self._read_pmset_flags()
         caff_on = self._read_tracked_pid() is not None
+        st_data = self._load_state()
+        gui_ready = bool(st_data.get("gui_ready", False))
         actions: list[str] = []
 
         if not (lid_on or caff_on):
+            if self._is_macos() and st_data.get("dimmed_by_bridge") and not is_lid_closed():
+                if self._restore_backlight_if_dimmed(st_data):
+                    actions.append("brightness_restored")
             return {"active": False, "actions": actions}
 
-        # 1. Force built-in display OFF whenever lid is closed & screen is still awake
-        if self._is_macos() and is_lid_closed() and not is_display_asleep():
-            if sleep_display_now():
-                actions.append("display_slept")
+        if self._is_macos():
+            lid_closed = is_lid_closed()
+            if gui_ready:
+                if lid_closed:
+                    if self._dim_backlight_zero(st_data):
+                        actions.append("backlight_zero")
+                else:
+                    if self._restore_backlight_if_dimmed(st_data):
+                        actions.append("brightness_restored")
+            else:
+                if st_data.get("dimmed_by_bridge"):
+                    if self._restore_backlight_if_dimmed(st_data):
+                        actions.append("brightness_restored")
+                if lid_closed and not is_display_asleep():
+                    if sleep_display_now():
+                        actions.append("display_slept")
 
-        # 2. Release heavy caffeinate assertion when idle past cooldown in lid-close standby mode
-        if lid_on and caff_on:
-            st_data = self._load_state()
+        # Demand-wake cooldown transition back to standby
+        if lid_on:
             jobs = self._prune_active_jobs(st_data, ts_now)
             last_work = float(st_data.get("last_work_ts") or 0.0)
-            if not jobs and (last_work == 0.0 or (ts_now - last_work) >= self.work_cooldown_seconds):
+            idle_past_cooldown = not jobs and (last_work == 0.0 or (ts_now - last_work) >= self.work_cooldown_seconds)
+            if gui_ready:
+                # In gui_ready standby: hold light `-d -i` (not `-m -s`) so disk can idle while GUI stays unlocked
+                if idle_past_cooldown and st_data.get("caffeinate_flags") != ["-d", "-i"]:
+                    self._start_caffeinate(light_only=True, keep_gui_unlocked=True)
+                    actions.append("entered_gui_standby")
+            elif caff_on and idle_past_cooldown:
                 if self._stop_caffeinate():
                     actions.append("entered_standby")
                 if st_data.get("active_jobs"):
@@ -339,44 +477,60 @@ class KeepAwakeManager:
         lid_on, low_pwr = self._read_pmset_flags() if sys_name == "Darwin" else (False, False)
         lid_closed = is_lid_closed() if sys_name == "Darwin" else False
         disp_asleep = is_display_asleep() if sys_name == "Darwin" else False
+        screen_locked = is_screen_locked() if sys_name == "Darwin" else False
+        brightness = get_display_brightness() if sys_name == "Darwin" else None
 
         st_data = self._load_state()
+        gui_ready = bool(st_data.get("gui_ready", False))
+        dimmed = bool(st_data.get("dimmed_by_bridge", False))
         now = time.time()
         active_jobs = self._prune_active_jobs(st_data, now)
         last_work = float(st_data.get("last_work_ts") or 0.0)
         in_cooldown = last_work > 0.0 and (now - last_work) < self.work_cooldown_seconds
-        working = bool(active_jobs) or (lid_on and caff_on and in_cooldown)
+        working = bool(active_jobs) or (lid_on and caff_on and in_cooldown and not (gui_ready and st_data.get("caffeinate_flags") == ["-d", "-i"]))
 
         enabled = caff_on or lid_on
         if lid_on:
-            if working:
+            if gui_ready:
+                power_phase = "working" if working else "standby"
+                mode = "lid_gui_ready"
+                if screen_locked:
+                    label = "桌面已锁屏（需解锁）"
+                    detail = "已选「黑屏可用桌面 GUI」，但当前处于锁屏界面；解锁一次后合盖即可 0% 背光黑屏运行键鼠/截屏/computer-use 任务。"
+                elif working:
+                    label = "合盖工作中（GUI 就绪）"
+                    detail = f"正在处理 {max(1, len(active_jobs))} 个手机任务（背光归零黑屏且桌面已解锁，支持 computer-use/截屏/点窗口）。"
+                else:
+                    scr_txt = "背光已归零" if (dimmed or (brightness is not None and brightness <= 0.01)) else "合盖自动黑屏"
+                    lpm_txt = "低电量待机 + " if low_pwr else ""
+                    label = "合盖黑屏 · GUI 可用"
+                    detail = f"{lpm_txt}{scr_txt}且桌面保持解锁，合盖也能跑键鼠/截屏/computer-use；开盖自动恢复亮度（仅建议安全环境使用）。"
+            elif working:
                 power_phase = "working"
                 mode = "lid_low_power" if low_pwr else "lid_close"
                 label = "合盖工作中"
-                detail = (
-                    f"正在处理 {max(1, len(active_jobs))} 个手机任务（保持全速网络与磁盘响应，合盖屏幕自动保持熄灭）；完成后自动回落低能耗待机。"
-                )
+                detail = f"正在处理 {max(1, len(active_jobs))} 个手机任务（保持全速网络与磁盘响应，合盖屏幕保持熄灭）；完成后自动回落低能耗待机。"
             elif low_pwr:
                 power_phase = "standby"
                 mode = "lid_low_power"
-                label = "合盖低能耗待机"
-                scr_txt = "屏幕已熄灭" if disp_asleep else ("合盖后自动灭屏" if not lid_closed else "正在灭屏")
-                detail = f"已开启低电量模式 + {scr_txt}，极低功耗等待手机消息，收到任务自动唤醒工作（装包前请关闭）。"
+                label = "合盖锁屏低能耗"
+                scr_txt = "屏幕已熄灭" if disp_asleep else ("合盖后自动锁屏灭屏" if not lid_closed else "正在灭屏")
+                detail = f"已开启低电量模式 + {scr_txt}，适合代码/终端/API 任务；如需合盖操作桌面 GUI 可切到「黑屏可用桌面」。"
             else:
                 power_phase = "standby"
                 mode = "lid_close"
                 label = "合盖运行中"
-                detail = "合盖不会休眠且合盖自动灭屏；点「开启低能耗」可叠加 Apple 低电量模式进一步省电。"
+                detail = "合盖不会休眠且合盖自动灭屏；点「开启低能耗」叠加低电量模式，或切到「黑屏可用桌面」支持 GUI 自动化。"
         elif caff_on:
             power_phase = "working" if active_jobs else "standby"
             mode = "screen_off"
             label = "息屏保活中"
-            detail = "锁屏/息屏后可继续工作；如需合盖低能耗待机，请点「授权合盖」。"
+            detail = "锁屏/息屏后可继续工作；如需合盖低能耗或合盖桌面 GUI，请点「授权合盖」。"
         else:
             power_phase = "off"
             mode = "off"
             label = "未开启"
-            detail = "开启后合盖自动熄屏进入低能耗待机，收到手机任务自动唤醒工作。"
+            detail = "开启后合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作（可选锁屏安全或黑屏桌面 GUI 可用）。"
 
         return {
             "ok": True,
@@ -387,8 +541,12 @@ class KeepAwakeManager:
             "caffeinate_pid": pid,
             "lid_close_awake": lid_on,
             "low_power_mode": low_pwr,
+            "gui_ready": gui_ready,
             "lid_closed": lid_closed,
             "display_asleep": disp_asleep,
+            "screen_locked": screen_locked,
+            "brightness": brightness,
+            "dimmed_by_bridge": dimmed,
             "power_phase": power_phase,
             "active_work_jobs": len(active_jobs),
             "mode": mode,
@@ -402,11 +560,15 @@ class KeepAwakeManager:
         allow_lid_close: bool = True,
         prompt_admin: bool = True,
         low_power_mode: bool = True,
+        gui_ready: Optional[bool] = None,
     ) -> Dict[str, Any]:
         st_data = self._load_state()
         cur_lid, cur_lpm = self._read_pmset_flags()
         if "orig_lowpowermode" not in st_data:
             st_data["orig_lowpowermode"] = bool(cur_lpm)
+        if gui_ready is not None:
+            st_data["gui_ready"] = bool(gui_ready)
+        effective_gui_ready = bool(st_data.get("gui_ready", False))
 
         admin_note = ""
         admin_cancelled = False
@@ -432,24 +594,34 @@ class KeepAwakeManager:
         self._save_state(st_data)
 
         if lid_now:
-            # In lid-close mode, only hold caffeinate when a task is active; idle = ultra-low-power standby!
             active_jobs = self._prune_active_jobs(st_data)
-            if not active_jobs:
-                self._stop_caffeinate()
-            if self._is_macos() and is_lid_closed():
-                sleep_display_now()
+            if effective_gui_ready:
+                # Keep desktop WindowServer unlocked via `-d -i` (no lock screen), while dimming backlight to 0% when lid closed
+                self._start_caffeinate(light_only=not bool(active_jobs), keep_gui_unlocked=True)
+                if self._is_macos():
+                    if is_lid_closed():
+                        self._dim_backlight_zero(st_data)
+                    else:
+                        self._restore_backlight_if_dimmed(st_data)
+            else:
+                self._restore_backlight_if_dimmed(st_data)
+                if not active_jobs:
+                    self._stop_caffeinate()
+                if self._is_macos() and is_lid_closed():
+                    sleep_display_now()
         else:
-            # Without pmset disablesleep, fall back to light idle caffeinate (no -d/-u so screen sleeps)
-            self._start_caffeinate(light_only=True)
+            self._start_caffeinate(light_only=True, keep_gui_unlocked=effective_gui_ready)
 
         st = self.status()
         st["admin_cancelled"] = admin_cancelled
         if admin_note:
             st["message"] = admin_note
+        elif lid_now and effective_gui_ready:
+            st["message"] = "已开启「合盖黑屏 · GUI 可用」：合盖自动 0% 背光黑屏并保持桌面解锁（支持 computer-use/截屏/点窗口），开盖自动恢复亮度。"
         elif lid_now and lpm_now:
-            st["message"] = "已开启合盖低能耗待机（自动灭屏 + 低电量模式），收到手机任务将自动唤醒工作。"
+            st["message"] = "已开启合盖锁屏低能耗待机（自动灭屏锁屏 + 低电量模式），收到手机任务自动唤醒工作。"
         elif lid_now:
-            st["message"] = "已开启合盖不关机（合盖自动灭屏），收到手机任务将自动工作。"
+            st["message"] = "已开启合盖不关机（合盖自动灭屏），收到手机任务自动唤醒工作。"
         elif st["caffeinate_running"]:
             st["message"] = "已开启息屏保活，锁屏熄屏后仍可继续接收手机任务。"
         else:
@@ -458,8 +630,10 @@ class KeepAwakeManager:
         return st
 
     def disable(self, prompt_admin: bool = True) -> Dict[str, Any]:
-        self._stop_caffeinate()
         st_data = self._load_state()
+        if self._is_macos():
+            self._restore_backlight_if_dimmed(st_data)
+        self._stop_caffeinate()
         orig_lpm = bool(st_data.get("orig_lowpowermode", False))
         cur_lid, cur_lpm = self._read_pmset_flags()
 
@@ -480,6 +654,7 @@ class KeepAwakeManager:
 
         st_data["active_jobs"] = {}
         st_data["last_work_ts"] = 0.0
+        st_data["gui_ready"] = False
         if not self._read_sleep_disabled():
             st_data["enabled_by_bridge"] = False
             st_data.pop("orig_lowpowermode", None)

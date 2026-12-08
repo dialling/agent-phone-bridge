@@ -121,7 +121,7 @@ def create_remote_app(
         async def _loop() -> None:
             try:
                 while True:
-                    await asyncio.sleep(2.5)
+                    await asyncio.sleep(2.0)
                     try:
                         await asyncio.to_thread(power_mgr.tick)
                     except Exception:
@@ -211,8 +211,9 @@ def create_remote_app(
         lid_close = bool(body.get("lid_close", False))
         low_power_mode = bool(body.get("low_power_mode", True))
         prompt_admin = bool(body.get("prompt_admin", False))
+        gui_ready = bool(body["gui_ready"]) if "gui_ready" in body and body["gui_ready"] is not None else None
         if enabled:
-            return await asyncio.to_thread(power_mgr.enable, lid_close, prompt_admin, low_power_mode)
+            return await asyncio.to_thread(power_mgr.enable, lid_close, prompt_admin, low_power_mode, gui_ready)
         return await asyncio.to_thread(power_mgr.disable, prompt_admin)
 
     @app.get("/api/remote/harnesses")

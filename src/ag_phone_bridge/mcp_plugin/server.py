@@ -901,6 +901,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         action: str = "status",
         lid_close: bool = True,
         low_power_mode: bool = True,
+        gui_ready: Optional[bool] = None,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         from ag_phone_bridge.remote.power import KeepAwakeManager
@@ -909,7 +910,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         mgr = KeepAwakeManager(ws)
         act = (action or "status").strip().lower()
         if act in {"on", "enable", "true"}:
-            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode)
+            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready)
         elif act in {"off", "disable", "false"}:
             res = await asyncio.to_thread(mgr.disable, True)
         else:
@@ -925,6 +926,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         enabled: bool = True,
         lid_close: bool = True,
         low_power_mode: bool = True,
+        gui_ready: Optional[bool] = None,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         from ag_phone_bridge.remote.power import KeepAwakeManager
@@ -932,7 +934,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         ws = _resolve_workspace(workspace_root)
         mgr = KeepAwakeManager(ws)
         if enabled:
-            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode)
+            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready)
         else:
             res = await asyncio.to_thread(mgr.disable, True)
         if snapshot_cache.get("data") is not None and not workspace_root:

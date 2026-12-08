@@ -77,11 +77,15 @@ type KeepAwakeInfo = {
   caffeinate_running?: boolean;
   lid_close_awake?: boolean;
   low_power_mode?: boolean;
+  gui_ready?: boolean;
   lid_closed?: boolean;
   display_asleep?: boolean;
+  screen_locked?: boolean;
+  brightness?: number | null;
+  dimmed_by_bridge?: boolean;
   power_phase?: 'working' | 'standby' | 'off';
   active_work_jobs?: number;
-  mode?: 'lid_low_power' | 'lid_close' | 'screen_off' | 'off';
+  mode?: 'lid_gui_ready' | 'lid_low_power' | 'lid_close' | 'screen_off' | 'off';
   label?: string;
   detail?: string;
   message?: string;
@@ -451,23 +455,36 @@ function renderKeepAwake() {
   const sub = document.getElementById('awake-sub');
   const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
   const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
+  const guiBtn = document.getElementById('btn-awake-gui') as HTMLButtonElement | null;
   if (!bar || !badge || !sub || !btn) return;
   const ka = state.keep_awake || { enabled: false, mode: 'off', label: '未开启' };
   const active = Boolean(ka.enabled);
   const lidOn = Boolean(ka.lid_close_awake);
   const lpmOn = Boolean(ka.low_power_mode);
+  const guiOn = Boolean(ka.gui_ready);
   bar.dataset.active = active ? 'true' : 'false';
-  badge.textContent = ka.label || (lidOn ? (lpmOn ? '合盖低能耗待机' : '合盖运行中') : active ? '息屏保活中' : '未开启');
-  badge.dataset.tone = lidOn ? 'ok' : active ? 'warn' : 'neutral';
+  badge.textContent = ka.label || (lidOn ? (guiOn ? '合盖黑屏 · GUI 可用' : lpmOn ? '合盖锁屏低能耗' : '合盖运行中') : active ? '息屏保活中' : '未开启');
+  badge.dataset.tone = ka.screen_locked && guiOn ? 'warn' : lidOn ? 'ok' : active ? 'warn' : 'neutral';
   sub.textContent =
     ka.detail ||
     (lidOn
-      ? '合盖自动灭屏低能耗待机，收到手机任务自动唤醒工作（装包前请关闭）'
+      ? '合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作（装包前请关闭）'
       : active
       ? '锁屏/息屏后可继续工作；如需合盖低能耗待机请点「授权合盖」'
-      : '开启后合盖自动灭屏进入低能耗待机，收到手机任务自动唤醒工作');
+      : '开启后合盖自动黑屏低能耗待机，收到手机任务自动唤醒工作');
   btn.textContent = active ? '关闭' : '开启';
   btn.className = active ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
+  if (guiBtn) {
+    if (lidOn) {
+      guiBtn.hidden = false;
+      guiBtn.textContent = guiOn ? '切回锁屏' : '黑屏可用桌面';
+      guiBtn.title = guiOn
+        ? '当前合盖后背光归零且不锁屏（支持 computer-use/截屏），点击切回更安全的锁屏模式'
+        : '切换为合盖 0% 背光黑屏但不锁屏，让键鼠/截屏/computer-use 在合盖时也能正常运行';
+    } else {
+      guiBtn.hidden = true;
+    }
+  }
   if (lidBtn) {
     if (active && !lidOn) {
       lidBtn.hidden = false;
@@ -481,21 +498,25 @@ function renderKeepAwake() {
   }
 }
 
-async function toggleKeepAwake(enabled: boolean, lidClose = true, lowPowerMode = true) {
+async function toggleKeepAwake(enabled: boolean, lidClose = true, lowPowerMode = true, guiReady?: boolean) {
   const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
   const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
+  const guiBtn = document.getElementById('btn-awake-gui') as HTMLButtonElement | null;
   if (btn) btn.disabled = true;
   if (lidBtn) lidBtn.disabled = true;
-  setFeedback(enabled ? '正在开启合盖低能耗待机（如需授权请在系统弹窗确认）' : '正在关闭息屏不关机', 'warn');
+  if (guiBtn) guiBtn.disabled = true;
+  setFeedback(enabled ? '正在更新合盖电源策略…' : '正在关闭息屏不关机', 'warn');
   try {
+    const args: Record<string, unknown> = {
+      enabled,
+      lid_close: lidClose,
+      low_power_mode: lowPowerMode,
+      ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+    };
+    if (typeof guiReady === 'boolean') args.gui_ready = guiReady;
     const res = await app.callServerTool({
       name: 'app_set_keep_awake',
-      arguments: {
-        enabled,
-        lid_close: lidClose,
-        low_power_mode: lowPowerMode,
-        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
-      },
+      arguments: args,
     });
     const sc = (res.structuredContent || {}) as KeepAwakeInfo;
     state.keep_awake = sc;
@@ -507,6 +528,7 @@ async function toggleKeepAwake(enabled: boolean, lidClose = true, lowPowerMode =
   } finally {
     if (btn) btn.disabled = false;
     if (lidBtn) lidBtn.disabled = false;
+    if (guiBtn) guiBtn.disabled = false;
   }
 }
 
@@ -832,7 +854,15 @@ function bindUI() {
   }
   const btnAwakeLid = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
   if (btnAwakeLid) {
-    btnAwakeLid.onclick = () => void toggleKeepAwake(true, true);
+    btnAwakeLid.onclick = () => void toggleKeepAwake(true, true, true);
+  }
+  const btnAwakeGui = document.getElementById('btn-awake-gui') as HTMLButtonElement | null;
+  if (btnAwakeGui) {
+    btnAwakeGui.onclick = () => {
+      const nextGui = !Boolean(state.keep_awake?.gui_ready);
+      const keepLpm = Boolean(state.keep_awake?.low_power_mode);
+      void toggleKeepAwake(true, true, keepLpm, nextGui);
+    };
   }
   $<HTMLButtonElement>('btn-open-sandbox').onclick = async () => {
     try {

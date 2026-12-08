@@ -13,7 +13,9 @@
 2. **Type-C 有线手机数据与屏幕 OCR（全 MCP 互通）**
    - 标准 stdio MCP 服务 + Skill，一键非破坏性注册到本机已安装的全部 AgentHarness（自动扫描 `nvm` / `fnm` / `volta` / `mise` / `pnpm` / Homebrew 及 macOS `.app` 内置 CLI）。
    - 支持 **一键截取手机当前屏幕并离线中英文 OCR**（iPhone CoreMediaIO + Apple Vision / Android ADB），按分类浏览并经 SHA-256 校验拉取微信、文档、哔哩哔哩（含 `entry.json` 标题解析）、抖音、游戏、小说与已装应用至独立沙盘目录。
-   - **MacBook 息屏/合盖低能耗待机 & 按需唤醒**：桌面「手机协同」面板内置一键 **「息屏不关机」** 三态电源管理（`pmset -a disablesleep 1 lowpowermode 1` + 合盖 `AppleClamshellState` 自动检测并立即 `pmset displaysleepnow` 熄灭背光防烧屏 + 空闲释放 `caffeinate` 极低功耗待机 + 收到手机任务自动唤醒工作、完成后自动回落待机；关闭时自动恢复原厂休眠与电量设置）。
+   - **MacBook 息屏/合盖低能耗待机 & 双模式支持（含 GUI 桌面自动化）**：桌面「手机协同」面板内置一键 **「息屏不关机」** 电源管理，支持两种合盖模式随时切换（均搭配 `pmset -a disablesleep 1 lowpowermode 1` + 收到手机任务自动唤醒工作、空闲自动回落低能耗待机）：
+     - **合盖锁屏低能耗（更安全）**：合盖自动 `pmset displaysleepnow` 灭屏并触发锁屏，适合代码/命令行/API/网页任务；
+     - **合盖黑屏 · GUI 可用（支持 `computer-use` / 截屏 / 桌面键鼠）**：合盖自动调用 macOS `DisplayServicesSetBrightness(0.0)` 将硬件背光归零彻底黑屏省电护屏，同时保持桌面会话解锁，使桌面键鼠点击、截屏、客户端自动化在合盖状态依然 100% 可用，开盖 2 秒内自动恢复原屏幕亮度。
    - **Antigravity 内置极速三分栏侧边栏面板（`35 KB` 零 I/O 启动）**：支持 **息屏/合盖不关机开关**、**一键启动远程服务**、**保存/复制高清二维码 PNG**、**导出隔空投送**、**安卓 Type-C 一键推送** 与 **一键同步其他 Harness**。
 3. **100% 自托管与零隐私中转**
    - **绝不经过任何第三方或作者服务器**：每台电脑首次启动自动生成本地随机 Token，私有配置仅保存在 `.gitignore` 忽略的 `.harness/remote_bridge.json` 中；默认走你自己的局域网，外出 5G 接入你自己的云服务器 / Tailscale / Cloudflare Tunnel / Telegram 机器人。

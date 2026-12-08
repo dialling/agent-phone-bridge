@@ -124,3 +124,56 @@ def test_keep_awake_low_power_clamshell_standby_and_demand_wake(tmp_path: Path, 
             assert r_off.status_code == 200 and r_off.json()["enabled"] is False
     finally:
         mgr._stop_caffeinate()
+
+
+def test_gui_ready_clamshell_zero_backlight_and_auto_restore(tmp_path: Path, monkeypatch) -> None:
+    ws = tmp_path / "repo_gui"
+    ws.mkdir()
+
+    fake = {
+        "sleep_disabled": True,
+        "low_power_mode": True,
+        "lid_closed": False,
+        "brightness": 0.62,
+        "display_sleep_calls": 0,
+    }
+
+    monkeypatch.setattr(KeepAwakeManager, "_read_pmset_flags", lambda self: (fake["sleep_disabled"], fake["low_power_mode"]))
+    monkeypatch.setattr(KeepAwakeManager, "_apply_pmset", lambda self, **kw: (True, ""))
+    monkeypatch.setattr(power_mod, "is_lid_closed", lambda: fake["lid_closed"])
+    monkeypatch.setattr(power_mod, "is_display_asleep", lambda: False)
+    monkeypatch.setattr(power_mod, "is_screen_locked", lambda: False)
+    monkeypatch.setattr(power_mod, "get_display_brightness", lambda: fake["brightness"])
+
+    def _fake_set_brightness(v: float) -> bool:
+        fake["brightness"] = round(float(v), 4)
+        return True
+
+    def _fake_sleep_disp() -> bool:
+        fake["display_sleep_calls"] += 1
+        return True
+
+    monkeypatch.setattr(power_mod, "set_display_brightness", _fake_set_brightness)
+    monkeypatch.setattr(power_mod, "sleep_display_now", _fake_sleep_disp)
+
+    mgr = KeepAwakeManager(ws, work_cooldown_seconds=5.0)
+    try:
+        # Enable GUI-ready mode while lid is open -> keeps brightness at 0.62 and holds unlocked GUI assertion
+        st = mgr.enable(allow_lid_close=True, prompt_admin=True, low_power_mode=True, gui_ready=True)
+        assert st["gui_ready"] is True and st["mode"] == "lid_gui_ready"
+        assert fake["brightness"] == 0.62
+
+        # Close lid -> watchdog drops hardware backlight to 0.0 WITHOUT calling displaysleepnow (no lock screen!)
+        fake["lid_closed"] = True
+        t1 = mgr.tick()
+        assert "backlight_zero" in t1["actions"]
+        assert fake["brightness"] == 0.0
+        assert fake["display_sleep_calls"] == 0
+
+        # Open lid -> watchdog automatically restores exact saved brightness (0.62)!
+        fake["lid_closed"] = False
+        t2 = mgr.tick()
+        assert "brightness_restored" in t2["actions"]
+        assert fake["brightness"] == 0.62
+    finally:
+        mgr._stop_caffeinate()

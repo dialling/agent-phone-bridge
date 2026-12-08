@@ -60,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     p_awake = sub.add_parser("keep-awake", help="Toggle MacBook screen-off / lid-close stay-awake mode")
     p_awake.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
     p_awake.add_argument("--no-lid-close", action="store_true", help="Only prevent idle/screen-off sleep without admin pmset")
+    p_awake.add_argument("--gui-ready", action="store_true", help="Dim backlight to 0%% without locking screen so desktop GUI/computer-use works lid-closed")
+    p_awake.add_argument("--lock-screen", action="store_true", help="Force lock screen on lid close (safer for pure CLI/code tasks)")
 
     args = parser.parse_args(argv)
     ws = args.workspace.expanduser().resolve()
@@ -132,7 +134,8 @@ def main(argv: list[str] | None = None) -> int:
 
         mgr = KeepAwakeManager(ws)
         if args.action == "on":
-            res = mgr.enable(allow_lid_close=not args.no_lid_close, prompt_admin=True)
+            gui_opt = True if args.gui_ready else (False if args.lock_screen else None)
+            res = mgr.enable(allow_lid_close=not args.no_lid_close, prompt_admin=True, gui_ready=gui_opt)
         elif args.action == "off":
             res = mgr.disable(prompt_admin=True)
         else:
