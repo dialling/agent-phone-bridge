@@ -428,6 +428,55 @@ const html = `<!doctype html>
       gap: 6px;
     }
 
+    .awake-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      background: var(--surface-1);
+      border: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    .awake-bar[data-active="true"] {
+      border-color: var(--ok);
+    }
+    .awake-main {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1;
+    }
+    .awake-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .awake-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .awake-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-1);
+    }
+    .awake-sub {
+      font-size: 11px;
+      color: var(--ink-2);
+    }
+    .awake-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
@@ -461,6 +510,23 @@ const html = `<!doctype html>
         <span id="tab-tasks-count" class="tab-count"></span>
       </button>
     </nav>
+
+    <div id="awake-bar" class="awake-bar" data-active="false">
+      <div class="awake-main">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+        <div class="awake-copy">
+          <div class="awake-title-row">
+            <span class="awake-title">息屏不关机</span>
+            <span id="awake-badge" class="badge" data-tone="neutral">未开启</span>
+          </div>
+          <span id="awake-sub" class="awake-sub">开启后 MacBook 息屏或合盖不休眠，可持续接收手机任务</span>
+        </div>
+      </div>
+      <div class="awake-actions">
+        <button id="btn-awake-lid" class="btn-ghost btn-sm" hidden>授权合盖</button>
+        <button id="btn-awake-toggle" class="btn-primary btn-sm">开启</button>
+      </div>
+    </div>
 
     <!-- Tab 1: Wired Type-C Phone Reader -->
     <section class="panel" data-panel="phone">

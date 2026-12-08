@@ -17,6 +17,7 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
     assert "Type-C 手机" in html
     assert "手机配对" in html
     assert "沙盘任务" in html
+    assert "息屏不关机" in html
     assert "开始说话" not in html  # Module 1 removed as requested
 
     server_params = StdioServerParameters(
@@ -37,6 +38,8 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             assert "app_get_pairing_info" in tools
             assert "app_export_client_bundle" in tools
             assert "app_qr_action" in tools
+            assert "mac_keep_awake" in tools
+            assert "app_set_keep_awake" in tools
             assert "sandbox_open_task_folder" in tools
             assert "sandbox_list_task_folders" in tools
             assert "sandbox_finalize_task_folder" in tools

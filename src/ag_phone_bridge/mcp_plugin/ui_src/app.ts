@@ -70,6 +70,18 @@ type PairingInfo = {
   harnesses?: HarnessClientInfo[];
 };
 
+type KeepAwakeInfo = {
+  ok?: boolean;
+  supported?: boolean;
+  enabled?: boolean;
+  caffeinate_running?: boolean;
+  lid_close_awake?: boolean;
+  mode?: 'lid_close' | 'screen_off' | 'off';
+  label?: string;
+  detail?: string;
+  message?: string;
+};
+
 type DashboardState = {
   workspace_root?: string;
   sandbox_root?: string;
@@ -77,6 +89,7 @@ type DashboardState = {
   devices_stale?: boolean;
   task_folders?: TaskFolder[];
   pairing?: PairingInfo;
+  keep_awake?: KeepAwakeInfo;
 };
 
 const app = new LiteMcpApp({ name: 'Antigravity Phone Bridge', version: '0.2.2' });
@@ -427,7 +440,63 @@ function applyDashboardPayload(payload: DashboardState) {
   }
 }
 
+function renderKeepAwake() {
+  const bar = document.getElementById('awake-bar');
+  const badge = document.getElementById('awake-badge');
+  const sub = document.getElementById('awake-sub');
+  const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
+  const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
+  if (!bar || !badge || !sub || !btn) return;
+  const ka = state.keep_awake || { enabled: false, mode: 'off', label: '未开启' };
+  const active = Boolean(ka.enabled);
+  const lidOn = Boolean(ka.lid_close_awake);
+  bar.dataset.active = active ? 'true' : 'false';
+  badge.textContent = ka.label || (lidOn ? '合盖运行中' : active ? '息屏保活中' : '未开启');
+  badge.dataset.tone = lidOn ? 'ok' : active ? 'warn' : 'neutral';
+  sub.textContent =
+    ka.detail ||
+    (lidOn
+      ? '合盖后仍可继续接收手机任务（放进电脑包前请关闭防发热）'
+      : active
+      ? '锁屏/息屏后可继续工作；如需合盖不休眠请点「授权合盖」'
+      : '开启后 MacBook 息屏或合盖不休眠，可持续接收手机任务');
+  btn.textContent = active ? '关闭' : '开启';
+  btn.className = active ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
+  if (lidBtn) {
+    lidBtn.hidden = !(active && !lidOn);
+  }
+}
+
+async function toggleKeepAwake(enabled: boolean, lidClose = true) {
+  const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
+  const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  if (lidBtn) lidBtn.disabled = true;
+  setFeedback(enabled ? '正在开启息屏/合盖不关机（如需合盖请在系统弹窗授权）' : '正在关闭息屏不关机', 'warn');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_set_keep_awake',
+      arguments: {
+        enabled,
+        lid_close: lidClose,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as KeepAwakeInfo;
+    state.keep_awake = sc;
+    renderKeepAwake();
+    const tone = sc.lid_close_awake ? 'ok' : sc.enabled ? 'warn' : sc.ok === false ? 'err' : 'ok';
+    setFeedback(String(sc.message || sc.label || '已更新电源状态'), tone);
+  } catch (err) {
+    setFeedback(`设置失败：${String(err)}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+    if (lidBtn) lidBtn.disabled = false;
+  }
+}
+
 function renderAll() {
+  renderKeepAwake();
   const devCount = (state.devices || []).length;
   const folderCount = (state.task_folders || []).length;
   $<HTMLSpanElement>('tab-phone-count').textContent = devCount > 0 ? String(devCount) : '';
@@ -739,6 +808,17 @@ function bindUI() {
   });
 
   $<HTMLButtonElement>('btn-refresh').onclick = () => void refreshDashboard(false);
+  const btnAwakeToggle = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
+  if (btnAwakeToggle) {
+    btnAwakeToggle.onclick = () => {
+      const curEnabled = Boolean(state.keep_awake?.enabled);
+      void toggleKeepAwake(!curEnabled, true);
+    };
+  }
+  const btnAwakeLid = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
+  if (btnAwakeLid) {
+    btnAwakeLid.onclick = () => void toggleKeepAwake(true, true);
+  }
   $<HTMLButtonElement>('btn-open-sandbox').onclick = async () => {
     try {
       const res = await app.callServerTool({

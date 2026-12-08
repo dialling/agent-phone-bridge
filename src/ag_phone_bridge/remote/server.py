@@ -23,6 +23,7 @@ from ag_phone_bridge.remote.android_builder import (
 from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
 from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
 from ag_phone_bridge.remote.net import get_lan_ip, get_machine_name
+from ag_phone_bridge.remote.power import KeepAwakeManager
 from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts, is_apple_signed_shortcut
 
 
@@ -99,6 +100,7 @@ def create_remote_app(
 ) -> FastAPI:
     ws = (workspace_root or Path(os.getenv("AG_PHONE_WORKSPACE_ROOT") or Path.cwd())).expanduser().resolve()
     remote_bridge = bridge or RemoteAntigravityBridge(workspace_root=ws)
+    power_mgr = KeepAwakeManager(remote_bridge.workspace_root)
     asr = asr_provider if asr_provider is not None else OptionalLocalASR()
     mobile_html_path = Path(__file__).parent / "mobile.html"
 
@@ -158,7 +160,33 @@ def create_remote_app(
             "harnesses": harnesses_info["harnesses"],
             "project_id": remote_bridge.ag_client.project_id,
             "lan_ip": get_lan_ip(),
+            "keep_awake": power_mgr.status(),
         }
+
+    @app.get("/api/remote/power")
+    async def get_remote_power(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        return power_mgr.status()
+
+    @app.post("/api/remote/power")
+    async def set_remote_power(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        enabled = bool(body.get("enabled"))
+        lid_close = bool(body.get("lid_close", False))
+        prompt_admin = bool(body.get("prompt_admin", False))
+        if enabled:
+            return await asyncio.to_thread(power_mgr.enable, lid_close, prompt_admin)
+        return await asyncio.to_thread(power_mgr.disable, prompt_admin)
 
     @app.get("/api/remote/harnesses")
     async def list_remote_harnesses(

@@ -265,12 +265,15 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             if devices_stale:
                 _schedule_device_refresh()
 
+        from ag_phone_bridge.remote.power import KeepAwakeManager
+
         payload: Dict[str, Any] = {
             "workspace_root": str(ws),
             "sandbox_root": str(sb) if sb is not None else str((ws / "tasks").resolve()),
             "devices": devices,
             "devices_stale": devices_stale,
             "task_folders": _list_folders_fast(ws, sb),
+            "keep_awake": KeepAwakeManager(ws).status(),
         }
         if include_pairing:
             payload["pairing"] = await _build_pairing_info(workspace_root=str(ws), allow_cached_gw=not fresh)
@@ -885,6 +888,56 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             {"ok": started, "started": started, "port": port, "log_path": str(log_path)},
             is_error=not started,
         )
+
+    @mcp.tool(
+        name="mac_keep_awake",
+        title="MacBook 息屏/合盖不关机（保活）",
+        description=(
+            "Query or toggle MacBook screen-off / lid-close stay-awake mode so the Mac keeps executing remote phone tasks. "
+            "action: 'status' | 'on' | 'off'; lid_close=True enables macOS pmset disablesleep via native admin authorization."
+        ),
+    )
+    async def mac_keep_awake(
+        action: str = "status",
+        lid_close: bool = True,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        from ag_phone_bridge.remote.power import KeepAwakeManager
+
+        ws = _resolve_workspace(workspace_root)
+        mgr = KeepAwakeManager(ws)
+        act = (action or "status").strip().lower()
+        if act in {"on", "enable", "true"}:
+            res = await asyncio.to_thread(mgr.enable, lid_close, True)
+        elif act in {"off", "disable", "false"}:
+            res = await asyncio.to_thread(mgr.disable, True)
+        else:
+            res = await asyncio.to_thread(mgr.status)
+        if snapshot_cache.get("data") is not None and not workspace_root:
+            snap = dict(snapshot_cache["data"])
+            snap["keep_awake"] = res
+            _update_snapshot_cache(snap)
+        return _result(str(res.get("message") or res.get("detail") or res.get("label")), res)
+
+    @mcp.tool(name="app_set_keep_awake", meta=APP_ONLY_META)
+    async def app_set_keep_awake(
+        enabled: bool = True,
+        lid_close: bool = True,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        from ag_phone_bridge.remote.power import KeepAwakeManager
+
+        ws = _resolve_workspace(workspace_root)
+        mgr = KeepAwakeManager(ws)
+        if enabled:
+            res = await asyncio.to_thread(mgr.enable, lid_close, True)
+        else:
+            res = await asyncio.to_thread(mgr.disable, True)
+        if snapshot_cache.get("data") is not None and not workspace_root:
+            snap = dict(snapshot_cache["data"])
+            snap["keep_awake"] = res
+            _update_snapshot_cache(snap)
+        return _result(str(res.get("message") or res.get("label")), res)
 
     @mcp.tool(name="app_install_all_harnesses", meta=APP_ONLY_META)
     async def app_install_all_harnesses(

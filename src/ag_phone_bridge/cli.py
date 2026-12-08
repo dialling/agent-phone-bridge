@@ -57,6 +57,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("usb-detect", help="Detect USB Type-C connected Android/iPhone devices")
 
+    p_awake = sub.add_parser("keep-awake", help="Toggle MacBook screen-off / lid-close stay-awake mode")
+    p_awake.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
+    p_awake.add_argument("--no-lid-close", action="store_true", help="Only prevent idle/screen-off sleep without admin pmset")
+
     args = parser.parse_args(argv)
     ws = args.workspace.expanduser().resolve()
 
@@ -122,6 +126,19 @@ def main(argv: list[str] | None = None) -> int:
         devs = asyncio.run(USBPhoneBridge().detect_devices())
         console.print_json(json.dumps([d.to_dict() for d in devs], ensure_ascii=False))
         return 0
+
+    if args.command == "keep-awake":
+        from ag_phone_bridge.remote.power import KeepAwakeManager
+
+        mgr = KeepAwakeManager(ws)
+        if args.action == "on":
+            res = mgr.enable(allow_lid_close=not args.no_lid_close, prompt_admin=True)
+        elif args.action == "off":
+            res = mgr.disable(prompt_admin=True)
+        else:
+            res = mgr.status()
+        console.print_json(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok", True) else 1
 
     return 1
 

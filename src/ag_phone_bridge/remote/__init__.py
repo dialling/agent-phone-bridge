@@ -16,6 +16,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "create_remote_app": (".server", "create_remote_app"),
     "decode_audio_to_16k_pcm16": (".server", "decode_audio_to_16k_pcm16"),
     "get_lan_ip": (".net", "get_lan_ip"),
+    "get_machine_name": (".net", "get_machine_name"),
+    "KeepAwakeManager": (".power", "KeepAwakeManager"),
     "build_android_http_shortcuts_json": (".android_builder", "build_android_http_shortcuts_json"),
     "build_android_termux_helper": (".android_builder", "build_android_termux_helper"),
     "make_qr_svg": (".android_builder", "make_qr_svg"),
