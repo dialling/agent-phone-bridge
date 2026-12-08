@@ -18,6 +18,7 @@ from ag_phone_bridge.remote.harnesses import (
     HarnessRunRequest,
     normalize_harness_id,
 )
+from ag_phone_bridge.remote.power import KeepAwakeManager
 from ag_phone_bridge.sandbox import TaskFolderManager
 
 
@@ -234,6 +235,7 @@ class RemoteAntigravityBridge:
             ag_client=self.ag_client,
             get_custom_cmd=lambda: self.custom_harness_cmd,
         )
+        self.power_mgr = KeepAwakeManager(self.workspace_root)
         preferred_harness = (
             default_harness
             or os.getenv("AG_PHONE_DEFAULT_HARNESS")
@@ -623,6 +625,10 @@ class RemoteAntigravityBridge:
         )
         self._jobs[job_id] = rec
         self._save_jobs()
+        try:
+            self.power_mgr.notify_work_started(job_id)
+        except Exception:
+            pass
 
         async def _finish_dispatch() -> None:
             ocr_blocks: List[str] = []
@@ -684,6 +690,11 @@ class RemoteAntigravityBridge:
                 rec.error = str(exc)
             self._jobs[job_id] = rec
             self._save_jobs()
+            if rec.antigravity_run_state != "RUN_STATE_RUNNING":
+                try:
+                    self.power_mgr.notify_work_finished(job_id)
+                except Exception:
+                    pass
 
         if background:
             _asyncio.create_task(_finish_dispatch())
@@ -712,6 +723,11 @@ class RemoteAntigravityBridge:
             txt = summary_file.read_text(encoding="utf-8", errors="replace").strip()
             if txt:
                 rec.summary = txt
+        if rec.antigravity_run_state in {"RUN_STATE_IDLE", "DISPATCH_FAILED"}:
+            try:
+                self.power_mgr.notify_work_finished(job_id)
+            except Exception:
+                pass
         self._save_jobs()
         return rec
 

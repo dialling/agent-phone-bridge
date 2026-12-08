@@ -76,7 +76,12 @@ type KeepAwakeInfo = {
   enabled?: boolean;
   caffeinate_running?: boolean;
   lid_close_awake?: boolean;
-  mode?: 'lid_close' | 'screen_off' | 'off';
+  low_power_mode?: boolean;
+  lid_closed?: boolean;
+  display_asleep?: boolean;
+  power_phase?: 'working' | 'standby' | 'off';
+  active_work_jobs?: number;
+  mode?: 'lid_low_power' | 'lid_close' | 'screen_off' | 'off';
   label?: string;
   detail?: string;
   message?: string;
@@ -450,35 +455,45 @@ function renderKeepAwake() {
   const ka = state.keep_awake || { enabled: false, mode: 'off', label: '未开启' };
   const active = Boolean(ka.enabled);
   const lidOn = Boolean(ka.lid_close_awake);
+  const lpmOn = Boolean(ka.low_power_mode);
   bar.dataset.active = active ? 'true' : 'false';
-  badge.textContent = ka.label || (lidOn ? '合盖运行中' : active ? '息屏保活中' : '未开启');
+  badge.textContent = ka.label || (lidOn ? (lpmOn ? '合盖低能耗待机' : '合盖运行中') : active ? '息屏保活中' : '未开启');
   badge.dataset.tone = lidOn ? 'ok' : active ? 'warn' : 'neutral';
   sub.textContent =
     ka.detail ||
     (lidOn
-      ? '合盖后仍可继续接收手机任务（放进电脑包前请关闭防发热）'
+      ? '合盖自动灭屏低能耗待机，收到手机任务自动唤醒工作（装包前请关闭）'
       : active
-      ? '锁屏/息屏后可继续工作；如需合盖不休眠请点「授权合盖」'
-      : '开启后 MacBook 息屏或合盖不休眠，可持续接收手机任务');
+      ? '锁屏/息屏后可继续工作；如需合盖低能耗待机请点「授权合盖」'
+      : '开启后合盖自动灭屏进入低能耗待机，收到手机任务自动唤醒工作');
   btn.textContent = active ? '关闭' : '开启';
   btn.className = active ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
   if (lidBtn) {
-    lidBtn.hidden = !(active && !lidOn);
+    if (active && !lidOn) {
+      lidBtn.hidden = false;
+      lidBtn.textContent = '授权合盖';
+    } else if (lidOn && !lpmOn) {
+      lidBtn.hidden = false;
+      lidBtn.textContent = '开启低能耗';
+    } else {
+      lidBtn.hidden = true;
+    }
   }
 }
 
-async function toggleKeepAwake(enabled: boolean, lidClose = true) {
+async function toggleKeepAwake(enabled: boolean, lidClose = true, lowPowerMode = true) {
   const btn = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
   const lidBtn = document.getElementById('btn-awake-lid') as HTMLButtonElement | null;
   if (btn) btn.disabled = true;
   if (lidBtn) lidBtn.disabled = true;
-  setFeedback(enabled ? '正在开启息屏/合盖不关机（如需合盖请在系统弹窗授权）' : '正在关闭息屏不关机', 'warn');
+  setFeedback(enabled ? '正在开启合盖低能耗待机（如需授权请在系统弹窗确认）' : '正在关闭息屏不关机', 'warn');
   try {
     const res = await app.callServerTool({
       name: 'app_set_keep_awake',
       arguments: {
         enabled,
         lid_close: lidClose,
+        low_power_mode: lowPowerMode,
         ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
       },
     });

@@ -13,7 +13,7 @@
 2. **Type-C 有线手机数据与屏幕 OCR（全 MCP 互通）**
    - 标准 stdio MCP 服务 + Skill，一键非破坏性注册到本机已安装的全部 AgentHarness（自动扫描 `nvm` / `fnm` / `volta` / `mise` / `pnpm` / Homebrew 及 macOS `.app` 内置 CLI）。
    - 支持 **一键截取手机当前屏幕并离线中英文 OCR**（iPhone CoreMediaIO + Apple Vision / Android ADB），按分类浏览并经 SHA-256 校验拉取微信、文档、哔哩哔哩（含 `entry.json` 标题解析）、抖音、游戏、小说与已装应用至独立沙盘目录。
-   - **MacBook 息屏/合盖不关机**：桌面「手机协同」面板内置一键 **「息屏不关机」** 开关（`caffeinate -i -m -s` + macOS 原生授权 `pmset -a disablesleep 1`），合上 MacBook 盖子仍保持在线不断网，可持续接收并执行手机远程任务（支持随时一键关闭恢复默认休眠）。
+   - **MacBook 息屏/合盖低能耗待机 & 按需唤醒**：桌面「手机协同」面板内置一键 **「息屏不关机」** 三态电源管理（`pmset -a disablesleep 1 lowpowermode 1` + 合盖 `AppleClamshellState` 自动检测并立即 `pmset displaysleepnow` 熄灭背光防烧屏 + 空闲释放 `caffeinate` 极低功耗待机 + 收到手机任务自动唤醒工作、完成后自动回落待机；关闭时自动恢复原厂休眠与电量设置）。
    - **Antigravity 内置极速三分栏侧边栏面板（`35 KB` 零 I/O 启动）**：支持 **息屏/合盖不关机开关**、**一键启动远程服务**、**保存/复制高清二维码 PNG**、**导出隔空投送**、**安卓 Type-C 一键推送** 与 **一键同步其他 Harness**。
 3. **100% 自托管与零隐私中转**
    - **绝不经过任何第三方或作者服务器**：每台电脑首次启动自动生成本地随机 Token，私有配置仅保存在 `.gitignore` 忽略的 `.harness/remote_bridge.json` 中；默认走你自己的局域网，外出 5G 接入你自己的云服务器 / Tailscale / Cloudflare Tunnel / Telegram 机器人。
@@ -83,7 +83,7 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
 
 ### 3. 启动远程服务并扫码配对
 
-- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **手机协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；外出合盖运行可直接在面板顶部点开启 **「息屏不关机」**（或终端运行 `.venv/bin/agent-phone keep-awake on` / `off`，放入密闭电脑包前请务必关闭防发热）。
+- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **手机协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；合盖低能耗挂机可直接在面板顶部点开启 **「息屏不关机」**（合盖自动灭屏 + 低电量待机，收到任务自动唤醒工作；放入密闭电脑包前请务必关闭防发热）。
 - **命令行启动**：
 
 ```bash

@@ -519,7 +519,7 @@ const html = `<!doctype html>
             <span class="awake-title">息屏不关机</span>
             <span id="awake-badge" class="badge" data-tone="neutral">未开启</span>
           </div>
-          <span id="awake-sub" class="awake-sub">开启后 MacBook 息屏或合盖不休眠，可持续接收手机任务</span>
+          <span id="awake-sub" class="awake-sub">开启后合盖自动灭屏低能耗待机，收到手机任务自动唤醒工作</span>
         </div>
       </div>
       <div class="awake-actions">

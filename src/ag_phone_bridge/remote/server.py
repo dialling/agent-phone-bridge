@@ -100,7 +100,7 @@ def create_remote_app(
 ) -> FastAPI:
     ws = (workspace_root or Path(os.getenv("AG_PHONE_WORKSPACE_ROOT") or Path.cwd())).expanduser().resolve()
     remote_bridge = bridge or RemoteAntigravityBridge(workspace_root=ws)
-    power_mgr = KeepAwakeManager(remote_bridge.workspace_root)
+    power_mgr = remote_bridge.power_mgr
     asr = asr_provider if asr_provider is not None else OptionalLocalASR()
     mobile_html_path = Path(__file__).parent / "mobile.html"
 
@@ -114,6 +114,32 @@ def create_remote_app(
     )
     app.state.bridge = remote_bridge
     app.state.asr = asr
+    app.state.power_watchdog_task = None
+
+    @app.on_event("startup")
+    async def _start_power_watchdog() -> None:
+        async def _loop() -> None:
+            try:
+                while True:
+                    await asyncio.sleep(2.5)
+                    try:
+                        await asyncio.to_thread(power_mgr.tick)
+                    except Exception:
+                        pass
+            except asyncio.CancelledError:
+                return
+
+        app.state.power_watchdog_task = asyncio.create_task(_loop())
+
+    @app.on_event("shutdown")
+    async def _stop_power_watchdog() -> None:
+        task = getattr(app.state, "power_watchdog_task", None)
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     def _require_auth(
         token_q: Optional[str] = Query(default=None, alias="token"),
@@ -183,9 +209,10 @@ def create_remote_app(
         body = await request.json()
         enabled = bool(body.get("enabled"))
         lid_close = bool(body.get("lid_close", False))
+        low_power_mode = bool(body.get("low_power_mode", True))
         prompt_admin = bool(body.get("prompt_admin", False))
         if enabled:
-            return await asyncio.to_thread(power_mgr.enable, lid_close, prompt_admin)
+            return await asyncio.to_thread(power_mgr.enable, lid_close, prompt_admin, low_power_mode)
         return await asyncio.to_thread(power_mgr.disable, prompt_admin)
 
     @app.get("/api/remote/harnesses")

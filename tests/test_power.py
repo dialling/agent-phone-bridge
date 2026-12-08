@@ -1,62 +1,113 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 from fastapi.testclient import TestClient
 
 from ag_phone_bridge.remote import AntigravityClient, KeepAwakeManager, RemoteAntigravityBridge, create_remote_app
-from ag_phone_bridge.remote.power import parse_pmset_sleep_disabled
+from ag_phone_bridge.remote import power as power_mod
+from ag_phone_bridge.remote.power import parse_pmset_lowpowermode, parse_pmset_sleep_disabled
 
 
-def test_parse_pmset_sleep_disabled() -> None:
+def test_parse_pmset_flags() -> None:
     assert parse_pmset_sleep_disabled("Currently in use:\n sleep 1\n") is False
     assert parse_pmset_sleep_disabled("Currently in use:\n SleepDisabled        0\n") is False
     assert parse_pmset_sleep_disabled("Currently in use:\n SleepDisabled        1\n") is True
+    assert parse_pmset_lowpowermode("Currently in use:\n lowpowermode         0\n") is False
+    assert parse_pmset_lowpowermode("Currently in use:\n lowpowermode         1\n") is True
 
 
-def test_keep_awake_manager_lifecycle_and_api(tmp_path: Path, monkeypatch) -> None:
+def test_keep_awake_low_power_clamshell_standby_and_demand_wake(tmp_path: Path, monkeypatch) -> None:
     ws = tmp_path / "repo"
     sb = tmp_path / "sandbox"
     ws.mkdir()
 
-    # Mock pmset state so tests never trigger macOS admin dialogs or mutate host pmset
-    fake_state = {"sleep_disabled": False}
+    fake = {
+        "sleep_disabled": False,
+        "low_power_mode": False,
+        "lid_closed": False,
+        "display_asleep": False,
+        "display_sleep_calls": 0,
+    }
 
-    def _fake_read(self) -> bool:
-        return fake_state["sleep_disabled"]
+    def _fake_read_flags(self) -> Tuple[bool, bool]:
+        return fake["sleep_disabled"], fake["low_power_mode"]
 
-    def _fake_set(self, disable_sleep: bool, prompt_admin: bool = True) -> Tuple[bool, str]:
+    def _fake_apply(
+        self,
+        *,
+        disable_sleep: Optional[bool] = None,
+        low_power_mode: Optional[bool] = None,
+        prompt_admin: bool = True,
+    ) -> Tuple[bool, str]:
         if not prompt_admin:
             return False, "needs admin"
-        fake_state["sleep_disabled"] = disable_sleep
+        if disable_sleep is not None:
+            fake["sleep_disabled"] = disable_sleep
+        if low_power_mode is not None:
+            fake["low_power_mode"] = low_power_mode
         return True, ""
 
-    monkeypatch.setattr(KeepAwakeManager, "_read_sleep_disabled", _fake_read)
-    monkeypatch.setattr(KeepAwakeManager, "_set_pmset_disablesleep", _fake_set)
+    def _fake_sleep_display() -> bool:
+        fake["display_sleep_calls"] += 1
+        fake["display_asleep"] = True
+        return True
 
-    mgr = KeepAwakeManager(ws)
+    monkeypatch.setattr(KeepAwakeManager, "_read_pmset_flags", _fake_read_flags)
+    monkeypatch.setattr(KeepAwakeManager, "_apply_pmset", _fake_apply)
+    monkeypatch.setattr(power_mod, "is_lid_closed", lambda: fake["lid_closed"])
+    monkeypatch.setattr(power_mod, "is_display_asleep", lambda: fake["display_asleep"])
+    monkeypatch.setattr(power_mod, "sleep_display_now", _fake_sleep_display)
+
+    mgr = KeepAwakeManager(ws, work_cooldown_seconds=5.0)
     try:
-        st0 = mgr.status()
-        assert st0["enabled"] is False and st0["mode"] == "off"
+        assert mgr.status()["mode"] == "off"
 
-        # Enable full lid-close mode
-        st1 = mgr.enable(allow_lid_close=True, prompt_admin=True)
+        # 1. Enable -> activates disablesleep=1 + lowpowermode=1, rests in low-power standby (NO idle caffeinate!)
+        st1 = mgr.enable(allow_lid_close=True, prompt_admin=True, low_power_mode=True)
         assert st1["ok"] is True
-        assert st1["enabled"] is True
-        assert st1["caffeinate_running"] is True
         assert st1["lid_close_awake"] is True
-        assert st1["mode"] == "lid_close"
+        assert st1["low_power_mode"] is True
+        assert st1["caffeinate_running"] is False  # standby releases idle caffeinate
+        assert st1["power_phase"] == "standby"
+        assert st1["mode"] == "lid_low_power"
 
-        # Disable cleanly restores pmset and stops caffeinate
-        st2 = mgr.disable(prompt_admin=True)
-        assert st2["ok"] is True
-        assert st2["enabled"] is False
-        assert st2["caffeinate_running"] is False
-        assert st2["lid_close_awake"] is False
-        assert st2["mode"] == "off"
+        # 2. Lid OPEN -> tick() MUST NOT turn off the user's screen
+        t_open = mgr.tick()
+        assert "display_slept" not in t_open["actions"]
+        assert fake["display_sleep_calls"] == 0
 
-        # Verify remote HTTP API /api/remote/power (screen-off caffeinate without GUI admin prompt)
+        # 3. Lid CLOSED while display is still lit -> tick() immediately turns display OFF!
+        fake["lid_closed"] = True
+        fake["display_asleep"] = False
+        t_closed = mgr.tick()
+        assert "display_slept" in t_closed["actions"]
+        assert fake["display_asleep"] is True and fake["display_sleep_calls"] == 1
+
+        # 4. Phone task arrives -> transitions to working state & holds caffeinate (without waking display!)
+        st_work = mgr.notify_work_started("rjob_test1")
+        assert st_work["power_phase"] == "working"
+        assert st_work["caffeinate_running"] is True
+        assert st_work["active_work_jobs"] == 1
+
+        # 5. Task finishes -> stays working during cooldown, then tick() after cooldown returns to low-power standby!
+        mgr.notify_work_finished("rjob_test1")
+        t_during = mgr.tick(now=mgr._load_state()["last_work_ts"] + 1.0)
+        assert "entered_standby" not in t_during["actions"]
+        t_after = mgr.tick(now=mgr._load_state()["last_work_ts"] + 10.0)
+        assert "entered_standby" in t_after["actions"]
+        assert mgr.status()["caffeinate_running"] is False
+        assert mgr.status()["power_phase"] == "standby"
+
+        # 6. Disable -> restores original disablesleep=0 and original lowpowermode=False
+        st_off = mgr.disable(prompt_admin=True)
+        assert st_off["ok"] is True
+        assert st_off["enabled"] is False
+        assert fake["sleep_disabled"] is False
+        assert fake["low_power_mode"] is False
+
+        # 7. Remote HTTP API /api/remote/power
         bridge = RemoteAntigravityBridge(
             workspace_root=ws,
             ag_client=AntigravityClient(ls_address="localhost:65084", csrf_token="csrf"),
@@ -66,12 +117,9 @@ def test_keep_awake_manager_lifecycle_and_api(tmp_path: Path, monkeypatch) -> No
         app = create_remote_app(bridge=bridge, workspace_root=ws)
         hdrs = {"X-VH-Token": "tok_pwr_123"}
         with TestClient(app) as client:
-            r_get = client.get("/api/remote/power", headers=hdrs)
-            assert r_get.status_code == 200 and r_get.json()["mode"] == "off"
-
+            assert client.get("/api/remote/power", headers=hdrs).json()["mode"] == "off"
             r_on = client.post("/api/remote/power", headers=hdrs, json={"enabled": True, "lid_close": False})
             assert r_on.status_code == 200 and r_on.json()["caffeinate_running"] is True
-
             r_off = client.post("/api/remote/power", headers=hdrs, json={"enabled": False})
             assert r_off.status_code == 200 and r_off.json()["enabled"] is False
     finally:
