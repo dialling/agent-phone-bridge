@@ -12,6 +12,7 @@ const bundled = await esbuild.build({
   format: 'iife',
   platform: 'browser',
   minify: true,
+  charset: 'utf8',
   treeShaking: true,
   drop: ['console', 'debugger'],
   write: false,

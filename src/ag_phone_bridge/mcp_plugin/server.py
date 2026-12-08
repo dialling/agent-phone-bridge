@@ -139,13 +139,11 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     def _get_panel_html_cached() -> str:
         override = os.getenv("AG_PHONE_PANEL_HTML", "").strip()
-        if not override and html_cache["content"]:
-            return html_cache["content"]
         path = Path(override).expanduser() if override else (Path(__file__).parent / "panel.html")
         try:
             stat = path.stat()
         except OSError:
-            return "<!doctype html><html><body><p>panel.html not built</p></body></html>"
+            return html_cache["content"] or "<!doctype html><html><body><p>panel.html not built</p></body></html>"
         p_str = str(path)
         if html_cache["path"] == p_str and html_cache["mtime_ns"] == stat.st_mtime_ns and html_cache["content"]:
             return html_cache["content"]
