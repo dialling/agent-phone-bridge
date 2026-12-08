@@ -40,6 +40,10 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             assert "app_qr_action" in tools
             assert "mac_keep_awake" in tools
             assert "app_set_keep_awake" in tools
+            assert "agent_list_harnesses" in tools
+            assert "agent_delegate_task" in tools
+            assert "agent_handoff_conversation" in tools
+            assert "agent_handoff_status" in tools
             assert "sandbox_open_task_folder" in tools
             assert "sandbox_list_task_folders" in tools
             assert "sandbox_finalize_task_folder" in tools

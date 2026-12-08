@@ -352,6 +352,15 @@ class RemoteAntigravityBridge:
         self.default_harness: str = self.harness_registry.resolve_default(preferred_harness)
         self._save_config()
         self._jobs: Dict[str, RemoteJobRecord] = self._load_jobs()
+        self._coordinator: Any = None
+
+    @property
+    def coordinator(self) -> Any:
+        if self._coordinator is None:
+            from ag_phone_bridge.remote.collaboration import CrossAgentCoordinator
+
+            self._coordinator = CrossAgentCoordinator(self)
+        return self._coordinator
 
     def _load_config(self) -> Dict[str, Any]:
         if not self.cfg_path.exists():

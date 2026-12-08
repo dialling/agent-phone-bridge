@@ -470,6 +470,10 @@ class WorkBuddyHarnessAdapter(_SubprocessCLIHarness):
         extra_env: Dict[str, str] = {}
         if ".app/Contents/Resources" in binary:
             extra_env["CODEBUDDY_FORCE_LITE_WB_BUNDLE"] = "1"
+            if not os.getenv("CODEBUDDY_CONFIG_DIR"):
+                wb_ai_dir = Path.home() / ".workbuddy-ai"
+                if wb_ai_dir.is_dir():
+                    extra_env["CODEBUDDY_CONFIG_DIR"] = str(wb_ai_dir)
         else:
             extra_env["CODEBUDDY_FORCE_HEADLESS_BUNDLE"] = "1"
 
@@ -480,13 +484,22 @@ class WorkBuddyHarnessAdapter(_SubprocessCLIHarness):
             "text",
             "--permission-mode",
             perm,
-            "--add-dir",
-            str(req.folder_path),
         ]
         if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
             cmd.extend(["--model", req.model])
-        cmd.append(req.prompt)
+        cmd.extend(["--", req.prompt])
         return cmd, extra_env, None
+
+    async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
+        res = await super().execute(req)
+        if res.ok and "authentication required" in (res.summary or "").lower():
+            return HarnessRunResult(
+                ok=False,
+                run_state="DISPATCH_FAILED",
+                error="WorkBuddy CLI 尚未登录：请在终端运行一次 codebuddy 并执行 /login 完成账号授权（或设置 CODEBUDDY_API_KEY）。",
+                response_file=res.response_file,
+            )
+        return res
 
 
 class ClaudeCodeHarnessAdapter(_SubprocessCLIHarness):

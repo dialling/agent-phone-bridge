@@ -247,6 +247,7 @@
           <button type="button" class="sm" onclick="closeConvDetail()">← 返回列表</button>
           <div class="detail-actions">
             <span id="detail-badge" class="badge">加载中</span>
+            <button id="btn-handoff-conv" type="button" class="sm" onclick="toggleHandoffBox(true)">⇄ 交接引擎</button>
             <button id="btn-rename-conv" type="button" class="sm" onclick="toggleRenameBox(true)">改标题</button>
             <button id="btn-pin-conv" type="button" class="sm" onclick="togglePinConv()">置顶</button>
             <button id="btn-arch-conv" type="button" class="sm" onclick="archiveActiveConv()">归档</button>
@@ -254,6 +255,14 @@
           </div>
         </div>
         <div id="detail-title" class="detail-title"></div>
+        <div id="handoff-box" class="new-folder-box" hidden style="margin-bottom:8px;flex-direction:column;align-items:stretch">
+          <div class="folder-row">
+            <select id="handoff-target-sel" aria-label="目标交接引擎"></select>
+            <button type="button" class="sm" onclick="toggleHandoffBox(false)">取消</button>
+          </div>
+          <input id="handoff-inst-input" type="text" placeholder="附言指令（选填，留空则自动一字不差承接继续工作）" onkeydown="if(event.key==='Enter'){event.preventDefault();runConvHandoff();}" />
+          <button id="btn-run-handoff" type="button" class="primary" onclick="runConvHandoff()">一字不差交接给目标引擎执行</button>
+        </div>
         <div id="rename-box" class="new-folder-box" hidden style="margin-bottom:8px">
           <input id="rename-input" type="text" placeholder="输入新的对话标题" onkeydown="if(event.key==='Enter'){event.preventDefault();saveConvTitle();}" />
           <button type="button" class="sm" onclick="saveConvTitle()">保存</button>
@@ -964,6 +973,7 @@
       document.getElementById('conv-list-view').hidden = true;
       document.getElementById('conv-detail-view').hidden = false;
       document.getElementById('rename-box').hidden = true;
+      document.getElementById('handoff-box').hidden = true;
       document.getElementById('reply-status').textContent = '';
       document.getElementById('msg-stream').innerHTML = '<p class="muted">正在读取对话内容…</p>';
       scheduleConvPoll();
@@ -1034,9 +1044,74 @@
       const box = document.getElementById('rename-box');
       box.hidden = !show;
       if (show) {
+        document.getElementById('handoff-box').hidden = true;
         const inp = document.getElementById('rename-input');
         inp.value = activeConvDetail?.title || '';
         setTimeout(() => inp.focus(), 30);
+      }
+    }
+    function toggleHandoffBox(show) {
+      const box = document.getElementById('handoff-box');
+      box.hidden = !show;
+      if (show) {
+        document.getElementById('rename-box').hidden = true;
+        const sel = document.getElementById('handoff-target-sel');
+        const curH = activeConvDetail?.harness || '';
+        const list = harnessesCatalog.length
+          ? harnessesCatalog
+          : Object.keys(HARNESS_LABELS).map(id => ({ id, name: HARNESS_LABELS[id], available: true }));
+        sel.innerHTML = list.map(h => {
+          const tag = h.available ? '（就绪）' : '（未安装）';
+          return `<option value="${escAttr(h.id)}">${escAttr(h.name || h.id)}${tag}</option>`;
+        }).join('');
+        const prefer = list.find(h => h.available && h.id !== curH) || list.find(h => h.available) || list[0];
+        if (prefer) sel.value = prefer.id;
+        const inp = document.getElementById('handoff-inst-input');
+        inp.value = '';
+        setTimeout(() => inp.focus(), 30);
+      }
+    }
+    async function runConvHandoff() {
+      if (!activeConvId) return;
+      const target_harness = document.getElementById('handoff-target-sel').value;
+      const instruction = document.getElementById('handoff-inst-input').value.trim();
+      const st = document.getElementById('reply-status');
+      const btn = document.getElementById('btn-run-handoff');
+      if (!target_harness) return;
+      btn.disabled = true;
+      btn.textContent = '正在打包一字不差原文并交接…';
+      st.textContent = `正在导出完整对话原文并交接给 ${HARNESS_LABELS[target_harness] || target_harness}…`;
+      try {
+        const res = await fetch(activeBase + '/api/remote/conversations/' + encodeURIComponent(activeConvId) + '/handoff?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target_harness,
+            instruction,
+            thinking_effort: document.getElementById('effort-sel').value,
+            security_level: document.getElementById('sec-sel').value,
+            wait: false,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          toggleHandoffBox(false);
+          const hf = data.handoff || {};
+          const msg = `已一字不差交接给 ${hf.target_harness_name || target_harness}（${hf.verbatim_turn_count || 0} 条消息 / ${hf.verbatim_char_count || 0} 字符）`;
+          if (data.new_conv_id) {
+            openConvDetail(data.new_conv_id);
+          } else {
+            void loadConversations(false);
+          }
+          st.textContent = msg;
+        } else {
+          st.textContent = '交接失败：' + (data.detail || data.handoff?.error || `HTTP ${res.status}`);
+        }
+      } catch (err) {
+        st.textContent = '交接失败：' + (err && err.message ? err.message : String(err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '一字不差交接给目标引擎执行';
       }
     }
     async function saveConvTitle() {

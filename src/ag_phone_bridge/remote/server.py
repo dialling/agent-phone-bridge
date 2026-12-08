@@ -510,6 +510,114 @@ def create_remote_app(
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    @app.post("/api/remote/conversations/{conv_id}/handoff")
+    async def handoff_remote_conversation(
+        conv_id: str,
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        target_harness = str(body.get("target_harness") or body.get("harness") or "").strip()
+        instruction = str(body.get("instruction") or body.get("text") or "").strip()
+        workdir = str(body.get("workdir") or body.get("target_folder") or "").strip()
+        model = str(body.get("model") or "default").strip()
+        thinking_effort = str(body.get("thinking_effort") or "medium").strip()
+        security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+        wait = bool(body.get("wait", False))
+        try:
+            rec = await remote_bridge.coordinator.handoff_conversation(
+                source_conversation_id=conv_id,
+                target_harness=target_harness,
+                instruction=instruction,
+                workdir=workdir,
+                model=model,
+                thinking_effort=thinking_effort,
+                security_level=security_level,
+                include_full_verbatim=True,
+                wait=wait,
+                allow_arbitrary_workdir=False,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "ok": rec.status != "failed",
+            "handoff": rec.to_dict(),
+            "new_conv_id": rec.new_conv_id,
+        }
+
+    @app.post("/api/remote/agents/delegate")
+    async def delegate_remote_agent(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        target_harness = str(body.get("target_harness") or body.get("harness") or "").strip()
+        task = str(body.get("task") or body.get("instruction") or body.get("text") or "").strip()
+        workdir = str(body.get("workdir") or body.get("target_folder") or "").strip()
+        model = str(body.get("model") or "default").strip()
+        thinking_effort = str(body.get("thinking_effort") or "medium").strip()
+        security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+        source_agent = str(body.get("source_agent") or "mobile_web").strip()
+        wait = bool(body.get("wait", False))
+        try:
+            rec = await remote_bridge.coordinator.delegate_task(
+                target_harness=target_harness,
+                task=task,
+                workdir=workdir,
+                model=model,
+                thinking_effort=thinking_effort,
+                security_level=security_level,
+                source_agent=source_agent,
+                wait=wait,
+                allow_arbitrary_workdir=False,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "ok": rec.status != "failed",
+            "collaboration": rec.to_dict(),
+            "new_conv_id": rec.new_conv_id,
+        }
+
+    @app.get("/api/remote/agents/handoffs")
+    async def list_remote_handoffs(
+        limit: int = Query(default=20, ge=1, le=50),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        items = await remote_bridge.coordinator.list_handoffs(limit=limit)
+        return {"ok": True, "handoffs": [r.to_dict() for r in items]}
+
+    @app.get("/api/remote/agents/handoffs/{handoff_id}")
+    async def get_remote_handoff(
+        handoff_id: str,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            rec = await remote_bridge.coordinator.get_handoff(handoff_id)
+            return {"ok": True, "handoff": rec.to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.get("/api/remote/jobs/{job_id}/audio")
     async def get_remote_job_audio(
         job_id: str,

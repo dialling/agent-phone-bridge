@@ -6,6 +6,7 @@ dist/
 build/
 *.egg-info/
 .harness/
+.agent_handoffs/
 artifacts/
 tasks/
 node_modules/

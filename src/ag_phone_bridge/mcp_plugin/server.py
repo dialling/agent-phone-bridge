@@ -956,6 +956,193 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         res["harnesses"] = detect_installed_harnesses()
         return _result("已同步注册 Phone Bridge MCP 到已检测的 AgentHarness", res)
 
+    # ------------------------------------------------------------------
+    # Module 3: Cross-Agent Collaboration (Verbatim Handoff & Delegation)
+    # ------------------------------------------------------------------
+    bridge_cache: Dict[str, Any] = {}
+
+    def _get_bridge(workspace_root: Optional[str] = None) -> Any:
+        from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
+
+        ws = _resolve_workspace(workspace_root)
+        key = str(ws)
+        br = bridge_cache.get(key)
+        if br is None:
+            sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
+            br = RemoteAntigravityBridge(workspace_root=ws, sandbox_root=sb)
+            bridge_cache[key] = br
+        else:
+            # Refresh token / AGY credentials if updated on disk
+            br.ag_client._reload_from_config()
+        return br
+
+    @mcp.tool(
+        name="agent_list_harnesses",
+        title="列出本机可协作的 Agent 引擎",
+        description=(
+            "List all desktop AgentHarnesses installed on this computer (Antigravity, DeepSeek Harness dsh, "
+            "WorkBuddy AI, OpenAI Codex, Claude Code, Gemini CLI, OpenCode, DeepSeek API, Custom CLI) and their live availability."
+        ),
+    )
+    async def agent_list_harnesses(workspace_root: Optional[str] = None) -> types.CallToolResult:
+        br = _get_bridge(workspace_root)
+        info = br.list_harnesses()
+        ready = [f"{h['name']} ({h['id']})" for h in info["harnesses"] if h.get("available")]
+        txt = f"本机已就绪 {len(ready)} 个可协作引擎：" + ("、".join(ready) if ready else "无")
+        return _result(txt, {"ok": True, **info})
+
+    @mcp.tool(
+        name="agent_delegate_task",
+        title="委派任务给其他 Agent 引擎",
+        description=(
+            "Command another AgentHarness installed on this computer (e.g. 'workbuddy', 'deepseek-harness', 'codex', "
+            "'claude-code', 'antigravity', 'gemini-cli', 'opencode') to write code, review, test, or execute a subtask in `workdir`. "
+            "Set wait=True (default) to wait for completion and receive the full response, or wait=False to run asynchronously."
+        ),
+    )
+    async def agent_delegate_task(
+        target_harness: str,
+        task: str,
+        workdir: str = "",
+        model: str = "default",
+        thinking_effort: str = "medium",
+        security_level: str = "proceed-in-sandbox",
+        wait: bool = True,
+        timeout_seconds: int = 300,
+        source_agent: str = "antigravity",
+        source_conversation_id: str = "",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        br = _get_bridge(workspace_root)
+        try:
+            rec = await br.coordinator.delegate_task(
+                target_harness=target_harness,
+                task=task,
+                workdir=workdir,
+                model=model,
+                thinking_effort=thinking_effort,
+                security_level=security_level,
+                source_agent=source_agent,
+                source_conversation_id=source_conversation_id,
+                wait=wait,
+                timeout_seconds=float(timeout_seconds),
+                allow_arbitrary_workdir=True,
+            )
+        except (ValueError, KeyError, RuntimeError) as exc:
+            return _result(f"委派失败：{exc}", {"ok": False, "error": str(exc)}, is_error=True)
+
+        data = rec.to_dict()
+        ok = rec.status != "failed"
+        if not ok:
+            txt = f"委派给 {rec.target_harness_name} 失败：{rec.error}"
+        elif rec.status == "running":
+            txt = (
+                f"已将任务委派给 {rec.target_harness_name}（后台运行中，handoff_id={rec.handoff_id}，"
+                f"工作目录={rec.workdir}）。可用 agent_handoff_status 查询进展。"
+            )
+        else:
+            body = rec.output_preview or rec.summary
+            txt = (
+                f"{rec.target_harness_name} 已完成委派任务（耗时 {rec.elapsed_seconds}s，handoff_id={rec.handoff_id}，"
+                f"目录={rec.workdir}）：\n\n{body}"
+            )
+        return _result(txt, {"ok": ok, "collaboration": data}, is_error=not ok)
+
+    @mcp.tool(
+        name="agent_handoff_conversation",
+        title="一字不差交接对话给其他 Agent",
+        description=(
+            "Export a conversation 100% verbatim (zero truncation from transcript_full.jsonl) into a Markdown handoff package "
+            "and hand it off to another AgentHarness (e.g. 'deepseek-harness', 'workbuddy', 'codex', 'claude-code', 'antigravity') "
+            "to continue seamlessly. Pass `source_conversation_id` (or leave empty to auto-detect the active Antigravity conversation)."
+        ),
+    )
+    async def agent_handoff_conversation(
+        target_harness: str,
+        instruction: str = "",
+        source_conversation_id: str = "",
+        workdir: str = "",
+        model: str = "default",
+        thinking_effort: str = "medium",
+        security_level: str = "proceed-in-sandbox",
+        include_full_verbatim: bool = True,
+        wait: bool = False,
+        timeout_seconds: int = 300,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        br = _get_bridge(workspace_root)
+        try:
+            rec = await br.coordinator.handoff_conversation(
+                source_conversation_id=source_conversation_id,
+                target_harness=target_harness,
+                instruction=instruction,
+                workdir=workdir,
+                model=model,
+                thinking_effort=thinking_effort,
+                security_level=security_level,
+                include_full_verbatim=include_full_verbatim,
+                wait=wait,
+                timeout_seconds=float(timeout_seconds),
+                allow_arbitrary_workdir=True,
+            )
+        except (ValueError, KeyError, RuntimeError) as exc:
+            return _result(f"跨 Agent 对话交接失败：{exc}", {"ok": False, "error": str(exc)}, is_error=True)
+
+        data = rec.to_dict()
+        ok = rec.status != "failed"
+        mode_desc = "完整原文直传" if rec.inlined_full_verbatim else "完整无损原文文件 + 最近原文直传"
+        if not ok:
+            txt = f"交接给 {rec.target_harness_name} 失败：{rec.error}（无损交接包已保存：{rec.handoff_file}）"
+        elif rec.status == "running":
+            txt = (
+                f"已将对话（{rec.verbatim_turn_count} 条消息 / {rec.verbatim_char_count} 字符，SHA-256: {rec.verbatim_sha256[:12]}）"
+                f"一字不差交接给 {rec.target_harness_name}（{mode_desc}，handoff_id={rec.handoff_id}）。\n"
+                f"- 无损交接包：`{rec.handoff_file}`\n"
+                f"- 工作目录：`{rec.workdir}`\n"
+                f"- 状态：运行中（可用 agent_handoff_status 查询进展，或在手机端「进行中对话」查看）"
+            )
+        else:
+            body = rec.output_preview or rec.summary
+            txt = (
+                f"已一字不差交接给 {rec.target_harness_name} 并收到回复（{rec.verbatim_turn_count} 条消息 / {rec.verbatim_char_count} 字符，"
+                f"交接包：`{rec.handoff_file}`）：\n\n{body}"
+            )
+        return _result(txt, {"ok": ok, "collaboration": data}, is_error=not ok)
+
+    @mcp.tool(
+        name="agent_handoff_status",
+        title="查询跨 Agent 交接与委派状态",
+        description="Inspect live status, verbatim handoff package path, and output of a cross-agent handoff/delegation by `handoff_id`, or list recent collaborations.",
+    )
+    async def agent_handoff_status(
+        handoff_id: str = "",
+        limit: int = 15,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        br = _get_bridge(workspace_root)
+        hid = (handoff_id or "").strip()
+        if hid:
+            try:
+                rec = await br.coordinator.get_handoff(hid)
+            except KeyError as exc:
+                return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+            data = rec.to_dict()
+            txt = (
+                f"[{rec.handoff_id}] {rec.source_harness} → {rec.target_harness_name} | 状态={rec.status} ({rec.run_state})\n"
+                + (f"交接包：{rec.handoff_file}\n" if rec.handoff_file else "")
+                + (f"结果文件：{rec.response_file}\n" if rec.response_file else "")
+                + (f"\n{rec.output_preview or rec.summary}" if (rec.output_preview or rec.summary) else "")
+            )
+            return _result(txt, {"ok": True, "collaboration": data})
+
+        items = await br.coordinator.list_handoffs(limit=max(1, min(50, limit)))
+        lines = [
+            f"- {r.handoff_id} [{r.kind}] {r.source_harness}→{r.target_harness_name} ({r.status}) {r.source_title[:32]}"
+            for r in items
+        ]
+        txt = f"最近 {len(items)} 条跨 Agent 协作记录：\n" + ("\n".join(lines) if lines else "暂无记录")
+        return _result(txt, {"ok": True, "collaborations": [r.to_dict() for r in items]})
+
     return mcp
 
 

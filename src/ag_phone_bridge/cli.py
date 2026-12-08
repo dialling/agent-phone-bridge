@@ -63,6 +63,25 @@ def main(argv: list[str] | None = None) -> int:
     p_awake.add_argument("--gui-ready", action="store_true", help="Dim backlight to 0%% without locking screen so desktop GUI/computer-use works lid-closed")
     p_awake.add_argument("--lock-screen", action="store_true", help="Force lock screen on lid close (safer for pure CLI/code tasks)")
 
+    p_dlg = sub.add_parser("delegate", help="Command another local AgentHarness (e.g. workbuddy, deepseek-harness, codex) to execute a task")
+    p_dlg.add_argument("--to", required=True, dest="target", help="Target AgentHarness ID (workbuddy|deepseek-harness|codex|claude-code|antigravity|...)")
+    p_dlg.add_argument("--dir", default="", dest="workdir", help="Working directory path (defaults to workspace)")
+    p_dlg.add_argument("--model", default="default", help="Target model override")
+    p_dlg.add_argument("--effort", default="medium", help="Thinking effort (xhigh|high|medium|low|off)")
+    p_dlg.add_argument("--security", default="proceed-in-sandbox", help="Security level")
+    p_dlg.add_argument("--timeout", type=int, default=300, help="Execution timeout in seconds")
+    p_dlg.add_argument("--async", action="store_true", dest="run_async", help="Dispatch asynchronously without waiting")
+    p_dlg.add_argument("task", help="Task prompt to delegate")
+
+    p_hoff = sub.add_parser("handoff", help="Export a conversation 100% verbatim and hand it off to another AgentHarness")
+    p_hoff.add_argument("--from", default="", dest="source_conv", help="Source Antigravity conversation ID or job:<id> (auto-detects active conversation if omitted)")
+    p_hoff.add_argument("--to", required=True, dest="target", help="Target AgentHarness ID (deepseek-harness|workbuddy|codex|claude-code|antigravity|...)")
+    p_hoff.add_argument("--dir", default="", dest="workdir", help="Target working directory path")
+    p_hoff.add_argument("--model", default="default", help="Target model override")
+    p_hoff.add_argument("--timeout", type=int, default=300, help="Execution timeout in seconds")
+    p_hoff.add_argument("--wait", action="store_true", help="Wait for target harness to finish and print its reply")
+    p_hoff.add_argument("instruction", nargs="?", default="", help="Optional follow-up instruction for the target agent")
+
     args = parser.parse_args(argv)
     ws = args.workspace.expanduser().resolve()
 
@@ -142,6 +161,42 @@ def main(argv: list[str] | None = None) -> int:
             res = mgr.status()
         console.print_json(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok", True) else 1
+
+    if args.command == "delegate":
+        bridge = RemoteAntigravityBridge(workspace_root=ws)
+        rec = asyncio.run(
+            bridge.coordinator.delegate_task(
+                target_harness=args.target,
+                task=args.task,
+                workdir=args.workdir,
+                model=args.model,
+                thinking_effort=args.effort,
+                security_level=args.security,
+                source_agent="cli",
+                wait=not args.run_async,
+                timeout_seconds=float(args.timeout),
+                allow_arbitrary_workdir=True,
+            )
+        )
+        console.print_json(json.dumps(rec.to_dict(), ensure_ascii=False))
+        return 0 if rec.status != "failed" else 1
+
+    if args.command == "handoff":
+        bridge = RemoteAntigravityBridge(workspace_root=ws)
+        rec = asyncio.run(
+            bridge.coordinator.handoff_conversation(
+                source_conversation_id=args.source_conv,
+                target_harness=args.target,
+                instruction=args.instruction,
+                workdir=args.workdir,
+                model=args.model,
+                wait=bool(args.wait),
+                timeout_seconds=float(args.timeout),
+                allow_arbitrary_workdir=True,
+            )
+        )
+        console.print_json(json.dumps(rec.to_dict(), ensure_ascii=False))
+        return 0 if rec.status != "failed" else 1
 
     return 1
 

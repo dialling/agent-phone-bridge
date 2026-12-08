@@ -6,7 +6,7 @@
 ## 核心能力
 
 1. **离机手机远程遥控（多电脑 · 多引擎）**
-   - **扫码直达纯净手机网页控制台（`/mobile`）**：手机相机或微信扫码即开，提供 **「新建任务」** 与 **「进行中对话」** 双标签切换——主界面纯净下达指令与传图（端侧自动压缩至 ~150 KB，毫秒级秒达电脑），点 **「进行中对话」** 可实时查看电脑上所有正在工作的对话与工具进展，直接 **回复 / 修改方向（续聊）**、重命名、置顶或归档。
+   - **扫码直达纯净手机网页控制台（`/mobile`）**：手机相机或微信扫码即开，提供 **「新建任务」** 与 **「进行中对话」** 双标签切换——主界面纯净下达指令与传图（端侧自动压缩至 ~150 KB，毫秒级秒达电脑），点 **「进行中对话」** 可实时查看电脑上所有正在工作的对话与工具进展，直接 **回复 / 修改方向（续聊）**、**一键跨引擎无损交接（`⇄ 交接引擎`）**、重命名、置顶或归档。
    - **多台电脑自由切换**：顶部 **「执行电脑」** 支持添加并切换多台 Mac / 电脑（`+ 添加电脑` 粘贴对应配对链接即可，支持 CORS 跨机调度与独立 Token）。
    - **9 大执行引擎与完整控制项**：手机端直接选择 **执行引擎（AgentHarness）**、**工作文件夹（独立沙盘 / 新建目录 / 电脑已有项目）**、**模型类型**（如 `Gemini 4 Neon/Carbon/Hydrogen`、`DeepSeek Reasoner/Chat`、`WorkBuddy Deep/Primary/Balanced/Fast`、`GPT-5.4` 等）、**思考强度** 与 **安全限制**。
    - **顶部直达 iPhone / Android 快捷工具**：点击网页顶部 **`iPhone`** 直达 Apple 签名快捷指令安装页（轻点背面截屏 OCR、Siri 语音指挥、微信共享传文件、蓝牙耳机查进度）；点击 **`Android`** 直达开源 HTTP Shortcuts 一键导入包、Termux 命令行脚本与免 App 桌面 PWA。
@@ -17,7 +17,10 @@
      - **合盖锁屏低能耗（更安全）**：合盖自动 `pmset displaysleepnow` 灭屏并触发锁屏，适合代码/命令行/API/网页任务；
      - **合盖黑屏 · GUI 可用（支持 `computer-use` / 截屏 / 桌面键鼠）**：合盖自动调用 macOS `DisplayServicesSetBrightness(0.0)` 将硬件背光归零彻底黑屏省电护屏，同时保持桌面会话解锁，使桌面键鼠点击、截屏、客户端自动化在合盖状态依然 100% 可用，开盖 2 秒内自动恢复原屏幕亮度。
    - **Antigravity 内置极速三分栏侧边栏面板（`35 KB` 零 I/O 启动）**：支持 **息屏/合盖不关机开关**、**一键启动远程服务**、**保存/复制高清二维码 PNG**、**导出隔空投送**、**安卓 Type-C 一键推送** 与 **一键同步其他 Harness**。
-3. **100% 自托管与零隐私中转**
+3. **跨 Agent 无损交接与多引擎编排协作（MCP / 手机端 / CLI 全打通）**
+   - **一字不差无损交接对话（`agent_handoff_conversation`）**：直接读取完整 `transcript_full.jsonl`（零截断、零改写），导出带 SHA-256 校验的逐字 Markdown 交接包至 `<工作目录>/.agent_handoffs/handoff_*.md`，并无缝交给 `DeepSeek Harness (dsh)`、`WorkBuddy AI`、`Codex`、`Claude Code`、`Antigravity` 等任意本机引擎继续工作（短对话全文直传，超长对话自动采用「完整无损文件 + 最近原文」规避系统 `ARG_MAX` 限制）。
+   - **主控 Agent 指挥其他引擎写代码（`agent_delegate_task`）**：任意接入本 MCP 的 Agent（如 Antigravity）都可直接指挥本机另一个 Agent（如 WorkBuddy AI、DeepSeek `dsh`、Codex、Claude Code）在指定项目目录编写代码、审查或排错，支持同步等待返回结果（`wait=True`）后由主控验收测试，或异步并行执行并用 `agent_handoff_status` 跟踪；同时支持手机端 **「进行中对话 → ⇄ 交接引擎」** 一键切换引擎与命令行 `agent-phone delegate` / `agent-phone handoff`。
+4. **100% 自托管与零隐私中转**
    - **绝不经过任何第三方或作者服务器**：每台电脑首次启动自动生成本地随机 Token，私有配置仅保存在 `.gitignore` 忽略的 `.harness/remote_bridge.json` 中；默认走你自己的局域网，外出 5G 接入你自己的云服务器 / Tailscale / Cloudflare Tunnel / Telegram 机器人。
 
 ---
@@ -81,6 +84,10 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
 
 # 查看本机已自动探测到的全部 AgentHarness 与 MCP 接入状态
 .venv/bin/agent-phone harnesses
+
+# 跨 Agent 协作示例：指挥 WorkBuddy 在当前项目写代码，或一字不差交接对话给 DeepSeek Harness
+.venv/bin/agent-phone delegate --to workbuddy --dir /path/to/repo "实现并测试用户认证模块"
+.venv/bin/agent-phone handoff --from <conversation_id> --to deepseek-harness --dir /path/to/repo "承接上方全部对话继续完成剩余步骤"
 ```
 
 ### 3. 启动远程服务并扫码配对
