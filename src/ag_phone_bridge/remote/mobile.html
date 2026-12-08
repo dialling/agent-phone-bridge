@@ -29,17 +29,18 @@
     }
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body { margin: 0; padding: 0; overflow-x: clip; background: var(--surface-0); color: var(--ink-1); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
-    main { max-width: 560px; margin-inline: auto; padding: 16px 16px 40px; display: flex; flex-direction: column; gap: 18px; }
+    main { max-width: 560px; margin-inline: auto; padding: 16px 16px 32px; display: flex; flex-direction: column; gap: 16px; }
     header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     header h1 { margin: 0; font-size: 18px; font-weight: 600; }
     .hdr-right { display: flex; align-items: center; gap: 10px; }
     .link-plain { color: var(--ink-2); font-size: 13px; text-decoration: none; border-bottom: 1px solid var(--line-strong); padding-bottom: 1px; }
+    .link-plain:hover { color: var(--ink-1); }
     .status { font-size: 12px; color: var(--ink-2); }
     .status[data-tone="ok"] { color: var(--ok); }
     .status[data-tone="warn"] { color: var(--warn); }
     .status[data-tone="err"] { color: var(--err); }
     .composer { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); display: flex; flex-direction: column; }
-    textarea { width: 100%; min-height: 104px; resize: vertical; border: none; background: transparent; color: var(--ink-1); font-family: var(--font-body); font-size: 15px; padding: 12px 14px; }
+    textarea { width: 100%; min-height: 120px; resize: vertical; border: none; background: transparent; color: var(--ink-1); font-family: var(--font-body); font-size: 15px; padding: 12px 14px; }
     textarea::placeholder { color: var(--ink-3); }
     textarea:focus { outline: none; }
     .composer-bar { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line); }
@@ -64,19 +65,9 @@
     input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 9px; font-family: var(--font-body); font-size: 13px; }
     button { font-family: var(--font-body); font-size: 14px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; transition: background-color 120ms ease, opacity 120ms ease; }
     button.primary { background: var(--accent); color: var(--ink-inv); font-weight: 600; border-color: transparent; flex: 1; }
-    button.rec-on { background: var(--err); color: var(--ink-inv); border-color: transparent; font-weight: 600; }
     button.sm { padding: 5px 10px; font-size: 12px; background: transparent; }
     button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
     .muted { font-size: 12px; color: var(--ink-2); }
-    .section-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-    .section-head h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink-2); }
-    .job-row { padding: 12px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
-    .job-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .job-title { font-size: 14px; font-weight: 600; }
-    .badge { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
-    .badge[data-tone="ok"] { color: var(--ok); }
-    .badge[data-tone="warn"] { color: var(--warn); }
-    .badge[data-tone="err"] { color: var(--err); }
     .auth-box[hidden] { display: none; }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   </style>
@@ -99,15 +90,8 @@
     </section>
 
     <section class="composer">
-      <textarea id="msg-input" placeholder="输入或口述要交给电脑 AgentHarness 的任务（支持 Antigravity / DeepSeek dsh / WorkBuddy AI / Codex / Claude Code）"></textarea>
+      <textarea id="msg-input" placeholder="输入或用手机键盘语音输入要交给电脑 AI 的任务"></textarea>
       <div class="composer-bar">
-        <div class="row">
-          <button id="btn-rec" style="flex:1" onclick="toggleRecord()">耳机语音录入</button>
-          <label style="flex:1">
-            <input id="native-audio" type="file" accept="audio/*" capture="microphone" style="display:none" onchange="uploadNativeAudio(this)" />
-            <button type="button" style="width:100%" onclick="document.getElementById('native-audio').click()">系统录音上传</button>
-          </label>
-        </div>
         <input id="file-input" type="file" multiple />
         <label class="chk-row">
           <input id="compress-img" type="checkbox" checked />
@@ -181,24 +165,14 @@
         <div id="send-status" class="muted">就绪</div>
       </div>
     </section>
-
-    <section>
-      <div class="section-head">
-        <h2>远程任务记录</h2>
-        <button class="sm" onclick="loadJobs()">刷新</button>
-      </div>
-      <div id="jobs-list"></div>
-    </section>
   </main>
-
-  <audio id="reply-audio" style="display:none"></audio>
 
   <script>
     const BASE = location.pathname.replace(/\/mobile\/?$/, '').replace(/\/$/, '');
     const urlParams = new URLSearchParams(location.search);
     if (urlParams.get('token')) localStorage.setItem('vh_remote_token', urlParams.get('token'));
     let token = localStorage.getItem('vh_remote_token') || '';
-    let mediaRec = null, chunks = [], recStream = null, isSending = false;
+    let isSending = false;
     let harnessesCatalog = [];
     let serverDefaultHarness = 'antigravity';
 
@@ -257,21 +231,20 @@
         { value: 'custom', label: '自定义模型 ID…' },
       ],
     };
-    const MODEL_LABELS = {
-      pro: 'Gemini 4 Neon',
-      flash: 'Gemini 4 Carbon',
-      flash_lite: 'Gemini 4 Hydrogen',
-      default: '默认模型',
-      'deep-model': 'Deep Model',
-      'primary-model': 'Primary Model',
-      'balanced-model': 'Balanced Model',
-      'fast-model': 'Fast Model',
-    };
-    const EFFORT_LABELS = { xhigh: '极高思考', high: '高思考', medium: '中思考', low: '低思考', off: '关闭思考' };
-    const SEC_LABELS = { 'always-proceed': '极速', 'proceed-in-sandbox': '沙盘自动', 'request-review': '询问审核', strict: '严格只读' };
 
     function escAttr(s) {
       return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+    }
+    function syncNavLinks() {
+      const q = token ? '?token=' + encodeURIComponent(token) : '';
+      document.getElementById('shortcuts-link').href = BASE + '/shortcuts' + q;
+      document.getElementById('android-link').href = BASE + '/android' + q;
+      const mf = document.getElementById('pwa-manifest');
+      if (mf) mf.setAttribute('href', BASE + '/manifest.webmanifest' + q);
+    }
+    function authHeaders() {
+      syncNavLinks();
+      return token ? { 'X-VH-Token': token } : {};
     }
     function getHarnessMeta(hid) {
       return harnessesCatalog.find(h => h.id === hid) || null;
@@ -359,7 +332,6 @@
     function renderFolderOptions(folders, projects = [], selectValue = null) {
       const sel = document.getElementById('folder-sel');
       const prev = selectValue !== null ? selectValue : (sel.value || localStorage.getItem('ag_pref_folder') || '__auto__');
-      const esc = (s) => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
       const validValues = new Set(['__auto__']);
 
       const sbOpts = ['<option value="__auto__">每次自动新建独立沙盘目录</option>'];
@@ -367,7 +339,7 @@
         const n = String(f.name || '');
         if (!n) continue;
         validValues.add(n);
-        sbOpts.push(`<option value="${esc(n)}">${esc(n)}</option>`);
+        sbOpts.push(`<option value="${escAttr(n)}">${escAttr(n)}</option>`);
       }
 
       const projOpts = [];
@@ -377,7 +349,7 @@
         if (!id || !label) continue;
         validValues.add(id);
         const tag = p.pinned ? '（已开项目）' : '';
-        projOpts.push(`<option value="${esc(id)}">${esc(label)}${tag}</option>`);
+        projOpts.push(`<option value="${escAttr(id)}">${escAttr(label)}${tag}</option>`);
       }
 
       let html = `<optgroup label="独立沙盘（不污染其他仓库）">${sbOpts.join('')}</optgroup>`;
@@ -423,14 +395,6 @@
       }
     }
 
-    function authHeaders() {
-      const q = token ? '?token=' + encodeURIComponent(token) : '';
-      document.getElementById('shortcuts-link').href = BASE + '/shortcuts' + q;
-      document.getElementById('android-link').href = BASE + '/android' + q;
-      const mf = document.getElementById('pwa-manifest');
-      if (mf) mf.setAttribute('href', BASE + '/manifest.webmanifest' + q);
-      return token ? { 'X-VH-Token': token } : {};
-    }
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register(BASE + '/sw.js').catch(() => {});
     }
@@ -438,10 +402,12 @@
       token = document.getElementById('token-input').value.trim();
       localStorage.setItem('vh_remote_token', token);
       document.getElementById('auth-box').hidden = true;
+      syncNavLinks();
       checkHealth();
     }
     async function checkHealth() {
       const pill = document.getElementById('conn-pill');
+      syncNavLinks();
       if (!token) { pill.textContent = '待配对'; pill.dataset.tone = 'warn'; document.getElementById('auth-box').hidden = false; return; }
       try {
         const res = await fetch(BASE + '/api/remote/health', { headers: authHeaders() });
@@ -453,57 +419,7 @@
         pill.textContent = okAny ? (readyCnt > 1 ? `已连接 · ${readyCnt} 引擎` : '已连接') : '未就绪';
         pill.dataset.tone = okAny ? 'ok' : 'warn';
         loadFolders();
-        loadJobs();
       } catch { pill.textContent = '离线'; pill.dataset.tone = 'err'; }
-    }
-    async function toggleRecord() {
-      const btn = document.getElementById('btn-rec');
-      const st = document.getElementById('send-status');
-      if (mediaRec && mediaRec.state === 'recording') { mediaRec.stop(); btn.textContent = '识别中'; btn.classList.remove('rec-on'); return; }
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        st.textContent = 'HTTP 页面无法网页直录，请点「系统录音上传」或使用 iPhone 快捷指令。';
-        return;
-      }
-      try {
-        recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        chunks = [];
-        mediaRec = new MediaRecorder(recStream);
-        mediaRec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
-        mediaRec.onstop = async () => {
-          recStream.getTracks().forEach(t => t.stop());
-          await transcribeBlob(new Blob(chunks, { type: mediaRec.mimeType || 'audio/webm' }), 'voice.webm');
-          btn.textContent = '耳机语音录入';
-        };
-        mediaRec.start();
-        btn.textContent = '停止录音';
-        btn.classList.add('rec-on');
-        st.textContent = '正在收音';
-      } catch (err) { st.textContent = '录音失败：' + (err.message || err); }
-    }
-    async function uploadNativeAudio(input) {
-      if (!input.files || !input.files[0]) return;
-      await transcribeBlob(input.files[0], input.files[0].name || 'voice.m4a');
-      input.value = '';
-    }
-    async function transcribeBlob(blob, filename) {
-      const st = document.getElementById('send-status');
-      st.textContent = '正在转写中文…';
-      try {
-        const fd = new FormData();
-        fd.append('audio', blob, filename);
-        const q = token ? '?token=' + encodeURIComponent(token) : '';
-        const res = await fetch(BASE + '/api/remote/transcribe' + q, { method: 'POST', headers: authHeaders(), body: fd });
-        const raw = await res.text();
-        let data = {};
-        try { data = JSON.parse(raw); } catch { data = { detail: `HTTP ${res.status}` }; }
-        if (res.ok && data.ok && data.text) {
-          const box = document.getElementById('msg-input');
-          box.value = (box.value ? box.value + '\n' : '') + data.text;
-          st.textContent = '已转写，点「发给电脑执行」发送';
-        } else { st.textContent = '转写失败：' + (data.detail || `HTTP ${res.status}`); }
-      } catch (err) {
-        st.textContent = '转写出错：' + (err && err.message ? err.message : String(err));
-      }
     }
     function uploadFormWithProgress(url, fd, onProgress) {
       return new Promise((resolve, reject) => {
@@ -661,8 +577,6 @@
           setSendBar(true, 1, 'ok');
           st.textContent = `已秒达 ${harnessLabel}（${ms}ms）：${data.job?.task_rel_path || '已创建独立目录'}`;
           loadFolders();
-          loadJobs();
-          setTimeout(loadJobs, 1800);
         } else {
           setSendBar(true, 1, 'err');
           st.textContent = '派发失败：' + (data.spoken_ack || data.detail || data.job?.error || `HTTP ${status}`);
@@ -677,41 +591,9 @@
         btn.textContent = '发给电脑执行';
       }
     }
-    function playJobAudio(jobId) {
-      const a = document.getElementById('reply-audio');
-      a.src = `${BASE}/api/remote/jobs/${encodeURIComponent(jobId)}/audio?token=${encodeURIComponent(token)}&t=${Date.now()}`;
-      a.play().catch(() => {});
-    }
-    async function loadJobs() {
-      if (!token || isSending) return;
-      try {
-        const res = await fetch(BASE + '/api/remote/jobs?token=' + encodeURIComponent(token), { headers: authHeaders() });
-        if (!res.ok) return;
-        const jobs = (await res.json()).jobs || [];
-        const box = document.getElementById('jobs-list');
-        if (!jobs.length) { box.innerHTML = '<p class="muted" style="padding:12px 0">暂无任务记录</p>'; return; }
-        box.innerHTML = jobs.map(j => {
-          const running = j.antigravity_run_state === 'RUN_STATE_RUNNING';
-          const tone = running ? 'warn' : (j.error ? 'err' : 'ok');
-          const label = running ? '执行中' : (j.error ? '异常' : '已完成');
-          const metaTags = [
-            HARNESS_LABELS[j.harness] || j.harness || 'Antigravity',
-            MODEL_LABELS[j.model] || j.model || '默认模型',
-            EFFORT_LABELS[j.thinking_effort] || '',
-            SEC_LABELS[j.security_level] || '',
-          ].filter(Boolean).join(' · ');
-          return `<div class="job-row">
-            <div class="job-top"><span class="job-title">${(j.task_rel_path || j.job_id).replace(/</g,'&lt;')}</span><span class="badge" data-tone="${tone}">${label}</span></div>
-            <div>${(j.user_text || '').replace(/</g,'&lt;')}</div>
-            <div class="muted">${metaTags ? metaTags.replace(/</g,'&lt;') + ' — ' : ''}${(j.summary || j.error || '').replace(/</g,'&lt;')}</div>
-            <div class="row"><button class="sm" onclick="playJobAudio('${j.job_id}')">播放语音汇报</button></div>
-          </div>`;
-        }).join('');
-      } catch {}
-    }
+    syncNavLinks();
     restoreControls();
     checkHealth();
-    setInterval(loadJobs, 6000);
   </script>
 </body>
 </html>

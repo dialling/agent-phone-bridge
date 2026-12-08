@@ -759,7 +759,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
     @mcp.tool(name="app_qr_action", meta=APP_ONLY_META)
     async def app_qr_action(
         action: str = "save",
-        target: str = "iphone",
+        target: str = "mobile",
         custom_base_url: str = "",
         reveal_in_finder: bool = True,
         save_dir: str = "",

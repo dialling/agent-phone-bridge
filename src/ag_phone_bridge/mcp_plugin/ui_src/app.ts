@@ -157,11 +157,11 @@ function renderPairing() {
   if (pairPlatform === 'iphone') {
     box.innerHTML = `
       <div class="pair-grid">
-        <div class="qr-frame" aria-label="iPhone 快捷指令安装二维码">${pairing.iphone_qr_svg}</div>
+        <div class="qr-frame" aria-label="手机网页控制台二维码">${pairing.mobile_qr_svg}</div>
         <div class="pair-info">
-          <p class="pair-title">iPhone 快捷指令（4 个 Apple 官方签名）</p>
-          <p class="pair-desc">用 iPhone 相机扫描二维码，在 Safari 一键添加：轻点背面截屏 OCR、Siri 语音指挥、微信共享传文件、蓝牙耳机查进度。</p>
-          <code class="pair-url">${escapeHtml(pairing.iphone_url)}</code>
+          <p class="pair-title">扫码直达手机网页控制台（顶部可切 iPhone 快捷指令）</p>
+          <p class="pair-desc">用手机相机或微信扫码即开控制台；点页面顶部「iPhone」可一键安装 4 个 Apple 官方签名快捷指令（轻点背面截屏 OCR、Siri 语音、微信分享、查进度）。</p>
+          <code class="pair-url">${escapeHtml(pairing.mobile_url)}</code>
           <div class="pair-actions">
             <button id="btn-export-iphone" class="btn-primary btn-sm">导出 .shortcut 并在访达打开（隔空投送）</button>
             <button id="btn-save-qr" class="btn-ghost btn-sm">保存二维码</button>
@@ -178,17 +178,17 @@ function renderPairing() {
         </div>
       </div>`;
     $<HTMLButtonElement>('btn-export-iphone').onclick = () => void exportClientBundle('iphone');
-    $<HTMLButtonElement>('btn-save-qr').onclick = () => void handleQrAction('save', 'iphone');
-    $<HTMLButtonElement>('btn-copy-qr').onclick = () => void handleQrAction('copy', 'iphone');
-    $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.iphone_url);
+    $<HTMLButtonElement>('btn-save-qr').onclick = () => void handleQrAction('save', 'mobile');
+    $<HTMLButtonElement>('btn-copy-qr').onclick = () => void handleQrAction('copy', 'mobile');
+    $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.mobile_url);
   } else {
     box.innerHTML = `
       <div class="pair-grid">
-        <div class="qr-frame" aria-label="Android 插件安装二维码">${pairing.android_qr_svg}</div>
+        <div class="qr-frame" aria-label="手机网页控制台二维码">${pairing.mobile_qr_svg}</div>
         <div class="pair-info">
-          <p class="pair-title">Android 安卓手机插件（3 种方式）</p>
-          <p class="pair-desc">用安卓手机扫码即可安装免 App 桌面 PWA，或导入开源 HTTP Shortcuts 配置包（支持系统分享菜单、桌面小组件、语音朗读）及 Termux 脚本。</p>
-          <code class="pair-url">${escapeHtml(pairing.android_url)}</code>
+          <p class="pair-title">扫码直达手机网页控制台（顶部可切 Android 插件与命令行）</p>
+          <p class="pair-desc">用安卓手机扫码直达控制台；点页面顶部「Android」可获取 HTTP Shortcuts 配置包、Termux 命令行脚本与免 App 桌面 PWA。</p>
+          <code class="pair-url">${escapeHtml(pairing.mobile_url)}</code>
           <div class="pair-actions">
             <button id="btn-push-android" class="btn-primary btn-sm">经 Type-C 一键推送到已连安卓手机</button>
             <button id="btn-export-android" class="btn-ghost btn-sm">导出配置包并在访达打开</button>
@@ -207,9 +207,9 @@ function renderPairing() {
       </div>`;
     $<HTMLButtonElement>('btn-push-android').onclick = () => void pushAndroidViaUSB();
     $<HTMLButtonElement>('btn-export-android').onclick = () => void exportClientBundle('android');
-    $<HTMLButtonElement>('btn-save-qr').onclick = () => void handleQrAction('save', 'android');
-    $<HTMLButtonElement>('btn-copy-qr').onclick = () => void handleQrAction('copy', 'android');
-    $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.android_url);
+    $<HTMLButtonElement>('btn-save-qr').onclick = () => void handleQrAction('save', 'mobile');
+    $<HTMLButtonElement>('btn-copy-qr').onclick = () => void handleQrAction('copy', 'mobile');
+    $<HTMLButtonElement>('btn-copy-url').onclick = () => void copyText(pairing!.mobile_url);
   }
 
   const hStrip = document.getElementById('harness-strip');
@@ -235,7 +235,7 @@ async function copyText(text: string) {
   }
 }
 
-async function handleQrAction(action: 'save' | 'copy', target: 'iphone' | 'android') {
+async function handleQrAction(action: 'save' | 'copy', target: 'mobile' | 'iphone' | 'android' = 'mobile') {
   const btn = document.getElementById(action === 'save' ? 'btn-save-qr' : 'btn-copy-qr') as HTMLButtonElement | null;
   if (btn) btn.disabled = true;
   setFeedback(action === 'save' ? '正在保存二维码 PNG' : '正在复制二维码图片', 'neutral');

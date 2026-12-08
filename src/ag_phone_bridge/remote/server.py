@@ -512,12 +512,18 @@ def create_remote_app(
     a.btn-sec {{ background: var(--surface-1); color: var(--ink-1); border-color: var(--line); }}
     input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); }}
     a:focus-visible, button:focus-visible, input:focus-visible {{ outline: 2px solid var(--focus-ring); outline-offset: 2px; }}
+    .nav-bar {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }}
+    .nav-bar a {{ color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; }}
   </style>
 </head>
 <body>
   <main>
+    <nav class="nav-bar">
+      <a href="{prefix}/mobile?token={q_tok}">← 返回手机控制台</a>
+      <a href="{prefix}/android?token={q_tok}">Android 插件与命令行</a>
+    </nav>
     <header>
-      <h1>安装 iPhone 快捷指令</h1>
+      <h1>iPhone 快捷指令</h1>
       <p style="margin-top:6px">绑定地址 <code>{effective_base}</code>，在 iPhone Safari 点击下方按钮即可添加到 Apple 快捷指令。</p>
     </header>
 
@@ -690,12 +696,18 @@ def create_remote_app(
     a.btn-sec {{ background: var(--surface-1); color: var(--ink-1); border-color: var(--line); }}
     input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-1); color: var(--ink-1); font-size: 14px; font-family: var(--font-body); }}
     a:focus-visible, button:focus-visible, input:focus-visible {{ outline: 2px solid var(--focus-ring); outline-offset: 2px; }}
+    .nav-bar {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }}
+    .nav-bar a {{ color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--line); padding-bottom: 1px; }}
   </style>
 </head>
 <body>
   <main>
+    <nav class="nav-bar">
+      <a href="{prefix}/mobile?token={q_tok}">← 返回手机控制台</a>
+      <a href="{prefix}/shortcuts?token={q_tok}">iPhone 快捷指令</a>
+    </nav>
     <header>
-      <h1>安卓手机快捷插件配置</h1>
+      <h1>Android 命令行与快捷指令</h1>
       <p style="margin-top:6px">绑定电脑地址 <code>{effective_base}</code>，以下三种方式任选其一即可远程指挥电脑上的 Antigravity。</p>
     </header>
 
