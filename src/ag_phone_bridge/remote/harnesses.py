@@ -757,6 +757,342 @@ class CustomCLIHarnessAdapter(_SubprocessCLIHarness):
         return cmd, {}, None
 
 
+class KiroHarnessAdapter(_SubprocessCLIHarness):
+    """AWS Kiro CLI headless runner (`kiro-cli chat --no-interactive`)."""
+
+    harness_id = "kiro"
+    name = "Kiro CLI"
+    short_name = "Kiro"
+    default_model = "default"
+    install_hint = "安装 Kiro CLI（`brew install kiro-cli` 或 kiro.dev）并完成登录"
+    models = [
+        HarnessModelOption("default", "跟随 Kiro 默认"),
+        HarnessModelOption("claude-sonnet-4", "Claude Sonnet 4"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(["kiro-cli", "kiro"], env_var="KIRO_BIN")
+        if binary:
+            return True, binary, "已检测到 Kiro CLI"
+        return False, None, "未找到 `kiro-cli` / `kiro`"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "chat", "--no-interactive"]
+        if req.security_level in {"always-proceed", "proceed-in-sandbox"}:
+            cmd.append("--trust-all-tools")
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["--model", req.model])
+        cmd.append(req.prompt)
+        return cmd, {}, None
+
+
+class GrokHarnessAdapter(_SubprocessCLIHarness):
+    """xAI Grok Build / Grok CLI headless runner."""
+
+    harness_id = "grok"
+    name = "Grok Build"
+    short_name = "Grok"
+    default_model = "default"
+    install_hint = "安装 Grok Build / CLI（`npm i -g @vibe-kit/grok-cli` 或 `grok`）并配置 XAI_API_KEY"
+    models = [
+        HarnessModelOption("default", "跟随 Grok 默认"),
+        HarnessModelOption("grok-4", "Grok 4"),
+        HarnessModelOption("grok-code-fast-1", "Grok Code Fast"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(["grok-build", "grok"], env_var="GROK_BIN")
+        if binary:
+            return True, binary, "已检测到 Grok CLI"
+        return False, None, "未找到 `grok` / `grok-build`"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "-p", req.prompt]
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["--model", req.model])
+        return cmd, {}, None
+
+
+class PiHarnessAdapter(_SubprocessCLIHarness):
+    """Pi coding agent CLI headless runner (`pi -p`)."""
+
+    harness_id = "pi"
+    name = "Pi Agent"
+    short_name = "Pi"
+    default_model = "default"
+    install_hint = "安装 Pi Agent CLI（`npm i -g @mariozechner/pi-coding-agent`）"
+    models = [
+        HarnessModelOption("default", "跟随 Pi 默认"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(["pi"], env_var="PI_BIN")
+        if binary:
+            return True, binary, "已检测到 Pi CLI"
+        return False, None, "未找到 `pi` CLI"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "-p", req.prompt]
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["--model", req.model])
+        return cmd, {}, None
+
+
+class MuseCodeHarnessAdapter(_SubprocessCLIHarness):
+    """Muse Code CLI headless runner."""
+
+    harness_id = "muse"
+    name = "Muse Code"
+    short_name = "Muse"
+    default_model = "default"
+    install_hint = "安装 Muse Code CLI（`muse` / `muse-code`）"
+    models = [
+        HarnessModelOption("default", "跟随 Muse 默认"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(["muse-code", "muse"], env_var="MUSE_BIN")
+        if binary:
+            return True, binary, "已检测到 Muse Code CLI"
+        return False, None, "未找到 `muse-code` / `muse`"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "-p", req.prompt]
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["--model", req.model])
+        return cmd, {}, None
+
+
+class FxHarnessAdapter(_SubprocessCLIHarness):
+    """fx coding agent CLI headless runner."""
+
+    harness_id = "fx"
+    name = "fx Agent"
+    short_name = "fx"
+    default_model = "default"
+    install_hint = "安装 fx Agent CLI 并设置 FX_BIN（避免与 JSON viewer 冲突）"
+    models = [
+        HarnessModelOption("default", "跟随 fx 默认"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(["fx-agent"], env_var="FX_BIN")
+        if binary:
+            return True, binary, "已检测到 fx Agent"
+        return False, None, "未找到 `fx-agent`（可设 FX_BIN 指定）"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "-p", req.prompt]
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["--model", req.model])
+        return cmd, {}, None
+
+
+class ACPHarnessAdapter(AgentHarness):
+    """Universal ACP (Agent Client Protocol, JSON-RPC 2.0 over stdio) adapter.
+
+    Drives ANY ACP-compliant coding agent (`AG_PHONE_ACP_CMD`, or auto-detected `opencode acp`,
+    `claude-code-acp`, `codex-acp`, `kiro-cli acp`, `goose acp`, etc.):
+      `initialize` -> `session/new` -> `session/prompt` (streaming `session/update` text chunks
+      + bridging `session/request_permission` to RemoteApprovalManager when `request-review`!).
+    """
+
+    harness_id = "acp"
+    name = "ACP 通用协议 Agent"
+    short_name = "ACP"
+    default_model = "default"
+    timeout_seconds = 600.0
+    install_hint = "设置环境变量 AG_PHONE_ACP_CMD（如 `opencode acp` / `claude-code-acp` / `kiro-cli acp`）"
+    models = [
+        HarnessModelOption("default", "跟随 ACP Agent 默认"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def __init__(self, approval_mgr: Optional[Any] = None) -> None:
+        self._approval_mgr = approval_mgr
+
+    def _resolve_acp_cmd(self) -> Tuple[Optional[List[str]], str]:
+        env_cmd = (os.getenv("AG_PHONE_ACP_CMD") or "").strip()
+        if env_cmd:
+            try:
+                toks = shlex.split(env_cmd)
+            except ValueError:
+                return None, "AG_PHONE_ACP_CMD 格式无效"
+            if not toks:
+                return None, "AG_PHONE_ACP_CMD 为空"
+            b = _find_binary([toks[0]])
+            if not b:
+                return None, f"未找到 ACP 可执行文件 `{toks[0]}`"
+            return [b, *toks[1:]], f"已配置 ACP：{env_cmd}"
+
+        for cand in (
+            (["claude-code-acp"], "claude-code-acp"),
+            (["codex-acp"], "codex-acp"),
+            (["opencode", "acp"], "opencode acp"),
+            (["kiro-cli", "acp"], "kiro-cli acp"),
+            (["goose", "acp"], "goose acp"),
+        ):
+            b = _find_binary([cand[0][0]])
+            if b:
+                return [b, *cand[0][1:]], f"已自动探测 ACP 引擎：{cand[1]}"
+        return None, "未配置 AG_PHONE_ACP_CMD 且未检测到常见 ACP Agent"
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        cmd, note = self._resolve_acp_cmd()
+        if cmd:
+            return True, " ".join(cmd), note
+        return False, None, note
+
+    async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
+        cmd, note = self._resolve_acp_cmd()
+        if not cmd:
+            return HarnessRunResult(ok=False, run_state="DISPATCH_FAILED", error=note)
+
+        req.folder_path.mkdir(parents=True, exist_ok=True)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(req.folder_path),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=_extended_env(),
+            )
+        except Exception as exc:
+            return HarnessRunResult(ok=False, run_state="DISPATCH_FAILED", error=f"启动 ACP 进程失败：{exc}")
+
+        assert proc.stdin is not None and proc.stdout is not None
+        next_id = 1
+        collected_chunks: List[str] = []
+
+        async def _send(obj: Dict[str, Any]) -> None:
+            line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            proc.stdin.write(line)
+            await proc.stdin.drain()
+
+        async def _rpc(method: str, params: Dict[str, Any], timeout: float = 300.0) -> Dict[str, Any]:
+            nonlocal next_id
+            req_id = next_id
+            next_id += 1
+            await _send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            deadline = asyncio.get_running_loop().time() + timeout
+            while True:
+                rem = deadline - asyncio.get_running_loop().time()
+                if rem <= 0:
+                    raise asyncio.TimeoutError(f"ACP {method} timeout")
+                raw = await asyncio.wait_for(proc.stdout.readline(), timeout=rem)
+                if not raw:
+                    raise RuntimeError(f"ACP EOF waiting for {method}")
+                try:
+                    msg = json.loads(raw.decode("utf-8", errors="replace"))
+                except Exception:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                # Response to our RPC
+                if msg.get("id") == req_id and ("result" in msg or "error" in msg):
+                    if "error" in msg:
+                        raise RuntimeError(f"ACP {method} error: {msg['error']}")
+                    res = msg.get("result")
+                    return res if isinstance(res, dict) else {}
+                # Streaming session/update notification
+                if msg.get("method") == "session/update":
+                    p = msg.get("params") or {}
+                    upd = p.get("update") if isinstance(p, dict) else {}
+                    if isinstance(upd, dict):
+                        content = upd.get("content")
+                        if isinstance(content, dict) and content.get("type") == "text" and content.get("text"):
+                            collected_chunks.append(str(content["text"]))
+                        elif isinstance(upd.get("text"), str):
+                            collected_chunks.append(upd["text"])
+                # Incoming permission request from ACP agent -> route to phone approval or policy!
+                elif msg.get("method") == "session/request_permission" and msg.get("id") is not None:
+                    p = msg.get("params") or {}
+                    opts = p.get("options") if isinstance(p, dict) else []
+                    allow_opt = next(
+                        (o.get("optionId") for o in (opts or []) if isinstance(o, dict) and "allow" in str(o.get("kind") or o.get("optionId") or "").lower()),
+                        (opts[0].get("optionId") if opts and isinstance(opts[0], dict) else "allow_once"),
+                    )
+                    deny_opt = next(
+                        (o.get("optionId") for o in (opts or []) if isinstance(o, dict) and "reject" in str(o.get("kind") or o.get("optionId") or "").lower()),
+                        "reject_once",
+                    )
+                    approved = req.security_level in {"always-proceed", "proceed-in-sandbox"}
+                    if req.security_level == "request-review" and self._approval_mgr is not None:
+                        tc = p.get("toolCall") if isinstance(p, dict) else {}
+                        title = str((tc or {}).get("title") or "ACP 工具执行审批")
+                        detail = json.dumps(tc or p, ensure_ascii=False)[:800]
+                        ap = self._approval_mgr.create_request(
+                            title=title,
+                            command=title,
+                            detail=detail,
+                            risk_level="medium",
+                            agent="acp",
+                        )
+                        dec = await self._approval_mgr.wait_for_decision(ap["id"], timeout_seconds=180.0)
+                        approved = dec.get("status") == "approved"
+                    chosen = allow_opt if approved else deny_opt
+                    await _send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {"outcome": {"outcome": "selected", "optionId": chosen}},
+                        }
+                    )
+
+        try:
+            await _rpc(
+                "initialize",
+                {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},
+                    "clientInfo": {"name": "agent-phone-bridge", "version": "0.2.0"},
+                },
+                timeout=20.0,
+            )
+            sess_params: Dict[str, Any] = {"cwd": str(req.folder_path), "mcpServers": []}
+            sess_res = await _rpc("session/new", sess_params, timeout=20.0)
+            sid = str(sess_res.get("sessionId") or "")
+            if not sid:
+                raise RuntimeError("ACP session/new did not return sessionId")
+            prompt_params: Dict[str, Any] = {
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": req.prompt}],
+            }
+            if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+                prompt_params["model"] = req.model
+            prompt_res = await _rpc("session/prompt", prompt_params, timeout=self.timeout_seconds)
+            final_text = "".join(collected_chunks).strip()
+            if not final_text and isinstance(prompt_res.get("output"), str):
+                final_text = prompt_res["output"].strip()
+            summary, resp_file = _persist_harness_output(
+                req.folder_path, req.inbound_dir, req.is_existing_project, self.name, final_text
+            )
+            return HarnessRunResult(
+                ok=True,
+                run_state="RUN_STATE_IDLE",
+                conversation_id=f"acp:{sid[:16]}",
+                summary=summary,
+                response_file=str(resp_file),
+            )
+        except Exception as exc:
+            return HarnessRunResult(ok=False, run_state="DISPATCH_FAILED", error=f"ACP 执行失败：{exc}")
+        finally:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
 HARNESS_ALIASES: Dict[str, str] = {
     "agy": "antigravity",
     "antigravity": "antigravity",
@@ -779,6 +1115,16 @@ HARNESS_ALIASES: Dict[str, str] = {
     "gemini-cli": "gemini-cli",
     "gemini_cli": "gemini-cli",
     "opencode": "opencode",
+    "kiro": "kiro",
+    "kiro-cli": "kiro",
+    "grok": "grok",
+    "grok-build": "grok",
+    "grok-cli": "grok",
+    "pi": "pi",
+    "muse": "muse",
+    "muse-code": "muse",
+    "fx": "fx",
+    "acp": "acp",
     "deepseek-api": "deepseek-api",
     "deepseek_api": "deepseek-api",
     "custom": "custom",
@@ -791,12 +1137,13 @@ def normalize_harness_id(raw: Optional[str]) -> str:
 
 
 class HarnessRegistry:
-    """Registry managing all supported AgentHarness adapters."""
+    """Registry managing all supported AgentHarness adapters (15+ native CLIs + universal ACP)."""
 
     def __init__(
         self,
         ag_client: AntigravityClient,
         get_custom_cmd: Optional[Any] = None,
+        approval_mgr: Optional[Any] = None,
     ) -> None:
         self._adapters: Dict[str, AgentHarness] = {}
         for adapter in (
@@ -807,6 +1154,12 @@ class HarnessRegistry:
             ClaudeCodeHarnessAdapter(),
             GeminiCLIHarnessAdapter(),
             OpenCodeHarnessAdapter(),
+            KiroHarnessAdapter(),
+            GrokHarnessAdapter(),
+            PiHarnessAdapter(),
+            MuseCodeHarnessAdapter(),
+            FxHarnessAdapter(),
+            ACPHarnessAdapter(approval_mgr=approval_mgr),
             DeepSeekAPIHarnessAdapter(),
             CustomCLIHarnessAdapter(get_template=get_custom_cmd),
         ):

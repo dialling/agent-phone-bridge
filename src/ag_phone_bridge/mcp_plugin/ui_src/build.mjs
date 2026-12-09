@@ -145,6 +145,7 @@ const html = `<!doctype html>
       align-items: center;
       justify-content: center;
       gap: 6px;
+      line-height: 1.2;
       transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     .tab-btn:hover { color: var(--ink-1); }
@@ -168,6 +169,7 @@ const html = `<!doctype html>
       align-items: center;
       justify-content: center;
       gap: 6px;
+      line-height: 1.25;
       transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
     }
 
@@ -197,11 +199,14 @@ const html = `<!doctype html>
     .btn-danger-text:hover { color: var(--err); border-color: var(--err); }
 
     .icon-btn {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      line-height: 0;
       background: transparent;
       color: var(--ink-2);
       border: 1px solid transparent;
       border-radius: var(--radius-sm);
-      padding: 6px;
     }
     .icon-btn:hover { color: var(--ink-1); background: var(--surface-1); }
 
@@ -214,6 +219,7 @@ const html = `<!doctype html>
     .ico {
       width: 15px;
       height: 15px;
+      display: block;
       fill: none;
       stroke: currentColor;
       stroke-width: 1.7;
@@ -432,6 +438,7 @@ const html = `<!doctype html>
       font-size: 12px;
       color: var(--ink-2);
     }
+    .harness-head > button { flex-shrink: 0; white-space: nowrap; }
     .harness-strip {
       display: flex;
       flex-wrap: wrap;
@@ -594,7 +601,7 @@ const html = `<!doctype html>
       <div class="topbar-right">
         <span id="status-msg" class="status-text" data-tone="ok">已就绪</span>
         <button id="btn-refresh" class="icon-btn" title="刷新设备与沙盘目录" aria-label="刷新设备与沙盘目录">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><polyline points="20 4 20 9 15 9"/></svg>
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><polyline points="20 4 20 8.5 15.5 8.5"/></svg>
         </button>
       </div>
     </header>
@@ -606,7 +613,7 @@ const html = `<!doctype html>
         <span id="tab-phone-count" class="tab-count"></span>
       </button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="pair">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><path d="M14 14h2v2h-2zM18 14h2.5v2.5H18zM14 18h6.5v2.5H14z"/></svg>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2M19 14h1.5M14 17.25h6.5M14 20.5h2M18.5 20.5h2"/></svg>
         <span>手机配对</span>
       </button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="tasks">
@@ -626,7 +633,7 @@ const html = `<!doctype html>
 
     <div id="awake-bar" class="awake-bar" data-active="false">
       <div class="awake-main">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8.5"/><path d="M18.01 5.99a8.5 8.5 0 1 1-12.02 0"/></svg>
         <span class="awake-title">息屏不关机</span>
         <span id="awake-badge" class="badge" data-tone="neutral">未开启</span>
       </div>
@@ -648,7 +655,7 @@ const html = `<!doctype html>
 
       <div class="toolbar">
         <button id="btn-phone-live" class="btn-primary">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="7 4.5 19 12 7 19.5 7 4.5"/></svg>
           <span>实时演示视频</span>
         </button>
         <button id="btn-phone-inspect" class="btn-ghost">内存与系统数据</button>

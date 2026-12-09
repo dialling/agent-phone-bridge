@@ -1542,6 +1542,128 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         txt = f"最近 {len(items)} 条跨 Agent 协作记录：\n" + ("\n".join(lines) if lines else "暂无记录")
         return _result(txt, {"ok": True, "collaborations": [r.to_dict() for r in items]})
 
+    @mcp.tool(
+        name="phone_request_approval",
+        title="向手机推送高风险命令远程审批（允许/拒绝）",
+        description=(
+            "Push an interactive approval card to the user's phone before running risky shell commands, "
+            "deployments, git pushes, or destructive edits. When `wait=True`, pauses until the user taps "
+            "'允许执行' (approve) or '拒绝' (deny) on their phone (wakes within ~35ms)."
+        ),
+    )
+    async def phone_request_approval(
+        title: str,
+        command: str = "",
+        detail: str = "",
+        risk_level: str = "medium",
+        conv_id: str = "",
+        agent: str = "antigravity",
+        workdir: str = "",
+        timeout_seconds: int = 180,
+        wait: bool = True,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        br = _get_bridge(workspace_root)
+        entry = br.approval_mgr.create_request(
+            title=title,
+            command=command,
+            detail=detail,
+            risk_level=risk_level,
+            conv_id=conv_id,
+            agent=agent,
+            workdir=workdir,
+            timeout_seconds=float(timeout_seconds),
+        )
+        if not wait:
+            return _result(
+                f"已向手机推送远程审批请求 `{entry['id']}`：{entry['title']}（待手机端确认）。",
+                {"ok": True, "approved": False, "approval": entry},
+            )
+        final = await br.approval_mgr.wait_for_decision(entry["id"], timeout_seconds=float(timeout_seconds))
+        approved = final.get("status") == "approved"
+        note_str = f"（备注：{final['decision_note']}）" if final.get("decision_note") else ""
+        if approved:
+            txt = f"手机端已批准执行 `{entry['id']}`：{entry['title']}{note_str}"
+        else:
+            txt = f"手机端未批准 `{entry['id']}`（状态：{final.get('status')}）：{entry['title']}{note_str}"
+        return _result(txt, {"ok": True, "approved": approved, "approval": final})
+
+    @mcp.tool(
+        name="git_worktree_workflow",
+        title="内置 Git Worktree 隔离分支 / Diff / Commit / Push / PR",
+        description=(
+            "Manage isolated per-thread git worktrees and mobile-ready Git workflows. "
+            "action: 'diff' | 'list' | 'create_worktree' | 'remove_worktree' | 'commit' | 'push' | 'pr'."
+        ),
+    )
+    async def git_worktree_workflow(
+        action: str = "diff",
+        repo_path: str = "",
+        workdir: str = "",
+        branch_name: str = "",
+        base_ref: str = "HEAD",
+        worktree_path: str = "",
+        delete_branch: bool = False,
+        message: str = "",
+        stage_all: bool = True,
+        remote: str = "origin",
+        pr_title: str = "",
+        pr_body: str = "",
+        pr_base: str = "",
+        draft: bool = False,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        from ag_phone_bridge.remote.git_workflow import GitWorkflowError
+
+        br = _get_bridge(workspace_root)
+        act = (action or "diff").strip().lower()
+        target_dir = Path((workdir or repo_path or str(br.workspace_root)).strip()).expanduser().resolve()
+        try:
+            if act == "list":
+                wts = await asyncio.to_thread(br.git_mgr.list_worktrees, target_dir)
+                return _result(json.dumps(wts, ensure_ascii=False, indent=2), {"ok": True, "worktrees": wts})
+            if act == "create_worktree":
+                res = await asyncio.to_thread(
+                    br.git_mgr.create_worktree, target_dir, branch_name=branch_name, base_ref=base_ref
+                )
+                return _result(
+                    f"已创建隔离 Git Worktree：`{res['worktree_path']}`（分支 `{res['branch']}`）",
+                    res,
+                )
+            if act == "remove_worktree":
+                res = await asyncio.to_thread(
+                    br.git_mgr.remove_worktree,
+                    target_dir,
+                    Path(worktree_path).expanduser().resolve(),
+                    delete_branch=delete_branch,
+                )
+                return _result(f"已移除 Worktree：`{res['removed']}`", res)
+            if act == "commit":
+                res = await asyncio.to_thread(br.git_mgr.commit_changes, target_dir, message, stage_all=stage_all)
+                return _result(f"已提交 `{res['commit_sha']}` 到分支 `{res['branch']}`", res)
+            if act == "push":
+                res = await asyncio.to_thread(br.git_mgr.push_branch, target_dir, remote=remote)
+                return _result(f"已推送分支 `{res['branch']}` 到 `{res['remote']}`", res)
+            if act == "pr":
+                res = await asyncio.to_thread(
+                    br.git_mgr.create_pull_request,
+                    target_dir,
+                    title=pr_title or message,
+                    body=pr_body,
+                    base=pr_base,
+                    draft=draft,
+                )
+                return _result(f"已创建 PR：{res['pr_url']}", res)
+            res = await asyncio.to_thread(br.git_mgr.inspect_diff, target_dir)
+            txt = (
+                f"分支 `{res['branch']}` ({res['head']}) | 变更 {res['changed_count']} 文件 "
+                f"(+{res['total_added']} / -{res['total_deleted']})\n\n"
+                + (res["diff"][:4000] if res["diff"] else "工作区干净，无未提交变更。")
+            )
+            return _result(txt, res)
+        except (GitWorkflowError, ValueError) as exc:
+            return _result(f"Git 工作流失败：{exc}", {"ok": False, "error": str(exc)}, is_error=True)
+
     return mcp
 
 

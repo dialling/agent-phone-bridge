@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from ag_phone_bridge.remote.approvals import RemoteApprovalManager
+from ag_phone_bridge.remote.git_workflow import GitWorkflowError, GitWorktreeManager
 from ag_phone_bridge.remote.harnesses import (
     AgentHarness,
     HarnessRegistry,
@@ -46,6 +48,8 @@ class RemoteJobRecord:
     updated_at: str = ""
     turns: List[Dict[str, Any]] = field(default_factory=list)
     pending_queue: List[Dict[str, Any]] = field(default_factory=list)
+    worktree_branch: str = ""
+    worktree_repo_root: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -395,9 +399,12 @@ class RemoteAntigravityBridge:
         )
         if target_project_id is not None and ag_client is not None and target_project_id.strip():
             self.ag_client.project_id = target_project_id.strip()
+        self.approval_mgr = RemoteApprovalManager(self.state_dir)
+        self.git_mgr = GitWorktreeManager()
         self.harness_registry = HarnessRegistry(
             ag_client=self.ag_client,
             get_custom_cmd=lambda: self.custom_harness_cmd,
+            approval_mgr=self.approval_mgr,
         )
         self.power_mgr = KeepAwakeManager(self.workspace_root)
         preferred_harness = (
@@ -679,6 +686,66 @@ class RemoteAntigravityBridge:
             "output_path": str(target / "output"),
         }
 
+    def _is_path_allowlisted(self, candidate: Path) -> bool:
+        resolved = candidate.expanduser().resolve()
+        allowed_roots: List[Path] = [self.sandbox_root.resolve(), self.workspace_root.resolve()]
+        for proj in self.list_computer_projects(limit=200):
+            p = str(proj.get("path") or "").strip()
+            if p:
+                allowed_roots.append(Path(p).expanduser().resolve())
+        for p in self._project_maps()[1].values():
+            if p:
+                allowed_roots.append(Path(p).expanduser().resolve())
+        for job in self._jobs.values():
+            if job.task_folder:
+                allowed_roots.append(Path(job.task_folder).expanduser().resolve())
+            if job.worktree_repo_root:
+                allowed_roots.append(Path(job.worktree_repo_root).expanduser().resolve())
+        r_str = str(resolved)
+        for root in allowed_roots:
+            root_str = str(root)
+            if r_str == root_str or r_str.startswith(root_str + os.sep):
+                return True
+        return False
+
+    async def resolve_git_workdir(self, conv_id: str = "", workdir: str = "") -> Path:
+        """Resolve and validate a Git working directory for a conversation or explicit allowlisted path."""
+        raw_dir = (workdir or "").strip()
+        if raw_dir:
+            if raw_dir.startswith("project:"):
+                raw_dir = raw_dir[len("project:") :].strip()
+            cand = Path(raw_dir).expanduser().resolve()
+            if not self._is_path_allowlisted(cand):
+                raise ValueError("目标目录不在允许的电脑项目或沙盘目录列表中。")
+            if not cand.is_dir():
+                raise ValueError(f"目录不存在：{cand}")
+            return cand
+
+        raw_cid = (conv_id or "").strip()
+        if raw_cid:
+            if raw_cid.startswith("job:") or raw_cid in self._jobs:
+                jid = raw_cid[4:] if raw_cid.startswith("job:") else raw_cid
+                rec = self._jobs.get(jid)
+                if rec is None:
+                    raise KeyError(f"未找到任务对话：{raw_cid}")
+                cand = Path(rec.task_folder).expanduser().resolve()
+                if not cand.is_dir():
+                    raise ValueError(f"任务目录不存在：{cand}")
+                return cand
+            meta = self._conv_meta_cache.get(raw_cid)
+            p_path = str((meta or {}).get("folder_path") or "").strip()
+            if not p_path:
+                try:
+                    detail = await self.get_conversation_detail(raw_cid, limit=1)
+                    p_path = str(detail.get("project_path") or "").strip()
+                except Exception:
+                    p_path = ""
+            if p_path and Path(p_path).is_dir():
+                return Path(p_path).expanduser().resolve()
+            raise ValueError("当前会话未绑定本地项目目录，无法读取 Git Diff。")
+
+        return self.workspace_root.resolve()
+
     async def dispatch_task(
         self,
         instruction: str,
@@ -691,6 +758,8 @@ class RemoteAntigravityBridge:
         background: bool = False,
         target_folder: str = "",
         harness: str = "",
+        use_worktree: bool = False,
+        worktree_branch: str = "",
     ) -> RemoteJobRecord:
         """Create or reuse a sandbox/project work folder, stage uploaded phone files, and dispatch to the chosen AgentHarness.
 
@@ -754,6 +823,25 @@ class RemoteAntigravityBridge:
             task_id = folder_info.task_id
             use_folder_manifest = True
 
+        active_wt_branch = ""
+        active_wt_repo_root = ""
+        if use_worktree:
+            if not self.git_mgr.is_git_repo(folder_path):
+                raise ValueError(f"所选目录不是 Git 仓库，无法启用独立 Git Worktree：{folder_path}")
+            wt_info = self.git_mgr.create_worktree(
+                folder_path,
+                branch_name=(worktree_branch or "").strip(),
+                label=short_title,
+            )
+            folder_path = Path(wt_info["worktree_path"])
+            active_wt_branch = str(wt_info["branch"])
+            active_wt_repo_root = str(wt_info["repo_root"])
+            ts_tag_wt = datetime.now().strftime("%Y%m%d_%H%M%S")
+            inbound_dir = folder_path / ".ag_phone_inbox" / ts_tag_wt
+            folder_rel_path = f"{folder_rel_path} [{active_wt_branch}]"
+            is_existing_project = True
+            use_folder_manifest = False
+
         staged: List[Dict[str, Any]] = []
         staged_paths: List[Path] = []
         if uploaded_files:
@@ -798,6 +886,8 @@ class RemoteAntigravityBridge:
             thinking_effort=effort_key,
             security_level=sec_key,
             harness=adapter.harness_id,
+            worktree_branch=active_wt_branch,
+            worktree_repo_root=active_wt_repo_root,
         )
         self._jobs[job_id] = rec
         self._save_jobs()
@@ -834,6 +924,11 @@ class RemoteAntigravityBridge:
                 f"> {dir_label}：`{folder_path}`（请在此目录内工作；完成后在目录内 `RESULT_SUMMARY.txt` 写 1–2 句中文结果摘要供手机语音播报）",
                 f"> 执行策略：思考强度={THINKING_EFFORT_DIRECTIVES[effort_key]}；安全级别={SECURITY_LEVEL_DIRECTIVES[sec_key]}",
             ]
+            if active_wt_branch:
+                meta_lines.insert(
+                    0,
+                    f"> Git Worktree 隔离分支：`{active_wt_branch}`（独立工作树 `{folder_path}`，不会污染主工作树；可直接修改/提交）",
+                )
             if staged:
                 names_joined = "、".join(f"`{f['filename']}`" for f in staged)
                 meta_lines.insert(0, f"> 手机附件：{names_joined}（已存入 `{inbound_dir}`，可直接读取原图或文件）")
@@ -1345,6 +1440,9 @@ class RemoteAntigravityBridge:
                     "can_annotate": False,
                     "pane_connected": True,
                     "pending_count": len(j.pending_queue),
+                    "model": j.model or "default",
+                    "worktree_branch": j.worktree_branch,
+                    "worktree_repo_root": j.worktree_repo_root,
                 }
             )
 
@@ -1432,6 +1530,10 @@ class RemoteAntigravityBridge:
                 "running": rec.antigravity_run_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"},
                 "project_name": rec.task_rel_path,
                 "task_folder": rec.task_folder,
+                "project_path": rec.task_folder,
+                "model": rec.model or "default",
+                "worktree_branch": rec.worktree_branch,
+                "worktree_repo_root": rec.worktree_repo_root,
                 "pinned": False,
                 "starred": False,
                 "archived": False,
@@ -1529,6 +1631,11 @@ class RemoteAntigravityBridge:
                 )
                 self._save_jobs()
 
+                target_harness_id = str(item.get("harness") or rec.harness or "antigravity")
+                if target_harness_id and target_harness_id != rec.harness:
+                    rec.harness = target_harness_id
+                if item.get("model") and item.get("model") != "default":
+                    rec.model = str(item["model"])
                 adapter = self.harness_registry.get(rec.harness or "antigravity")
                 if adapter is None:
                     rec.antigravity_run_state = "DISPATCH_FAILED"
@@ -1606,6 +1713,7 @@ class RemoteAntigravityBridge:
         wait_delivery_seconds: float = 2.6,
         force_new_conversation: bool = False,
         brain_root: Optional[Path] = None,
+        harness: str = "",
     ) -> Dict[str, Any]:
         """Send or queue a follow-up message (with optional images & files) directly inside the existing conversation."""
         import asyncio as _asyncio
@@ -1637,12 +1745,16 @@ class RemoteAntigravityBridge:
                 delivery_parts.extend(ocr_blocks)
             delivery_text = "\n\n".join(delivery_parts)
 
+            next_harness = normalize_harness_id(harness) if harness.strip() else prev.harness
+            if next_harness and self.harness_registry.get(next_harness) is None:
+                raise ValueError(f"不支持的 AgentHarness：{harness}")
             q_item = {
                 "reply_id": f"rep_{secrets.token_hex(5)}",
                 "conv_id": f"job:{prev.job_id}",
                 "user_text": user_visible,
                 "delivery_text": delivery_text,
                 "attachments": staged,
+                "harness": next_harness or prev.harness,
                 "model": model or prev.model or "default",
                 "thinking_effort": thinking_effort or prev.thinking_effort,
                 "security_level": security_level or prev.security_level,

@@ -25,6 +25,7 @@ from ag_phone_bridge.remote.android_builder import (
 )
 from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
 from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
+from ag_phone_bridge.remote.git_workflow import GitWorkflowError
 from ag_phone_bridge.remote.net import get_lan_ip, get_machine_name
 from ag_phone_bridge.remote.power import KeepAwakeManager
 from ag_phone_bridge.remote.shortcuts_builder import generate_all_iphone_shortcuts, is_apple_signed_shortcut
@@ -147,6 +148,7 @@ def create_remote_app(
             "project_id": remote_bridge.ag_client.project_id,
             "lan_ip": get_lan_ip(),
             "keep_awake": power_mgr.status(),
+            "pending_approvals_count": len(remote_bridge.approval_mgr.list_requests(status="pending", limit=50)),
         }
 
     def _get_mobile_html() -> str:
@@ -321,6 +323,7 @@ def create_remote_app(
         cached = health_cache.get("payload")
         if cached is not None and (now_m - float(health_cache.get("ts") or 0.0)) < 3.0:
             if cached.get("project_id") == remote_bridge.ag_client.project_id and cached.get("default_harness") == remote_bridge.default_harness:
+                cached["pending_approvals_count"] = len(remote_bridge.approval_mgr.list_requests(status="pending", limit=50))
                 return cached
         payload = await asyncio.to_thread(_compute_health)
         health_cache["payload"] = payload
@@ -499,6 +502,8 @@ def create_remote_app(
         security_level = "proceed-in-sandbox"
         target_folder = ""
         harness = ""
+        use_worktree = False
+        worktree_branch = ""
         source = "mobile_web"
         transcript = ""
         background = False
@@ -513,6 +518,8 @@ def create_remote_app(
             security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
             target_folder = str(body.get("target_folder") or "").strip()
             harness = str(body.get("harness") or "").strip()
+            use_worktree = str(body.get("use_worktree") or "").strip().lower() in {"1", "true", "yes", "on"}
+            worktree_branch = str(body.get("worktree_branch") or "").strip()
             source = str(body.get("source") or "shortcut").strip()
             background = str(body.get("background") or "").strip().lower() in {"1", "true", "yes"}
         else:
@@ -524,6 +531,8 @@ def create_remote_app(
             security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
             target_folder = str(form.get("target_folder") or "").strip()
             harness = str(form.get("harness") or "").strip()
+            use_worktree = str(form.get("use_worktree") or "").strip().lower() in {"1", "true", "yes", "on"}
+            worktree_branch = str(form.get("worktree_branch") or "").strip()
             source = str(form.get("source") or "mobile_web").strip()
             background = str(form.get("background") or "").strip().lower() in {"1", "true", "yes"}
 
@@ -560,8 +569,10 @@ def create_remote_app(
                 background=background,
                 target_folder=target_folder,
                 harness=harness,
+                use_worktree=use_worktree,
+                worktree_branch=worktree_branch,
             )
-        except ValueError as exc:
+        except (ValueError, GitWorkflowError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         adapter = remote_bridge.harness_registry.get(job.harness)
         h_label = adapter.short_name if adapter else "Antigravity"
@@ -737,6 +748,7 @@ def create_remote_app(
         model = "default"
         thinking_effort = "medium"
         security_level = "proceed-in-sandbox"
+        harness = ""
         force_new = False
         staged_files: List[Tuple[str, bytes]] = []
 
@@ -746,6 +758,7 @@ def create_remote_app(
             model = str(body.get("model") or "default").strip()
             thinking_effort = str(body.get("thinking_effort") or "medium").strip()
             security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
+            harness = str(body.get("harness") or "").strip()
             force_new = str(body.get("force_new_conversation") or "").strip().lower() in {"1", "true", "yes"}
         else:
             form = await request.form()
@@ -753,6 +766,7 @@ def create_remote_app(
             model = str(form.get("model") or "default").strip()
             thinking_effort = str(form.get("thinking_effort") or "medium").strip()
             security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
+            harness = str(form.get("harness") or "").strip()
             force_new = str(form.get("force_new_conversation") or "").strip().lower() in {"1", "true", "yes"}
             for key in ("files", "file"):
                 for item in form.getlist(key):
@@ -770,6 +784,7 @@ def create_remote_app(
                 security_level=security_level,
                 uploaded_files=staged_files,
                 force_new_conversation=force_new,
+                harness=harness,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -950,6 +965,233 @@ def create_remote_app(
             return {"ok": True, "handoff": rec.to_dict()}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Git Worktree Isolation, Diff Inspection, Commit, Push & 1-Tap PR
+    # ------------------------------------------------------------------
+    @app.get("/api/remote/conversations/{conv_id}/git")
+    async def get_conversation_git_diff(
+        conv_id: str,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            wd = await remote_bridge.resolve_git_workdir(conv_id=conv_id)
+            return await asyncio.to_thread(remote_bridge.git_mgr.inspect_diff, wd)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/remote/git/diff")
+    async def get_remote_git_diff(
+        conv_id: str = Query(default=""),
+        workdir: str = Query(default=""),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            wd = await remote_bridge.resolve_git_workdir(conv_id=conv_id, workdir=workdir)
+            return await asyncio.to_thread(remote_bridge.git_mgr.inspect_diff, wd)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/remote/git/worktrees")
+    async def create_remote_git_worktree(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        try:
+            wd = await remote_bridge.resolve_git_workdir(
+                conv_id=str(body.get("conv_id") or ""),
+                workdir=str(body.get("repo_path") or body.get("workdir") or ""),
+            )
+            return await asyncio.to_thread(
+                remote_bridge.git_mgr.create_worktree,
+                wd,
+                branch_name=str(body.get("branch_name") or "").strip(),
+                base_ref=str(body.get("base_ref") or "HEAD").strip() or "HEAD",
+                label=str(body.get("label") or "").strip(),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/remote/git/worktrees")
+    async def remove_remote_git_worktree(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        try:
+            repo_wd = await remote_bridge.resolve_git_workdir(
+                conv_id=str(body.get("conv_id") or ""),
+                workdir=str(body.get("repo_path") or ""),
+            )
+            wt_path = await remote_bridge.resolve_git_workdir(workdir=str(body.get("worktree_path") or ""))
+            return await asyncio.to_thread(
+                remote_bridge.git_mgr.remove_worktree,
+                repo_wd,
+                wt_path,
+                delete_branch=bool(body.get("delete_branch", False)),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/remote/git/commit")
+    async def commit_remote_git_changes(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        try:
+            wd = await remote_bridge.resolve_git_workdir(
+                conv_id=str(body.get("conv_id") or ""),
+                workdir=str(body.get("workdir") or ""),
+            )
+            return await asyncio.to_thread(
+                remote_bridge.git_mgr.commit_changes,
+                wd,
+                str(body.get("message") or ""),
+                stage_all=bool(body.get("stage_all", True)),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/remote/git/push")
+    async def push_remote_git_branch(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        try:
+            wd = await remote_bridge.resolve_git_workdir(
+                conv_id=str(body.get("conv_id") or ""),
+                workdir=str(body.get("workdir") or ""),
+            )
+            return await asyncio.to_thread(
+                remote_bridge.git_mgr.push_branch,
+                wd,
+                remote=str(body.get("remote") or "origin").strip() or "origin",
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/remote/git/pr")
+    async def create_remote_git_pr(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        try:
+            wd = await remote_bridge.resolve_git_workdir(
+                conv_id=str(body.get("conv_id") or ""),
+                workdir=str(body.get("workdir") or ""),
+            )
+            return await asyncio.to_thread(
+                remote_bridge.git_mgr.create_pull_request,
+                wd,
+                title=str(body.get("title") or ""),
+                body=str(body.get("body") or ""),
+                base=str(body.get("base") or ""),
+                draft=bool(body.get("draft", False)),
+                push_first=bool(body.get("push_first", True)),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Interactive Remote Command / Action Approval Center
+    # ------------------------------------------------------------------
+    @app.get("/api/remote/approvals")
+    async def list_remote_approvals(
+        status: Optional[str] = Query(default=None),
+        conv_id: Optional[str] = Query(default=None),
+        limit: int = Query(default=30, ge=1, le=100),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        items = remote_bridge.approval_mgr.list_requests(status=status, conv_id=conv_id, limit=limit)
+        pending_count = sum(1 for x in items if x.get("status") == "pending") if status != "pending" else len(items)
+        if status and status != "pending":
+            pending_count = len(remote_bridge.approval_mgr.list_requests(status="pending", limit=50))
+        return {"ok": True, "approvals": items, "pending_count": pending_count}
+
+    @app.post("/api/remote/approvals")
+    async def create_remote_approval(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        entry = remote_bridge.approval_mgr.create_request(
+            title=str(body.get("title") or "待审批操作"),
+            command=str(body.get("command") or ""),
+            detail=str(body.get("detail") or ""),
+            risk_level=str(body.get("risk_level") or "medium"),
+            conv_id=str(body.get("conv_id") or ""),
+            agent=str(body.get("agent") or "agent"),
+            workdir=str(body.get("workdir") or ""),
+            timeout_seconds=float(body.get("timeout_seconds") or 300.0),
+        )
+        return {"ok": True, "approval": entry}
+
+    @app.post("/api/remote/approvals/{approval_id}/decide")
+    async def decide_remote_approval(
+        approval_id: str,
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        try:
+            entry = remote_bridge.approval_mgr.decide(
+                approval_id,
+                str(body.get("decision") or ""),
+                note=str(body.get("note") or ""),
+            )
+            return {"ok": True, "approval": entry}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # USB Type-C Live Video Stream (MJPEG) & Deep Device Telemetry APIs

@@ -1,15 +1,17 @@
 # 万物协同（Agent Phone Bridge）
 
 > 将你的手机（iPhone / Android）、多台电脑与本机运行的任意 **AgentHarness** 无缝打通的开源协同中枢（原名 `antigravity-phone-bridge`）。  
-> 支持 **离机手机遥控（下拉控制中心一键秒开 + 仿微信聊天界面 + 0ms 秒开/SSE 实时推送） + 进行中原会话直发排队/传图 + Type-C 实时连贯视频流与系统内存深度读取 + MacBook 真·硬件深度休眠按需唤醒（~91% 原待机时长 + 云端休眠信箱，不改系统低电量模式） + 跨 Agent 一字不差交接与代码委派**。  
-> 原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Cursor、DeepSeek API** 及自定义 CLI / MCP Agent。
+> 支持 **离机手机遥控（下拉控制中心一键秒开 + 仿微信聊天界面 + 0ms 秒开/SSE 实时推送 + 线程内即时切换模型/引擎） + 交互式远程命令审批（允许/拒绝） + 内置 Git Worktree 隔离分支 / 手机端语法高亮 Diff / Commit / Push / 一键开 PR + 进行中原会话直发排队/传图 + Type-C 实时连贯视频流与系统内存深度读取 + MacBook 真·硬件深度休眠按需唤醒（~91% 原待机时长 + 多租户云端休眠信箱） + 跨 Agent 一字不差交接与代码委派**。  
+> 原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Kiro CLI、Grok Build、Pi、Muse Code、fx、通用 ACP 协议 Agent（JSON-RPC 2.0 stdio）、Cursor、DeepSeek API** 及自定义 CLI / MCP Agent。
 
 ## 核心能力
 
-1. **离机手机远程遥控（多电脑 · 多引擎）**
-   - **扫码直达仿微信极速手机网页控制台（`/mobile`）**：手机相机或微信扫码即开，提供 **「新建任务」** 与 **「进行中对话」** 双标签切换——全屏暗黑仿微信聊天界面（头像 + 紧凑尖角绿/灰气泡 + Markdown 渲染 + `+` 附件抽屉），`localStorage` SWR **0ms 秒开** + **0ms 乐观发消息** + **GZip / ETag 304 / SSE 实时推送** + 侧栏 **35ms 长轮询原位直发排队**，支持传图压缩（6MB 压至 ~150KB）、**一键跨引擎无损交接（`⇄ 交接引擎`）**、重命名、置顶或归档。
+1. **离机手机远程遥控（多电脑 · 15+ 引擎 + 通用 ACP · 远程审批 · 内置 Git Worktree）**
+   - **扫码直达仿微信极速手机网页控制台（`/mobile`）**：手机相机或微信扫码即开，提供 **「新建任务」** 与 **「进行中对话」** 双标签切换——全屏暗黑仿微信聊天界面（头像 + 紧凑尖角绿/灰气泡 + Markdown 渲染 + `+` 附件抽屉），`localStorage` SWR **0ms 秒开** + **0ms 乐观发消息** + **GZip / ETag 304 / SSE 实时推送** + 侧栏 **35ms 长轮询原位直发排队**，支持传图压缩（6MB 压至 ~150KB）、**线程内即时切换模型/引擎（中途换模型、`⇄ 交接引擎`）**、重命名、置顶或归档。
+   - **交互式远程命令审批中心（`phone_request_approval` / `/api/remote/approvals`）**：电脑端 Agent（含 MCP 工具与 ACP `session/request_permission`）在执行高风险命令、部署或改动前，自动向手机推送实时审批卡片（含风险等级与命令预览），手机一键点 **`✓ 允许执行`** / **`✕ 拒绝`**，电脑端 **35ms 唤醒继续**。
+   - **内置 Git Worktree 隔离分支 + 手机端 Diff / Commit / Push / 一键开 PR**：新建任务可勾选 **「启用独立 Git Worktree 隔离分支」**，自动在 `<repo>/.ag_worktrees/<slug>` 创建隔离工作树防止多 Agent 并行冲突（写入 `.git/info/exclude`，零污染主仓库）；对话界面内点 **`🌿 Diff / PR`** 即可查看语法高亮实时 Diff、`+/-` 统计，并一键 `Commit`、`Push` 或调用 `gh pr create` 开 PR（同时提供 MCP 工具 `git_worktree_workflow`）。
    - **多台电脑自由切换**：顶部 **「执行电脑」** 支持添加并切换多台 Mac / 电脑（`+ 添加电脑` 粘贴对应配对链接即可，支持 CORS 跨机调度与独立 Token）。
-   - **9 大执行引擎与完整控制项**：手机端直接选择 **执行引擎（AgentHarness）**、**工作文件夹（独立沙盘 / 新建目录 / 电脑已有项目）**、**模型类型**（如 `Gemini 4 Neon/Carbon/Hydrogen`、`DeepSeek Reasoner/Chat`、`WorkBuddy Deep/Primary/Balanced/Fast`、`GPT-5.4` 等）、**思考强度** 与 **安全限制**。
+   - **15+ 执行引擎与通用 ACP 协议**：不卖 Token、直接驱动本机已登录的编程 Agent——原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Kiro CLI、Grok Build、Pi、Muse Code、fx、通用 ACP 协议 Agent（`AG_PHONE_ACP_CMD`）、DeepSeek API** 与自定义 CLI 模板。
    - **顶部直达 iPhone / Android 快捷工具**：点击网页顶部 **`iPhone`** 直达 5 个 Apple 官方签名快捷指令安装页（**「打开万物协同」下拉控制中心秒开按钮**、轻点背面截屏 OCR、Siri 语音指挥、微信共享传文件、蓝牙耳机查进度）；点击 **`Android`** 直达开源 HTTP Shortcuts 一键导入包、Termux 命令行脚本与免 App 桌面 PWA。
 2. **Type-C 有线实时连贯视频流 & 手机内存/系统数据深度读取（全 MCP 互通）**
    - **真正的实时演示视频流（不再是一张张孤立截图）**：支持 iPhone 原生 CoreMediaIO + `AVAssetWriter` 硬件 H.264 连续录制与 Android `ADB screenrecord H.264` 实时管线（`phone_live_stream` / `phone_watch_live_video` / HTTP `/api/usb/stream.mjpeg`），边在桌面「万物协同」侧边栏实时播放手机画面、边录制连贯 `live.mp4` 视频并基于 16×16 亮度感知差分自动提取画面变化关键帧与去重连续文字时间线 `TIMELINE.md`，AI 可直接读取连续视频看懂完整操作流程。
@@ -42,14 +44,17 @@
         ├── 独立沙盘目录 (~/Antigravity-Phone-Sandbox/) 或电脑已有项目目录（白名单校验）
         ├── 手机图片/文件 SHA-256 落盘 inbound/（截图自动离线 Apple Vision OCR）
         ├── CrossAgentCoordinator（跨 Agent 协作引擎：100% 逐字无损交接包 + 主控代码委派）
-        └── Pluggable AgentHarness 调度层
+        ├── GitWorktreeManager（每线程独立 `.ag_worktrees/` 隔离分支 + 实时 Diff / Commit / Push / PR）
+        ├── RemoteApprovalManager（跨进程原子审批队列 + 手机端实时 允许/拒绝 交互 + ACP 权限桥接）
+        └── Pluggable AgentHarness 调度层（15+ 引擎 + 通用 ACP 协议）
               ├── Antigravity (`ConversationService` + `transcript_full.jsonl` 无损读取)
               ├── DeepSeek Harness (`dsh --profile headless`)
               ├── WorkBuddy AI / CodeBuddy (`codebuddy -p`，自动复用 macOS .app 内置 CLI)
               ├── OpenAI Codex (`codex exec -C <dir> --sandbox ...`)
               ├── Claude Code (`claude -p --permission-mode ...`)
-              ├── Gemini CLI (`gemini -p`)
-              ├── OpenCode (`opencode run`)
+              ├── Gemini CLI (`gemini -p`) | OpenCode (`opencode run`)
+              ├── Kiro CLI (`kiro-cli chat`) | Grok Build (`grok`) | Pi (`pi`) | Muse Code (`muse`) | fx (`fx`)
+              ├── 通用 ACP 协议 (`ACPHarnessAdapter`: JSON-RPC 2.0 stdio + `session/request_permission` 远程审批)
               ├── DeepSeek API 直连 (`DEEPSEEK_API_KEY`)
               └── 自定义 CLI 模板 (`AG_PHONE_CUSTOM_HARNESS_CMD`)
 
@@ -185,6 +190,8 @@ curl -X POST http://127.0.0.1:18788/api/relay/admin/tenants \
 | **Claude Code** | `claude -p --permission-mode ...` | `~/.claude.json` (`mcpServers.phone_bridge`) + `~/.claude/skills/phone-bridge/` |
 | **Gemini CLI** | `gemini -p "<task>"` | `~/.gemini/settings.json` (`mcpServers.phone_bridge`) |
 | **OpenCode** | `opencode run "<task>"` | `~/.config/opencode/opencode.json` (`mcp.phone_bridge`) |
+| **Kiro CLI / Grok Build / Pi / Muse Code / fx** | 原生无头 CLI 适配器（自动探测本机二进制） | 通过通用 MCP 配置或 `agent-phone harnesses` 自动探测 |
+| **任意 ACP 协议 Agent** | `ACPHarnessAdapter`（JSON-RPC 2.0 stdio：`initialize` / `session/new` / `session/prompt` / `session/request_permission` 手机审批） | 设置 `AG_PHONE_ACP_CMD` 或自动探测 `claude-code-acp` / `codex-acp` / `opencode acp` / `kiro-cli acp` / `goose acp` |
 | **Cursor / 通用 MCP** | `AG_PHONE_CUSTOM_HARNESS_CMD` 自定义模板 | `~/.cursor/mcp.json` / `agent-phone install-harness --target generic` |
 | **DeepSeek API（免装 CLI）** | 直连 `DEEPSEEK_API_KEY`（`deepseek-reasoner` / `deepseek-chat`） | — |
 

@@ -37,7 +37,7 @@
     html, body { margin: 0; padding: 0; overflow-x: clip; background: var(--surface-0); color: var(--ink-1); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
     body.in-chat { overflow: hidden; height: 100dvh; background: #111111; }
     body.in-chat main { padding: 0; gap: 0; height: 100dvh; max-width: 560px; }
-    body.in-chat header, body.in-chat #mode-tabs, body.in-chat #auth-box { display: none !important; }
+    body.in-chat header, body.in-chat #mode-tabs, body.in-chat #auth-box, body.in-chat #approval-dock { display: none !important; }
     body.in-chat #view-convs { flex: 1; display: flex; flex-direction: column; min-height: 0; height: 100dvh; }
     main { max-width: 560px; margin-inline: auto; padding: 16px 16px 32px; display: flex; flex-direction: column; gap: 16px; }
     header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -82,7 +82,10 @@
     .prog-fill[data-tone="err"] { background: var(--err); }
     input[type="text"], input[type="file"], select { width: 100%; background: var(--surface-0); color: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 9px; font-family: var(--font-body); font-size: 13px; transition: border-color var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) ease, box-shadow var(--dur-fast) var(--ease-spring); }
     input[type="text"]:focus, select:focus { border-color: var(--focus-ring); box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.16); outline: none; }
-    button { font-family: var(--font-body); font-size: 14px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; user-select: none; touch-action: manipulation; transform: translateZ(0); transition: transform var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) var(--ease-spring), border-color var(--dur-fast) var(--ease-spring), color var(--dur-fast) var(--ease-spring), box-shadow var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease; }
+    button { font-family: var(--font-body); font-size: 14px; line-height: 1.25; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-1); cursor: pointer; user-select: none; touch-action: manipulation; transform: translateZ(0); transition: transform var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) var(--ease-spring), border-color var(--dur-fast) var(--ease-spring), color var(--dur-fast) var(--ease-spring), box-shadow var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease; }
+    .ico { width: 15px; height: 15px; display: block; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .ico-sm { width: 13px; height: 13px; }
+    .ico-xs { width: 12px; height: 12px; }
     button:hover:not(:disabled) { border-color: var(--line-strong); }
     button:active:not(:disabled) { transform: scale(0.965); }
     button:disabled { opacity: 0.6; cursor: wait; }
@@ -113,7 +116,7 @@
     .conv-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
     .chip-row { position: relative; isolation: isolate; display: inline-flex; gap: 4px; padding: 3px; border-radius: 999px; background: var(--surface-1); border: 1px solid var(--line); }
     .chip-thumb { position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 0; border-radius: 999px; background: #2c313c; border: 1px solid #454d5e; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); pointer-events: none; transform: translate3d(3px, 0, 0); width: 0; opacity: 0; transition: transform 220ms var(--ease-snappy), width 220ms var(--ease-snappy), opacity 140ms ease; will-change: transform, width; }
-    .chip-btn { position: relative; z-index: 2; padding: 4px 12px; font-size: 12px; border-radius: 999px; background: transparent; color: var(--ink-2); border: 1px solid transparent; transform: none; }
+    .chip-btn { position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: center; padding: 5px 12px; font-size: 12px; line-height: 1.2; border-radius: 999px; background: transparent; color: var(--ink-2); border: 1px solid transparent; transform: none; }
     .chip-btn:hover:not(:disabled) { border-color: transparent; color: var(--ink-1); }
     .chip-btn:active:not(:disabled) { transform: none; opacity: 0.85; }
     .chip-btn.active { background: transparent; color: #ffffff; border-color: transparent; font-weight: 600; }
@@ -123,8 +126,10 @@
     .conv-group-hdr:hover:not(:disabled) { background: rgba(255, 255, 255, 0.03); border-color: transparent; }
     .conv-group-hdr:active:not(:disabled) { transform: scale(0.99); }
     .conv-group-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
-    .conv-group-chev { font-size: 11px; color: var(--ink-2); transition: transform 200ms var(--ease-spring); display: inline-block; }
+    .conv-group-chev { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--ink-2); flex-shrink: 0; transition: transform 200ms var(--ease-spring); }
+    .conv-group-chev .ico { width: 13px; height: 13px; stroke-width: 2; }
     .conv-group.is-collapsed .conv-group-chev { transform: rotate(-90deg); }
+    .conv-group-ico { width: 15px; height: 15px; color: var(--ink-2); stroke-width: 1.8; }
     .conv-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .conv-group-body { border-top: 1px solid var(--line); padding: 2px 10px 4px; }
     .conv-item { padding: 10px 6px; margin-inline: -4px; border-bottom: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; transition: transform var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease; }
@@ -142,16 +147,18 @@
 
     /* Authentic WeChat-style dark chat room */
     .wx-shell { display: flex; flex-direction: column; height: 100dvh; min-height: 0; background: #111111; }
-    .wx-nav { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 48px; padding: 0 8px; background: #191919; border-bottom: 1px solid #262626; }
-    .wx-back { display: inline-flex; align-items: center; gap: 2px; background: transparent; border: none; color: #eceef2; font-size: 15px; font-weight: 500; padding: 6px 8px; border-radius: 8px; flex-shrink: 0; }
+    .wx-nav { flex-shrink: 0; display: grid; grid-template-columns: 72px minmax(0, 1fr) 72px; align-items: center; gap: 6px; height: 48px; padding: 0 8px; background: #191919; border-bottom: 1px solid #262626; }
+    .wx-back { justify-self: start; display: inline-flex; align-items: center; justify-content: flex-start; gap: 2px; background: transparent; border: none; color: #eceef2; font-size: 15px; font-weight: 500; line-height: 1; padding: 6px 8px 6px 4px; border-radius: 8px; flex-shrink: 0; }
+    .wx-back-ico { width: 18px; height: 18px; stroke-width: 2; }
     .wx-back:hover:not(:disabled) { background: rgba(255,255,255,0.06); border-color: transparent; }
-    .wx-nav-mid { flex: 1; min-width: 0; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.2; }
+    .wx-nav-mid { min-width: 0; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.2; }
     .wx-nav-title { max-width: 100%; font-size: 15px; font-weight: 600; color: #f2f2f7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .wx-nav-sub { font-size: 10.5px; color: #8e96a3; display: inline-flex; align-items: center; gap: 4px; margin-top: 1px; }
     .wx-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; }
     .wx-dot[data-tone="warn"] { background: var(--warn); animation: livePulse 1.3s ease-in-out infinite; }
     .wx-dot[data-tone="err"] { background: var(--err); }
-    .wx-more-btn { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; color: #eceef2; font-size: 19px; letter-spacing: 1px; border-radius: 8px; flex-shrink: 0; }
+    .wx-more-btn { justify-self: end; width: 36px; height: 36px; padding: 0; line-height: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; color: #eceef2; border-radius: 8px; flex-shrink: 0; }
+    .wx-more-ico { width: 20px; height: 20px; }
     .wx-more-btn:hover:not(:disabled) { background: rgba(255,255,255,0.06); border-color: transparent; }
     .wx-drawer { flex-shrink: 0; background: #191919; border-bottom: 1px solid #262626; padding: 0 12px; }
     .wx-drawer-inner { display: flex; flex-direction: column; gap: 8px; padding: 8px 0 10px; }
@@ -189,14 +196,16 @@
     .wx-mini-btn { padding: 2px 7px; font-size: 11px; border-radius: 4px; background: #22262f; border: 1px solid #353b47; color: #d6dce6; }
     .wx-mini-btn.accent { color: #53d786; border-color: rgba(83, 215, 134, 0.35); background: rgba(43, 158, 87, 0.14); }
     .att-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-    .att-tag { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(0,0,0,0.24); color: rgba(255,255,255,0.92); }
+    .att-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(0,0,0,0.24); color: rgba(255,255,255,0.92); }
     .wx-composer { flex-shrink: 0; background: #191919; border-top: 1px solid #262626; padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 6px; }
     .wx-att-preview { display: flex; flex-wrap: wrap; gap: 6px; }
-    .wx-att-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 8px; border-radius: 6px; background: #262628; color: #d7dde7; border: 1px solid #363639; }
-    .wx-att-chip button { padding: 0 2px; border: none; background: transparent; color: #8e96a3; font-size: 13px; line-height: 1; }
+    .wx-att-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 6px 3px 8px; border-radius: 6px; background: #262628; color: #d7dde7; border: 1px solid #363639; }
+    .wx-att-chip button { width: 18px; height: 18px; padding: 0; line-height: 0; border: none; background: transparent; color: #8e96a3; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; }
     .wx-input-row { display: flex; align-items: flex-end; gap: 8px; }
-    .wx-plus-btn { width: 36px; height: 36px; padding: 0; border-radius: 50%; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: #2c2c2e; border: 1px solid #3a3a3d; color: #e5e7ec; font-size: 20px; line-height: 1; }
-    .wx-plus-btn.is-open { transform: rotate(45deg); background: #363639; }
+    .wx-plus-btn { width: 36px; height: 36px; padding: 0; line-height: 0; border-radius: 50%; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: #2c2c2e; border: 1px solid #3a3a3d; color: #e5e7ec; }
+    .wx-plus-ico { width: 18px; height: 18px; stroke-width: 2.1; transform-origin: center; transition: transform 180ms var(--ease-spring); }
+    .wx-plus-btn.is-open { background: #363639; }
+    .wx-plus-btn.is-open .wx-plus-ico { transform: rotate(45deg); }
     .wx-input { flex: 1; min-width: 0; min-height: 36px; max-height: 112px; height: 36px; resize: none; background: #2c2c2e; color: #f2f2f7; border: 1px solid #363639; border-radius: 6px; padding: 7px 10px; font-family: var(--font-body); font-size: 15px; line-height: 1.4; overflow-y: auto; }
     .wx-input:focus { border-color: #2b9e57; outline: none; }
     .wx-send-btn { flex-shrink: 0; height: 36px; padding: 0 14px; border-radius: 6px; border: none; background: #07c160; color: #ffffff; font-size: 14px; font-weight: 600; }
@@ -205,6 +214,39 @@
     .wx-attach-tray { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; border-top: 1px solid #262626; }
     .wx-status-line { font-size: 11px; color: #8e96a3; min-height: 0; }
     .wx-status-line:empty { display: none; }
+    /* Global & in-chat Remote Approval Center */
+    .approval-dock { display: flex; flex-direction: column; gap: 8px; }
+    .wx-approval-dock { flex-shrink: 0; padding: 8px 10px 0; background: #141416; }
+    .apr-card { background: #1c1914; border: 1px solid rgba(217, 160, 54, 0.45); border-radius: 10px; padding: 10px 11px; display: flex; flex-direction: column; gap: 6px; animation: fadeUp 200ms var(--ease-spring) both; }
+    .apr-card[data-risk="high"] { background: #1f1416; border-color: rgba(242, 109, 109, 0.5); }
+    .apr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .apr-title { font-size: 13px; font-weight: 600; color: #f4f5f8; word-break: break-word; }
+    .apr-cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.4; color: #e2e8f0; background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 6px 8px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; max-height: 88px; }
+    .apr-actions { display: flex; gap: 8px; margin-top: 2px; }
+    .apr-btn-allow { flex: 1; padding: 7px 10px; font-size: 12.5px; font-weight: 600; border-radius: 7px; border: 1px solid rgba(74, 194, 107, 0.45); background: rgba(43, 158, 87, 0.22); color: #6ef296; }
+    .apr-btn-deny { flex: 1; padding: 7px 10px; font-size: 12.5px; font-weight: 600; border-radius: 7px; border: 1px solid rgba(242, 109, 109, 0.4); background: rgba(242, 109, 109, 0.14); color: #ff9494; }
+    /* Mid-thread inline switcher & Git Diff drawer */
+    .wx-quickbar { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+    .wx-quickbar::-webkit-scrollbar { display: none; }
+    .wx-inline-sel { width: auto; max-width: 158px; flex-shrink: 0; padding: 3px 7px; font-size: 11.5px; border-radius: 6px; background: #262629; border: 1px solid #35363b; color: #dce2ec; }
+    .wx-pill-btn { flex-shrink: 0; padding: 3px 8px; font-size: 11.5px; border-radius: 6px; background: #262629; border: 1px solid #35363b; color: #cfd6e3; white-space: nowrap; }
+    .wx-pill-btn.is-active { background: #2e3847; border-color: #58a6ff; color: #e8f2ff; }
+    .wx-git-panel { flex-shrink: 0; background: #16181d; border-bottom: 1px solid #282c36; padding: 0 10px; }
+    .wx-git-inner { display: flex; flex-direction: column; gap: 8px; padding: 8px 0 10px; max-height: 46dvh; overflow-y: auto; }
+    .git-hdr-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+    .git-branch-pill { display: inline-flex; align-items: center; gap: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 2px 7px; border-radius: 5px; background: #232936; color: #8cc8ff; border: 1px solid #344056; }
+    .git-stat-add { color: #56d364; font-weight: 600; font-size: 11.5px; }
+    .git-stat-del { color: #f85149; font-weight: 600; font-size: 11.5px; }
+    .git-files { display: flex; flex-wrap: wrap; gap: 4px; }
+    .git-file-tag { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; padding: 2px 6px; border-radius: 4px; background: #20242c; border: 1px solid #2e3440; color: #cfd6e3; }
+    .git-diff-pre { margin: 0; padding: 6px 8px; border-radius: 6px; background: #0d0f13; border: 1px solid #242934; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.42; overflow-x: auto; max-height: 200px; overflow-y: auto; white-space: pre; }
+    .dl-add { display: block; background: rgba(46, 160, 67, 0.16); color: #7ee787; }
+    .dl-del { display: block; background: rgba(248, 81, 73, 0.16); color: #ffa198; }
+    .dl-hunk { display: block; color: #79c0ff; }
+    .dl-hdr { display: block; color: #d2a8ff; font-weight: 600; }
+    .dl-ctx { display: block; color: #9aa3b2; }
+    .git-act-row { display: flex; gap: 6px; align-items: center; }
+    .git-act-row input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px; }
     @keyframes slideInRight {
       from { opacity: 0; transform: translate3d(18px, 0, 0); }
       to { opacity: 1; transform: translate3d(0, 0, 0); }
@@ -251,6 +293,8 @@
       <button class="primary" onclick="saveToken()">连接电脑</button>
     </section>
 
+    <section id="approval-dock" class="approval-dock" hidden></section>
+
     <nav id="mode-tabs" class="mode-tabs" data-active="compose" role="tablist" aria-label="万物协同视图">
       <span class="mode-tab-thumb" aria-hidden="true"></span>
       <button id="tab-compose" class="mode-tab active" role="tab" aria-selected="true" onclick="switchMobileView('compose')">新建任务</button>
@@ -274,7 +318,10 @@
             <select id="machine-sel" onchange="onMachineChange()">
               <option value="__current__">当前电脑</option>
             </select>
-            <button id="btn-add-machine" type="button" class="sm" onclick="toggleAddMachineBox()">+ 添加电脑</button>
+            <button id="btn-add-machine" type="button" class="sm" onclick="toggleAddMachineBox()">
+              <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>添加电脑</span>
+            </button>
             <button id="btn-del-machine" type="button" class="sm" hidden onclick="removeActiveMachine()">移除</button>
           </div>
           <div id="machine-note" class="muted machine-note" hidden></div>
@@ -299,6 +346,14 @@
             <option value="workbuddy">WorkBuddy AI / CodeBuddy</option>
             <option value="codex">OpenAI Codex</option>
             <option value="claude-code">Claude Code</option>
+            <option value="gemini-cli">Gemini CLI</option>
+            <option value="opencode">OpenCode</option>
+            <option value="kiro">Kiro CLI</option>
+            <option value="grok">Grok Build</option>
+            <option value="pi">Pi Coding Agent</option>
+            <option value="muse">Muse Code</option>
+            <option value="fx">fx Agent</option>
+            <option value="acp">通用 ACP 协议 Agent</option>
             <option value="deepseek-api">DeepSeek API（直连）</option>
             <option value="custom">自定义 CLI Harness</option>
           </select>
@@ -310,7 +365,10 @@
             <select id="folder-sel" onchange="onFolderChange()">
               <option value="__auto__">每次自动新建独立文件夹</option>
             </select>
-            <button id="btn-new-folder" type="button" class="sm" onclick="toggleNewFolderBox()">+ 新建</button>
+            <button id="btn-new-folder" type="button" class="sm" onclick="toggleNewFolderBox()">
+              <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>新建</span>
+            </button>
           </div>
           <div id="new-folder-box" class="fold fold-gap" aria-hidden="true">
             <div class="fold-inner">
@@ -319,6 +377,15 @@
                 <button type="button" class="sm" onclick="createNewFolder()">创建</button>
                 <button type="button" class="sm" onclick="toggleNewFolderBox(false)">取消</button>
               </div>
+            </div>
+          </div>
+          <label class="chk-row" style="margin-top:4px">
+            <input id="use-worktree" type="checkbox" onchange="onWorktreeToggle()" />
+            <span>启用独立 Git Worktree 隔离分支（防并行修改冲突）</span>
+          </label>
+          <div id="worktree-branch-wrap" class="fold fold-gap" aria-hidden="true">
+            <div class="fold-inner">
+              <input id="worktree-branch-input" type="text" placeholder="自定义分支名（选填，留空自动生成 ag/任务名）" />
             </div>
           </div>
         </div>
@@ -383,7 +450,10 @@
 
       <div id="conv-detail-view" class="wx-shell" hidden>
         <div class="wx-nav">
-          <button type="button" class="wx-back" onclick="closeConvDetail()">‹ 返回</button>
+          <button type="button" class="wx-back" onclick="closeConvDetail()">
+            <svg class="ico wx-back-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+            <span>返回</span>
+          </button>
           <div class="wx-nav-mid">
             <div id="detail-title" class="wx-nav-title">对话</div>
             <div class="wx-nav-sub">
@@ -392,14 +462,19 @@
               <span id="detail-pane-badge" hidden></span>
             </div>
           </div>
-          <button id="btn-wx-more" type="button" class="wx-more-btn" aria-label="更多操作" onclick="toggleWxMenu()">···</button>
+          <button id="btn-wx-more" type="button" class="wx-more-btn" aria-label="更多操作" onclick="toggleWxMenu()">
+            <svg class="ico wx-more-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.75" fill="currentColor" stroke="none"/></svg>
+          </button>
         </div>
 
         <div id="wx-menu-fold" class="fold wx-drawer" aria-hidden="true">
           <div class="fold-inner">
             <div class="wx-drawer-inner">
               <div class="wx-menu-grid">
-                <button id="btn-handoff-conv" type="button" class="sm" onclick="toggleHandoffBox()">⇄ 交接引擎</button>
+                <button id="btn-handoff-conv" type="button" class="sm" onclick="toggleHandoffBox()">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3l4 4-4 4"/><path d="M20 7H4"/><path d="M8 21l-4-4 4-4"/><path d="M4 17h16"/></svg>
+                  <span>交接引擎</span>
+                </button>
                 <button id="btn-rename-conv" type="button" class="sm" onclick="toggleRenameBox()">改标题</button>
                 <button id="btn-pin-conv" type="button" class="sm" onclick="togglePinConv()">置顶</button>
                 <button id="btn-arch-conv" type="button" class="sm" onclick="archiveActiveConv()">归档</button>
@@ -430,15 +505,51 @@
           </div>
         </div>
 
+        <div id="wx-approval-dock" class="wx-approval-dock" hidden></div>
+
+        <div id="wx-git-fold" class="fold wx-git-panel" aria-hidden="true">
+          <div class="fold-inner">
+            <div class="wx-git-inner">
+              <div class="git-hdr-row">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span id="git-branch-pill" class="git-branch-pill">Git</span>
+                  <span id="git-stat-add" class="git-stat-add"></span>
+                  <span id="git-stat-del" class="git-stat-del"></span>
+                </div>
+                <div style="display:flex;gap:4px">
+                  <button type="button" class="sm" onclick="loadConvGitDiff()">刷新</button>
+                  <button type="button" class="sm" onclick="toggleWxGitPanel(false)">收起</button>
+                </div>
+              </div>
+              <div id="git-files-bar" class="git-files"></div>
+              <pre id="git-diff-pre" class="git-diff-pre">正在读取工作区变更…</pre>
+              <div class="git-act-row">
+                <input id="git-commit-msg" type="text" placeholder="提交说明 / PR 标题（如：feat: 优化逻辑）" />
+                <button id="btn-git-commit" type="button" class="sm" onclick="runGitCommit()">Commit</button>
+                <button id="btn-git-push" type="button" class="sm" onclick="runGitPush()">Push</button>
+                <button id="btn-git-pr" type="button" class="sm" onclick="runGitPr()">开 PR</button>
+              </div>
+              <div id="git-act-status" class="wx-status-line"></div>
+            </div>
+          </div>
+        </div>
+
         <div id="detail-activity" class="wx-banner" hidden></div>
         <div id="msg-stream" class="wx-stream"></div>
 
         <div class="wx-composer">
+          <div class="wx-quickbar">
+            <select id="wx-model-sel" class="wx-inline-sel" aria-label="中途切换模型" onchange="onWxModelChange()"></select>
+            <button id="btn-wx-engine-pill" type="button" class="wx-pill-btn" onclick="openInlineEngineSwitch()">⇄ 切换引擎</button>
+            <button id="btn-wx-git" type="button" class="wx-pill-btn" onclick="toggleWxGitPanel()">🌿 Diff / PR</button>
+          </div>
           <div id="wx-att-preview" class="wx-att-preview" hidden></div>
           <div id="reply-prog" class="prog-track" hidden><div id="reply-prog-fill" class="prog-fill"></div></div>
           <div id="reply-status" class="wx-status-line"></div>
           <div class="wx-input-row">
-            <button id="btn-wx-plus" type="button" class="wx-plus-btn" aria-label="添加图片或文件" onclick="toggleAttachTray()">+</button>
+            <button id="btn-wx-plus" type="button" class="wx-plus-btn" aria-label="添加图片或文件" onclick="toggleAttachTray()">
+              <svg class="ico wx-plus-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
             <textarea id="reply-input" class="wx-input" rows="1" placeholder="发消息…" oninput="autoGrowReplyInput(this)" onkeydown="onReplyKeydown(event)"></textarea>
             <button id="btn-reply-send" type="button" class="wx-send-btn" onclick="sendConvReply()">发送</button>
           </div>
@@ -479,6 +590,12 @@
       'claude-code': 'Claude Code',
       'gemini-cli': 'Gemini CLI',
       opencode: 'OpenCode',
+      kiro: 'Kiro',
+      grok: 'Grok',
+      pi: 'Pi',
+      muse: 'Muse Code',
+      fx: 'fx',
+      acp: 'ACP',
       'deepseek-api': 'DeepSeek API',
       custom: '自定义 CLI',
     };
@@ -526,6 +643,32 @@
       ],
       opencode: [
         { value: 'default', label: '跟随 OpenCode 默认' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      kiro: [
+        { value: 'default', label: '跟随 Kiro 默认' },
+        { value: 'claude-sonnet-4', label: 'Claude Sonnet 4' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      grok: [
+        { value: 'default', label: '跟随 Grok 默认' },
+        { value: 'grok-4', label: 'Grok 4' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      pi: [
+        { value: 'default', label: '跟随 Pi 默认' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      muse: [
+        { value: 'default', label: '跟随 Muse Code 默认' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      fx: [
+        { value: 'default', label: '跟随 fx 默认' },
+        { value: 'custom', label: '自定义模型 ID…' },
+      ],
+      acp: [
+        { value: 'default', label: '跟随 ACP Agent 默认' },
         { value: 'custom', label: '自定义模型 ID…' },
       ],
       'deepseek-api': [
@@ -778,6 +921,10 @@
     function onFolderChange() {
       localStorage.setItem('ag_pref_folder', document.getElementById('folder-sel').value);
     }
+    function onWorktreeToggle() {
+      const checked = Boolean(document.getElementById('use-worktree')?.checked);
+      setFoldOpen('worktree-branch-wrap', checked);
+    }
     function toggleNewFolderBox(show) {
       const opened = setFoldOpen('new-folder-box', show, 'btn-new-folder');
       if (opened) {
@@ -908,10 +1055,11 @@
       if (note) { note.hidden = true; note.innerHTML = ''; }
       syncNavLinks();
       if (!token) { pill.textContent = '待配对'; pill.dataset.tone = 'warn'; document.getElementById('auth-box').hidden = false; return; }
-      // Hydrate instant cached state (<1ms) and fire all 3 endpoints IN PARALLEL (eliminates waterfall RTT!)
+      // Hydrate instant cached state (<1ms) and fire all endpoints IN PARALLEL (eliminates waterfall RTT!)
       hydrateSwrInstant();
       void loadFolders();
       void loadConversations(false);
+      void loadPendingApprovals();
       try {
         const res = await fetch(activeBase + '/api/remote/health?token=' + encodeURIComponent(token), { headers: authHeaders() });
         if (res.status === 401) { pill.textContent = 'Token 无效'; pill.dataset.tone = 'err'; document.getElementById('auth-box').hidden = false; return; }
@@ -1042,6 +1190,8 @@
       const thinking_effort = document.getElementById('effort-sel').value;
       const security_level = document.getElementById('sec-sel').value;
       const target_folder = document.getElementById('folder-sel').value || '__auto__';
+      const use_worktree = Boolean(document.getElementById('use-worktree')?.checked);
+      const worktree_branch = (document.getElementById('worktree-branch-input')?.value || '').trim();
 
       try {
         let status = 0, ok = false, rawText = '';
@@ -1053,7 +1203,7 @@
             const res = await fetch(url, {
               method: 'POST',
               headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text, harness, model, thinking_effort, security_level, target_folder, source: 'mobile_web', background: true }),
+              body: JSON.stringify({ text, harness, model, thinking_effort, security_level, target_folder, use_worktree, worktree_branch, source: 'mobile_web', background: true }),
               signal: ctrl.signal,
             });
             status = res.status;
@@ -1071,6 +1221,10 @@
           fd.append('thinking_effort', thinking_effort);
           fd.append('security_level', security_level);
           fd.append('target_folder', target_folder);
+          if (use_worktree) {
+            fd.append('use_worktree', '1');
+            if (worktree_branch) fd.append('worktree_branch', worktree_branch);
+          }
           fd.append('source', 'mobile_web');
           fd.append('background', '1');
           let totalOrig = 0, totalNew = 0;
@@ -1212,8 +1366,10 @@
         return;
       }
       box.hidden = false;
+      const clipIco = '<svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+      const xIco = '<svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
       box.innerHTML = Array.from(files).map(f =>
-        `<span class="wx-att-chip">📎 ${escAttr(f.name)} (${Math.max(1, Math.round(f.size / 1024))}KB)<button type="button" onclick="clearReplyFiles()">×</button></span>`
+        `<span class="wx-att-chip">${clipIco}<span>${escAttr(f.name)} (${Math.max(1, Math.round(f.size / 1024))}KB)</span><button type="button" aria-label="清除附件" onclick="clearReplyFiles()">${xIco}</button></span>`
       ).join('');
     }
     function clearReplyFiles() {
@@ -1323,6 +1479,7 @@
       if (convPollTimer) clearInterval(convPollTimer);
       convPollTimer = setInterval(() => {
         if (!token || isSending) return;
+        void loadPendingApprovals();
         if (activeView === 'convs' && activeConvId) {
           // When SSE is connected, only run a light 8s ETag safety check; otherwise 2.5s ETag check
           if (!sseConnected) void loadConvDetail(activeConvId, false);
@@ -1404,8 +1561,8 @@
         return `<div class="conv-group${isCol ? ' is-collapsed' : ''}">
           <button type="button" class="conv-group-hdr" onclick="toggleConvFolder('${escAttr(g.folder_key)}')">
             <span class="conv-group-left">
-              <span class="conv-group-chev">▾</span>
-              <span>📁</span>
+              <span class="conv-group-chev"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></span>
+              <svg class="ico conv-group-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
               <span class="conv-group-name">${escAttr(g.folder_name)}</span>
             </span>
             ${runBadge}
@@ -1454,6 +1611,7 @@
       playEnterAnim(detailEl, 'anim-slide-right');
       toggleWxMenu(false);
       toggleAttachTray(false);
+      toggleWxGitPanel(false);
       clearReplyFiles();
       setReplyBar(false, 0, 'neutral');
       document.getElementById('reply-status').textContent = '';
@@ -1480,6 +1638,7 @@
       document.body.classList.remove('in-chat');
       toggleWxMenu(false);
       toggleAttachTray(false);
+      toggleWxGitPanel(false);
       document.getElementById('conv-detail-view').hidden = true;
       const listEl = document.getElementById('conv-list-view');
       listEl.hidden = false;
@@ -1509,6 +1668,7 @@
       document.getElementById('btn-pin-conv').classList.toggle('is-active', Boolean(d.pinned));
       document.getElementById('btn-pin-conv').hidden = !d.can_annotate;
       document.getElementById('btn-arch-conv').hidden = !d.can_annotate;
+      syncWxInlineControls(d);
 
       const act = document.getElementById('detail-activity');
       if (d.running && d.latest_activity) {
@@ -1561,10 +1721,11 @@
         </div>`);
       }
 
+      const attClipIco = '<svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
       for (const p of pending) {
         const atts = Array.isArray(p.attachments) ? p.attachments : [];
         const attHtml = atts.length
-          ? `<div class="att-tags">${atts.map(a => `<span class="att-tag">📎 ${escAttr(a.filename || '附件')}</span>`).join('')}</div>`
+          ? `<div class="att-tags">${atts.map(a => `<span class="att-tag">${attClipIco}<span>${escAttr(a.filename || '附件')}</span></span>`).join('')}</div>`
           : '';
         const promoteBtn = (!d.pane_connected && d.kind === 'antigravity' && p.status !== 'queued_relay')
           ? `<button type="button" class="wx-mini-btn accent" onclick="promoteQueuedReply('${escAttr(p.reply_id)}')">立即续聊</button>`
@@ -1591,7 +1752,7 @@
 
       for (const o of optList) {
         const attHtml = (o.attNames || []).length
-          ? `<div class="att-tags">${o.attNames.map(n => `<span class="att-tag">📎 ${escAttr(n)}</span>`).join('')}</div>`
+          ? `<div class="att-tags">${o.attNames.map(n => `<span class="att-tag">${attClipIco}<span>${escAttr(n)}</span></span>`).join('')}</div>`
           : '';
         parts.push(`<div class="wx-row is-user is-sending is-new">
           <div class="wx-avatar">我</div>
@@ -1778,7 +1939,7 @@
           {
             method: 'POST',
             headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: getSelectedModel() }),
+            body: JSON.stringify({ model: getActiveReplyModel() }),
           }
         );
         const data = await res.json();
@@ -1830,7 +1991,7 @@
             headers: { ...authHeaders(), 'Content-Type': 'application/json' },
             body: JSON.stringify({
               text,
-              model: getSelectedModel(),
+              model: getActiveReplyModel(),
               thinking_effort: document.getElementById('effort-sel').value,
               security_level: document.getElementById('sec-sel').value,
             }),
@@ -1843,7 +2004,7 @@
           const doCompress = document.getElementById('reply-compress-img')?.checked !== false;
           const fd = new FormData();
           fd.append('text', text);
-          fd.append('model', getSelectedModel());
+          fd.append('model', getActiveReplyModel());
           fd.append('thinking_effort', document.getElementById('effort-sel').value);
           fd.append('security_level', document.getElementById('sec-sel').value);
           for (let i = 0; i < files.length; i++) {
@@ -1895,6 +2056,227 @@
         setStatusMsg(st, '发送失败：' + (err && err.message ? err.message : String(err)));
         if (activeConvDetail && activeConvDetail.id === cid) renderConvDetail(activeConvDetail, false);
       }
+    }
+
+    /* Remote Command Approval Center + Mid-Thread Model/Engine Switcher + Git Diff/Commit/Push/PR */
+    let pendingApprovals = [];
+    let wxInlineModelByConv = {};
+    let wxInlineHarness = '';
+
+    function getActiveReplyModel() {
+      const sel = document.getElementById('wx-model-sel');
+      if (sel && sel.value && sel.value !== 'custom') return sel.value;
+      return getSelectedModel();
+    }
+    function syncWxInlineControls(d) {
+      if (!d) return;
+      const hid = d.harness || 'antigravity';
+      const sel = document.getElementById('wx-model-sel');
+      if (sel && (wxInlineHarness !== hid || !sel.options.length)) {
+        wxInlineHarness = hid;
+        const meta = getHarnessMeta(hid);
+        const rawOpts = (meta && Array.isArray(meta.models) && meta.models.length) ? meta.models : (FALLBACK_MODELS[hid] || FALLBACK_MODELS.antigravity);
+        const opts = rawOpts.filter(o => o.value !== 'custom');
+        sel.innerHTML = opts.map(o => `<option value="${escAttr(o.value)}">${escAttr(o.label)}</option>`).join('');
+        const chosen = wxInlineModelByConv[d.id] || d.model || (meta && meta.default_model) || (opts[0] && opts[0].value) || 'default';
+        if (opts.some(o => o.value === chosen)) sel.value = chosen;
+      }
+      const engBtn = document.getElementById('btn-wx-engine-pill');
+      if (engBtn) {
+        const hName = d.harness_name || HARNESS_LABELS[hid] || hid;
+        const brTag = d.worktree_branch ? ` · ${d.worktree_branch}` : '';
+        engBtn.textContent = `⇄ ${hName}${brTag}`;
+      }
+    }
+    function onWxModelChange() {
+      const sel = document.getElementById('wx-model-sel');
+      if (!sel || !activeConvId) return;
+      wxInlineModelByConv[activeConvId] = sel.value;
+      const st = document.getElementById('reply-status');
+      const lbl = sel.options[sel.selectedIndex]?.textContent || sel.value;
+      setStatusMsg(st, `下一条回复将使用模型：${lbl}`);
+    }
+    function openInlineEngineSwitch() {
+      toggleWxMenu(true);
+      toggleHandoffBox(true);
+    }
+
+    function buildApprovalCardsHtml(items) {
+      const riskLabels = { high: '高风险', medium: '中风险', low: '低风险' };
+      return items.map(a => {
+        const risk = a.risk_level || 'medium';
+        const rTone = risk === 'high' ? 'err' : (risk === 'low' ? 'ok' : 'warn');
+        const cmdBlock = a.command ? `<div class="apr-cmd">${escAttr(a.command)}</div>` : '';
+        const detBlock = a.detail ? `<div class="muted">${escAttr(a.detail)}</div>` : '';
+        return `<div class="apr-card" data-risk="${escAttr(risk)}">
+          <div class="apr-head">
+            <span class="badge" data-tone="${rTone}">🛡️ 远程审批 · ${riskLabels[risk] || '中风险'}</span>
+            <span class="muted">${escAttr(a.agent || 'Agent')}</span>
+          </div>
+          <div class="apr-title">${escAttr(a.title || '待审批操作')}</div>
+          ${cmdBlock}
+          ${detBlock}
+          <div class="apr-actions">
+            <button type="button" class="apr-btn-allow" onclick="decideApproval('${escAttr(a.id)}', 'approve')">✓ 允许执行</button>
+            <button type="button" class="apr-btn-deny" onclick="decideApproval('${escAttr(a.id)}', 'deny')">✕ 拒绝</button>
+          </div>
+        </div>`;
+      }).join('');
+    }
+    function renderApprovalDocks() {
+      const html = pendingApprovals.length ? buildApprovalCardsHtml(pendingApprovals) : '';
+      for (const id of ['approval-dock', 'wx-approval-dock']) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        el.hidden = !pendingApprovals.length;
+        el.innerHTML = html;
+      }
+    }
+    async function loadPendingApprovals() {
+      if (!token) return;
+      try {
+        const res = await fetch(activeBase + '/api/remote/approvals?status=pending&limit=10&token=' + encodeURIComponent(token), { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.ok && Array.isArray(data.approvals)) {
+          pendingApprovals = data.approvals;
+          renderApprovalDocks();
+        }
+      } catch {}
+    }
+    async function decideApproval(approvalId, decision) {
+      pendingApprovals = pendingApprovals.filter(x => x.id !== approvalId);
+      renderApprovalDocks();
+      try {
+        const res = await fetch(activeBase + '/api/remote/approvals/' + encodeURIComponent(approvalId) + '/decide?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision }),
+        });
+        const data = await res.json();
+        const st = document.getElementById(activeConvId ? 'reply-status' : 'send-status');
+        if (res.ok && data.ok) {
+          setStatusMsg(st, decision === 'approve' ? '已批准电脑端执行该操作' : '已拒绝该操作');
+        } else {
+          setStatusMsg(st, '审批提交失败：' + (data.detail || `HTTP ${res.status}`));
+        }
+      } catch (err) {
+        const st = document.getElementById(activeConvId ? 'reply-status' : 'send-status');
+        setStatusMsg(st, '审批请求异常：' + String(err));
+      } finally {
+        void loadPendingApprovals();
+      }
+    }
+
+    function toggleWxGitPanel(force) {
+      const opened = setFoldOpen('wx-git-fold', force, 'btn-wx-git');
+      if (opened) void loadConvGitDiff();
+    }
+    function renderDiffHtml(diffText) {
+      if (!diffText) return '<span class="dl-ctx">工作区干净，暂无未提交代码变更。</span>';
+      return diffText.split('\n').slice(0, 450).map(ln => {
+        const safe = escAttr(ln);
+        if (ln.startsWith('+++') || ln.startsWith('---') || ln.startsWith('diff --git')) return `<span class="dl-hdr">${safe}</span>`;
+        if (ln.startsWith('@@')) return `<span class="dl-hunk">${safe}</span>`;
+        if (ln.startsWith('+')) return `<span class="dl-add">${safe}</span>`;
+        if (ln.startsWith('-')) return `<span class="dl-del">${safe}</span>`;
+        return `<span class="dl-ctx">${safe}</span>`;
+      }).join('');
+    }
+    async function loadConvGitDiff() {
+      if (!activeConvId || !token) return;
+      const pre = document.getElementById('git-diff-pre');
+      const brEl = document.getElementById('git-branch-pill');
+      const addEl = document.getElementById('git-stat-add');
+      const delEl = document.getElementById('git-stat-del');
+      const filesEl = document.getElementById('git-files-bar');
+      const stEl = document.getElementById('git-act-status');
+      if (pre) pre.textContent = '正在读取工作区 Git Diff…';
+      if (stEl) stEl.textContent = '';
+      try {
+        const res = await fetch(activeBase + '/api/remote/conversations/' + encodeURIComponent(activeConvId) + '/git?token=' + encodeURIComponent(token), { headers: authHeaders() });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          if (brEl) brEl.textContent = '非 Git 目录';
+          if (addEl) addEl.textContent = '';
+          if (delEl) delEl.textContent = '';
+          if (filesEl) filesEl.innerHTML = '';
+          if (pre) pre.textContent = data.detail || '当前会话目录不是 Git 仓库。';
+          return;
+        }
+        const ab = (data.ahead || data.behind) ? ` ↑${data.ahead}↓${data.behind}` : '';
+        const wtTag = data.is_worktree ? ' [Worktree]' : '';
+        if (brEl) brEl.textContent = `🌿 ${data.branch || 'HEAD'}${ab}${wtTag}`;
+        if (addEl) addEl.textContent = data.total_added ? `+${data.total_added}` : '';
+        if (delEl) delEl.textContent = data.total_deleted ? `-${data.total_deleted}` : '';
+        if (filesEl) {
+          const fs = Array.isArray(data.files) ? data.files : [];
+          filesEl.innerHTML = fs.slice(0, 16).map(f => `<span class="git-file-tag">${escAttr(f.status)} ${escAttr(f.path)} (+${f.added}/-${f.deleted})</span>`).join('');
+        }
+        if (pre) pre.innerHTML = renderDiffHtml(data.diff || '');
+      } catch (err) {
+        if (pre) pre.textContent = '读取 Diff 失败：' + String(err);
+      }
+    }
+    async function runGitCommit() {
+      if (!activeConvId) return;
+      const msg = (document.getElementById('git-commit-msg')?.value || '').trim();
+      const st = document.getElementById('git-act-status');
+      if (!msg) { setStatusMsg(st, '请先输入 Commit 说明'); return; }
+      setStatusMsg(st, '正在 git add -A && commit…');
+      try {
+        const res = await fetch(activeBase + '/api/remote/git/commit?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ conv_id: activeConvId, message: msg, stage_all: true }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          document.getElementById('git-commit-msg').value = '';
+          setStatusMsg(st, `已提交 ${data.commit_sha} 到 ${data.branch}`);
+          void loadConvGitDiff();
+        } else {
+          setStatusMsg(st, '提交失败：' + (data.detail || `HTTP ${res.status}`));
+        }
+      } catch (err) { setStatusMsg(st, '提交异常：' + String(err)); }
+    }
+    async function runGitPush() {
+      if (!activeConvId) return;
+      const st = document.getElementById('git-act-status');
+      setStatusMsg(st, '正在 git push…');
+      try {
+        const res = await fetch(activeBase + '/api/remote/git/push?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ conv_id: activeConvId }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          setStatusMsg(st, `已推送 ${data.branch} → ${data.remote}`);
+          void loadConvGitDiff();
+        } else {
+          setStatusMsg(st, 'Push 失败：' + (data.detail || `HTTP ${res.status}`));
+        }
+      } catch (err) { setStatusMsg(st, 'Push 异常：' + String(err)); }
+    }
+    async function runGitPr() {
+      if (!activeConvId) return;
+      const title = (document.getElementById('git-commit-msg')?.value || '').trim() || (activeConvDetail?.title || 'Update from 万物协同');
+      const st = document.getElementById('git-act-status');
+      setStatusMsg(st, '正在推送并创建 GitHub PR…');
+      try {
+        const res = await fetch(activeBase + '/api/remote/git/pr?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ conv_id: activeConvId, title, push_first: true }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          setStatusMsg(st, `PR 已创建：${data.pr_url || data.title}`);
+        } else {
+          setStatusMsg(st, '开 PR 失败：' + (data.detail || `HTTP ${res.status}`));
+        }
+      } catch (err) { setStatusMsg(st, '开 PR 异常：' + String(err)); }
     }
 
     window.addEventListener('resize', () => positionChipThumb(false));
