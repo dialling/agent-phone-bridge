@@ -25,13 +25,8 @@
 3. **跨 Agent 无损交接与多引擎编排协作（MCP / 手机端 / CLI 全打通）**
    - **一字不差无损交接对话（`agent_handoff_conversation`）**：直接读取完整 `transcript_full.jsonl`（零截断、零改写），导出带 SHA-256 校验的逐字 Markdown 交接包至 `<工作目录>/.agent_handoffs/handoff_*.md`，并无缝交给 `DeepSeek Harness (dsh)`、`WorkBuddy AI`、`Codex`、`Claude Code`、`Antigravity` 等任意本机引擎继续工作（短对话全文直传，超长对话自动采用「完整无损文件 + 最近原文」规避系统 `ARG_MAX` 限制）。
    - **主控 Agent 指挥其他引擎写代码（`agent_delegate_task`）**：任意接入本 MCP 的 Agent（如 Antigravity）都可直接指挥本机另一个 Agent（如 WorkBuddy AI、DeepSeek `dsh`、Codex、Claude Code）在指定项目目录编写代码、审查或排错，支持同步等待返回结果（`wait=True`）后由主控验收测试，或异步并行执行并用 `agent_handoff_status` 跟踪；同时支持手机端 **「进行中对话 → ⇄ 交接引擎」** 一键切换引擎与命令行 `agent-phone delegate` / `agent-phone handoff`。
-4. **🔒 隐私与零数据收集承诺：自由切换「局域网直连 / 托管服务器 / 自己的服务器」**
-   - **明确承诺：我们不会拿取你的任何数据**——绝不收集、查看、保存、训练或向任何第三方共享你的对话、源代码、图片、文件、行为埋点或配对 Token。
-   - **三种连接模式随时一键自由切换**（桌面侧边栏「手机配对 → 连接模式与服务器切换」或手机网页顶部「服务器/隐私」均可一键切换，无任何绑定）：
-     1. **🏠 局域网直连（零中转）**：手机与电脑同一 Wi-Fi / 热点直连，流量完全不出内网，**与任何外部服务器零通信**；
-     2. **🛡️ 使用你自己的服务器（100% 自托管）**：填入你自己的云服务器 HTTPS / 自建 `agent-phone relay` / Tailscale / Cloudflare Tunnel 地址，二维码、iPhone 快捷指令、Android 插件与休眠信箱立即切到你自己的服务器，**与我们服务器零通信**；
-     3. **☁️ 使用托管中继服务器（零留存、代码全开源）**：若选择免折腾的托管中继（通过 `AG_PHONE_OFFICIAL_RELAY_URL` 或界面配置），中继服务 [relay.py](src/ag_phone_bridge/remote/relay.py) 100% MIT 开源可审计——仅做加密透传与休眠期临时投递，按 Token 严格隔离，**电脑取走即刻物理擦除，超时最长 24 小时自动彻底销毁**，绝不留存任何消息内容。
-   - **凭证仅存本机**：每台电脑首次启动自动生成本地随机配对 Token，仅保存在 `.gitignore` 忽略且权限 `0600` 的 `.harness/remote_bridge.json` 中，绝不上报。
+4. **自由切换连接模式与服务器**
+   - 桌面侧边栏「手机配对」与手机控制台顶部「服务器」支持一键切换 **局域网直连**、**托管中继服务器** 或 **自己的服务器**（自有 HTTPS / 自建 `agent-phone relay` / Tailscale / Cloudflare Tunnel），随机配对 Token 仅存本机 `.harness/remote_bridge.json`（`0600` 权限）。
 
 ---
 
@@ -217,6 +212,10 @@ npm install && npm run build
 
 - **Android（ADB）**：支持 USB 调试授权后的共享存储、App 外部数据目录（微信/文档/B站缓存/抖音/游戏/小说）、屏幕 UI 文字、通知与截屏；系统 `/data/data` 私有加密库仍受 Android 权限保护。
 - **iPhone / iPad（usbmux / AFC / HouseArrest）**：支持相册、下载、图书及所有开启 `UIFileSharingEnabled` 的 App 文档容器；未开启文件共享的 App（如 iOS 微信、抖音）可通过「发送文件到 Antigravity」共享表单快捷指令无损发送。
+
+## 隐私声明
+
+我们不会收集、查看、留存或拿取用户的任何数据；你可随时在局域网直连、托管中继或你自己的服务器之间自由切换。
 
 ## License
 

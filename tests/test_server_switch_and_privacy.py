@@ -93,16 +93,17 @@ def test_server_mode_switching_and_zero_data_privacy_api(tmp_path: Path) -> None
     assert bridge.get_active_relay_url() == "https://hotreload.example.net/ag"
     assert bridge.get_server_config()["mode"] == "custom_server"
 
-    # 8. Both mobile HTML and desktop panel HTML contain switcher & zero-data commitment
+    # 8. Both mobile HTML and desktop panel HTML contain the 3-mode server switcher (clean UI without prose clutter)
     mob_html = client.get("/mobile").text
     assert "server-drawer" in mob_html
-    assert "我们不会拿取你的任何数据" in mob_html
     assert "自有服务器" in mob_html
 
     panel_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/mcp_plugin/panel.html").read_text(encoding="utf-8")
     assert "data-srv-mode" in panel_html
-    assert "我们不会拿取你的任何数据" in panel_html
     assert "使用我自己的服务器" in panel_html
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "不会收集" in readme and "自己的服务器" in readme
 
     # 9. MCP server exposes `app_set_server_config`
     mcp = create_mcp_server(default_workspace_root=ws)
