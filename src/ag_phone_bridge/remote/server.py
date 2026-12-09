@@ -23,7 +23,7 @@ from ag_phone_bridge.remote.android_builder import (
     build_android_http_shortcuts_json,
     build_android_termux_helper,
 )
-from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
+from ag_phone_bridge.remote.antigravity_bridge import PRIVACY_GUARANTEE, RemoteAntigravityBridge
 from ag_phone_bridge.remote.asr_optional import OptionalLocalASR
 from ag_phone_bridge.remote.git_workflow import GitWorkflowError
 from ag_phone_bridge.remote.net import get_lan_ip, get_machine_name
@@ -148,6 +148,7 @@ def create_remote_app(
             "project_id": remote_bridge.ag_client.project_id,
             "lan_ip": get_lan_ip(),
             "keep_awake": power_mgr.status(),
+            "server_config": remote_bridge.get_server_config(),
             "pending_approvals_count": len(remote_bridge.approval_mgr.list_requests(status="pending", limit=50)),
         }
 
@@ -168,7 +169,7 @@ def create_remote_app(
         power_mgr.register_gateway_pid(os.getpid())
 
         async def _pull_and_replay_relay_mailbox(retries: int = 1) -> int:
-            relay_base = (os.getenv("AG_PHONE_RELAY_URL") or remote_bridge.public_base_url or "").strip().rstrip("/")
+            relay_base = remote_bridge.get_active_relay_url()
             if not relay_base or not remote_bridge.pairing_token:
                 return 0
             st_cur = power_mgr._load_state()
@@ -324,6 +325,7 @@ def create_remote_app(
         if cached is not None and (now_m - float(health_cache.get("ts") or 0.0)) < 3.0:
             if cached.get("project_id") == remote_bridge.ag_client.project_id and cached.get("default_harness") == remote_bridge.default_harness:
                 cached["pending_approvals_count"] = len(remote_bridge.approval_mgr.list_requests(status="pending", limit=50))
+                cached["server_config"] = remote_bridge.get_server_config()
                 return cached
         payload = await asyncio.to_thread(_compute_health)
         health_cache["payload"] = payload
@@ -419,6 +421,42 @@ def create_remote_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, **updated}
+
+    @app.get("/api/remote/privacy")
+    async def get_remote_privacy_policy() -> Dict[str, Any]:
+        return {"ok": True, "privacy": PRIVACY_GUARANTEE}
+
+    @app.get("/api/remote/config/server")
+    async def get_remote_server_config(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        return {"ok": True, "server_config": remote_bridge.get_server_config()}
+
+    @app.post("/api/remote/config/server")
+    async def update_remote_server_config(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        _invalidate_health_cache()
+        body = await request.json()
+        mode = str(body.get("mode") or body.get("server_mode") or "").strip()
+        custom_url = body.get("custom_server_url")
+        official_url = body.get("official_relay_url")
+        try:
+            cfg = remote_bridge.set_server_config(
+                mode=mode,
+                custom_server_url=str(custom_url) if custom_url is not None else None,
+                official_relay_url=str(official_url) if official_url is not None else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "server_config": cfg}
 
     @app.get("/api/remote/folders")
     async def list_remote_folders(

@@ -55,6 +55,17 @@ type HarnessClientInfo = {
   config_path: string;
 };
 
+type ServerConfigInfo = {
+  mode: 'lan' | 'official_relay' | 'custom_server';
+  mode_label?: string;
+  active_base_url: string;
+  lan_url: string;
+  official_relay_url: string;
+  custom_server_url: string;
+  uses_our_server?: boolean;
+  zero_external_server?: boolean;
+};
+
 type PairingInfo = {
   gateway_running: boolean;
   base_url: string;
@@ -67,6 +78,7 @@ type PairingInfo = {
   iphone_qr_svg: string;
   android_qr_svg: string;
   mobile_qr_svg: string;
+  server_config?: ServerConfigInfo;
   harnesses?: HarnessClientInfo[];
 };
 
@@ -122,6 +134,7 @@ let state: DashboardState = {};
 let pairing: PairingInfo | null = null;
 let activeTab: 'phone' | 'pair' | 'tasks' = 'phone';
 let pairPlatform: 'iphone' | 'android' = 'iphone';
+let selectedServerMode: 'lan' | 'official_relay' | 'custom_server' = 'lan';
 let activeCategory = 'wechat';
 let canSendMessage = false;
 let receivedInitialResult = false;
@@ -192,7 +205,13 @@ function renderPairing() {
   }
 
   const baseInput = $<HTMLInputElement>('pair-base-url');
-  if (!baseInput.value) baseInput.value = pairing.base_url;
+  const srvCfg = pairing.server_config;
+  if (srvCfg) {
+    selectedServerMode = srvCfg.mode || 'lan';
+    syncServerModeUI(srvCfg);
+  } else if (!baseInput.value) {
+    baseInput.value = pairing.base_url;
+  }
 
   const gwPill = $<HTMLSpanElement>('gw-status');
   gwPill.textContent = pairing.gateway_running ? '远程服务运行中' : '远程服务未启动';
@@ -273,6 +292,74 @@ function renderPairing() {
           )
           .join('')
       : '<span class="muted">仅检测到 Antigravity</span>';
+  }
+}
+
+function syncServerModeUI(cfg?: ServerConfigInfo | null, preserveInput = false) {
+  const mode = selectedServerMode;
+  document.querySelectorAll<HTMLButtonElement>('[data-srv-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.srvMode === mode);
+  });
+  const badge = document.getElementById('srv-mode-badge');
+  if (badge) {
+    if (mode === 'lan') {
+      badge.textContent = '局域网直连 · 零中转';
+      badge.dataset.tone = 'ok';
+    } else if (mode === 'official_relay') {
+      badge.textContent = '托管服务器 · 零留存';
+      badge.dataset.tone = 'neutral';
+    } else {
+      badge.textContent = '自有服务器 · 100% 自托管';
+      badge.dataset.tone = 'ok';
+    }
+  }
+  const urlRow = document.getElementById('srv-url-row');
+  const baseInput = document.getElementById('pair-base-url') as HTMLInputElement | null;
+  if (urlRow) urlRow.hidden = mode === 'lan';
+  if (baseInput && !preserveInput) {
+    if (mode === 'lan') {
+      baseInput.value = cfg?.lan_url || pairing?.base_url || '';
+    } else if (mode === 'official_relay') {
+      baseInput.placeholder = '输入托管中继地址（例如 https://relay.example.com/ag-phone）';
+      baseInput.value = cfg?.official_relay_url || '';
+    } else {
+      baseInput.placeholder = '输入你自己的服务器地址（HTTPS / Tailscale / Cloudflare）';
+      baseInput.value = cfg?.custom_server_url || (cfg?.mode === 'custom_server' ? cfg.active_base_url : '');
+    }
+  }
+}
+
+async function applyServerMode(mode: 'lan' | 'official_relay' | 'custom_server', explicitUrl?: string) {
+  const btn = document.getElementById('btn-update-qr') as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  setFeedback('正在切换服务器并更新二维码…', 'warn');
+  try {
+    const args: Record<string, unknown> = {
+      mode,
+      ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+    };
+    if (mode === 'custom_server') {
+      args.custom_server_url = (explicitUrl ?? $<HTMLInputElement>('pair-base-url').value).trim();
+    } else if (mode === 'official_relay') {
+      const val = (explicitUrl ?? $<HTMLInputElement>('pair-base-url').value).trim();
+      if (val) args.official_relay_url = val;
+    }
+    const res = await app.callServerTool({
+      name: 'app_set_server_config',
+      arguments: args,
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false) {
+      setFeedback(String(sc.error || '切换服务器失败'), 'err');
+      return;
+    }
+    pairing = sc as unknown as PairingInfo;
+    renderPairing();
+    setFeedback(`已切换：${pairing.server_config?.mode_label || mode}`, 'ok');
+  } catch (err) {
+    setFeedback(`切换服务器失败：${String(err)}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1024,8 +1111,23 @@ function bindUI() {
     };
   });
 
+  document.querySelectorAll<HTMLButtonElement>('[data-srv-mode]').forEach((btn) => {
+    btn.onclick = () => {
+      const nextMode = (btn.dataset.srvMode as 'lan' | 'official_relay' | 'custom_server') || 'lan';
+      selectedServerMode = nextMode;
+      syncServerModeUI(pairing?.server_config, false);
+      if (nextMode === 'lan') {
+        void applyServerMode('lan');
+      } else if (nextMode === 'official_relay' && pairing?.server_config?.official_relay_url) {
+        void applyServerMode('official_relay', pairing.server_config.official_relay_url);
+      } else if (nextMode === 'custom_server' && pairing?.server_config?.custom_server_url) {
+        void applyServerMode('custom_server', pairing.server_config.custom_server_url);
+      }
+    };
+  });
+
   $<HTMLButtonElement>('btn-update-qr').onclick = () => {
-    void loadPairingInfo($<HTMLInputElement>('pair-base-url').value.trim());
+    void applyServerMode(selectedServerMode, $<HTMLInputElement>('pair-base-url').value.trim());
   };
 
   const btnStartGw = document.getElementById('btn-start-gw') as HTMLButtonElement | null;

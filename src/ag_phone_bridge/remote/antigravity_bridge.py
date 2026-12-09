@@ -70,6 +70,51 @@ SECURITY_LEVEL_DIRECTIVES: Dict[str, str] = {
     "strict": "严格只读（只做阅读分析并在沙盘 output/ 写报告，禁止改动外部文件或运行写操作命令）",
 }
 
+PRIVACY_GUARANTEE: Dict[str, Any] = {
+    "zero_data_collection": True,
+    "title": "隐私与零数据收集承诺",
+    "summary": (
+        "我们不会拿取、收集、查看、保存、训练或向任何第三方共享你的对话、代码、图片、文件或 Token。"
+        "你可随时一键切换为「局域网直连（零服务器经过）」或「自有服务器（100% 自托管）」；"
+        "即使选择托管中继，开源中继（relay.py）也仅做加密透传与休眠期临时投递，电脑取走即刻物理删除，最长 24 小时自动彻底清除。"
+    ),
+    "guarantees": [
+        "零数据收集：不采集任何对话内容、源代码、附件、行为埋点或设备标识",
+        "零强制绑定：随时在电脑或手机端一键切到局域网直连或你自己的服务器，切走后与我们服务器零通信",
+        "凭证仅存本机：随机配对 Token 仅保存在你的电脑本地（0600 权限），绝不上传到任何第三方",
+        "中继完全开源：休眠信箱 relay.py 全部开源（MIT）可审计，按 Token 隔离，电脑取走即刻物理擦除，超时自动销毁",
+    ],
+}
+
+SERVER_MODE_ALIASES: Dict[str, str] = {
+    "lan": "lan",
+    "local": "lan",
+    "direct": "lan",
+    "official": "official_relay",
+    "official_relay": "official_relay",
+    "hosted": "official_relay",
+    "ours": "official_relay",
+    "relay": "official_relay",
+    "custom": "custom_server",
+    "custom_server": "custom_server",
+    "self": "custom_server",
+    "self_hosted": "custom_server",
+    "own": "custom_server",
+}
+
+
+def normalize_server_url(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    if not re.match(r"^https?://", val, flags=re.IGNORECASE):
+        val = "https://" + val
+    parsed = urllib.parse.urlparse(val)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"服务器地址格式无效：{raw}（示例：https://your-domain.com/ag-phone 或 http://100.x.x.x:8787）")
+    clean_path = re.sub(r"/(mobile|shortcuts|android)/?$", "", parsed.path or "", flags=re.IGNORECASE).rstrip("/")
+    return f"{parsed.scheme}://{parsed.netloc}{clean_path}".rstrip("/")
+
 
 class AntigravityClient:
     """Client for Antigravity's documented local Connect HTTP+JSON `ConversationService` API."""
@@ -387,6 +432,31 @@ class RemoteAntigravityBridge:
         self.public_base_url = (
             os.getenv("AG_PHONE_PUBLIC_URL") or persisted.get("public_base_url") or ""
         ).strip().rstrip("/")
+        self.official_relay_url = (
+            os.getenv("AG_PHONE_OFFICIAL_RELAY_URL") or str(persisted.get("official_relay_url") or "")
+        ).strip().rstrip("/")
+        self.custom_server_url = (
+            os.getenv("AG_PHONE_CUSTOM_SERVER_URL") or str(persisted.get("custom_server_url") or "")
+        ).strip().rstrip("/")
+        raw_mode = (os.getenv("AG_PHONE_SERVER_MODE") or str(persisted.get("server_mode") or "")).strip().lower()
+        if raw_mode in SERVER_MODE_ALIASES:
+            self.server_mode = SERVER_MODE_ALIASES[raw_mode]
+        elif self.public_base_url:
+            if self.official_relay_url and self.public_base_url == self.official_relay_url:
+                self.server_mode = "official_relay"
+            else:
+                self.server_mode = "custom_server"
+                if not self.custom_server_url:
+                    self.custom_server_url = self.public_base_url
+        else:
+            self.server_mode = "lan"
+        if self.server_mode == "lan":
+            self.public_base_url = ""
+        elif self.server_mode == "official_relay" and self.official_relay_url:
+            self.public_base_url = self.official_relay_url
+        elif self.server_mode == "custom_server" and self.custom_server_url:
+            self.public_base_url = self.custom_server_url
+        self._cfg_mtime_ns: int = 0
         self.registered_projects: List[Dict[str, str]] = self._normalize_projects(persisted.get("projects"))
         self.custom_harness_cmd: str = (
             os.getenv("AG_PHONE_CUSTOM_HARNESS_CMD") or str(persisted.get("custom_harness_cmd") or "")
@@ -446,20 +516,127 @@ class RemoteAntigravityBridge:
             "workspace_root": str(self.workspace_root),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
+        payload["server_mode"] = self.server_mode
+        payload["official_relay_url"] = self.official_relay_url
+        payload["custom_server_url"] = self.custom_server_url
         if self.public_base_url:
             payload["public_base_url"] = self.public_base_url
+        else:
+            payload.pop("public_base_url", None)
         if self.registered_projects:
             payload["projects"] = self.registered_projects
         payload["default_harness"] = self.default_harness
         if self.custom_harness_cmd:
             payload["custom_harness_cmd"] = self.custom_harness_cmd
         self.cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            self._cfg_mtime_ns = int(self.cfg_path.stat().st_mtime_ns)
+        except OSError:
+            pass
         self._proj_maps_cache = None
         self._conv_list_cache.clear()
         try:
             os.chmod(self.cfg_path, 0o600)
         except Exception:
             pass
+
+    def reload_server_config_if_changed(self) -> None:
+        """Hot-reload `server_mode` / relay URLs when updated by the desktop MCP sidecar panel."""
+        if not self.cfg_path.exists():
+            return
+        try:
+            mt = int(self.cfg_path.stat().st_mtime_ns)
+            if mt == self._cfg_mtime_ns:
+                return
+            self._cfg_mtime_ns = mt
+            data = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        raw_mode = str(data.get("server_mode") or "").strip().lower()
+        if raw_mode in SERVER_MODE_ALIASES:
+            self.server_mode = SERVER_MODE_ALIASES[raw_mode]
+        if "official_relay_url" in data:
+            self.official_relay_url = str(data.get("official_relay_url") or "").strip().rstrip("/")
+        if "custom_server_url" in data:
+            self.custom_server_url = str(data.get("custom_server_url") or "").strip().rstrip("/")
+        if self.server_mode == "lan":
+            self.public_base_url = ""
+        elif self.server_mode == "official_relay":
+            self.public_base_url = self.official_relay_url or str(data.get("public_base_url") or "").strip().rstrip("/")
+        else:
+            self.public_base_url = self.custom_server_url or str(data.get("public_base_url") or "").strip().rstrip("/")
+
+    def get_active_relay_url(self) -> str:
+        """Return the active relay server URL for standby mailbox polling, or empty string in LAN-only mode."""
+        self.reload_server_config_if_changed()
+        if self.server_mode == "lan":
+            return ""
+        if self.public_base_url:
+            return self.public_base_url
+        return (os.getenv("AG_PHONE_RELAY_URL") or "").strip().rstrip("/")
+
+    def get_server_config(self, port: int = 8787) -> Dict[str, Any]:
+        """Return current server mode, URLs, and zero-data-collection privacy guarantee."""
+        from ag_phone_bridge.remote.net import get_lan_ip
+
+        self.reload_server_config_if_changed()
+        lan_url = f"http://{get_lan_ip()}:{port}"
+        if self.server_mode == "lan":
+            active_url = lan_url
+            mode_label = "局域网直连（零服务器经过）"
+        elif self.server_mode == "official_relay":
+            active_url = self.official_relay_url or self.public_base_url or lan_url
+            mode_label = "托管中继服务器（零数据留存）"
+        else:
+            active_url = self.custom_server_url or self.public_base_url or lan_url
+            mode_label = "自有服务器（100% 自托管）"
+        return {
+            "mode": self.server_mode,
+            "mode_label": mode_label,
+            "active_base_url": active_url,
+            "lan_url": lan_url,
+            "official_relay_url": self.official_relay_url,
+            "custom_server_url": self.custom_server_url,
+            "uses_our_server": self.server_mode == "official_relay",
+            "zero_external_server": self.server_mode == "lan",
+            "relay_poll_enabled": bool(self.get_active_relay_url()),
+            "privacy": PRIVACY_GUARANTEE,
+        }
+
+    def set_server_config(
+        self,
+        mode: str,
+        *,
+        custom_server_url: Optional[str] = None,
+        official_relay_url: Optional[str] = None,
+        port: int = 8787,
+    ) -> Dict[str, Any]:
+        """Switch between LAN direct, hosted/official relay, or user's own self-hosted server."""
+        norm_mode = SERVER_MODE_ALIASES.get((mode or "").strip().lower())
+        if not norm_mode:
+            raise ValueError("不支持的服务器模式（可选：lan / official_relay / custom_server）。")
+
+        if custom_server_url is not None:
+            self.custom_server_url = normalize_server_url(custom_server_url)
+        if official_relay_url is not None:
+            self.official_relay_url = normalize_server_url(official_relay_url)
+
+        if norm_mode == "lan":
+            self.server_mode = "lan"
+            self.public_base_url = ""
+        elif norm_mode == "official_relay":
+            if not self.official_relay_url:
+                raise ValueError("尚未配置托管中继服务器地址，请填写托管中继地址，或直接切回「局域网直连」/「自有服务器」。")
+            self.server_mode = "official_relay"
+            self.public_base_url = self.official_relay_url
+        else:
+            if not self.custom_server_url:
+                raise ValueError("请填写你自己的服务器地址（如 https://your-domain.com/ag-phone 或 Tailscale 地址）。")
+            self.server_mode = "custom_server"
+            self.public_base_url = self.custom_server_url
+
+        self._save_config()
+        return self.get_server_config(port=port)
 
     def set_target_project(self, project_id: str, sandbox_root: Optional[Path] = None) -> Dict[str, Any]:
         """Update the target Antigravity projectId and optional sandbox directory at runtime."""

@@ -211,10 +211,56 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         port: int = 8787,
         allow_cached_gw: bool = False,
     ) -> Dict[str, Any]:
+        from ag_phone_bridge.remote.antigravity_bridge import PRIVACY_GUARANTEE, SERVER_MODE_ALIASES
+
         ws = _resolve_workspace(workspace_root)
         tok, persisted_public_url = _read_pairing_config_fast(ws)
+        cfg_raw: Dict[str, Any] = {}
+        cfg_file = ws / ".harness" / "remote_bridge.json"
+        if cfg_file.exists():
+            try:
+                cfg_raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+            except Exception:
+                cfg_raw = {}
         lan_ip = get_lan_ip()
-        base = (custom_base_url.strip() or persisted_public_url or f"http://{lan_ip}:{port}").rstrip("/")
+        lan_url = f"http://{lan_ip}:{port}"
+        official_url = (os.getenv("AG_PHONE_OFFICIAL_RELAY_URL") or str(cfg_raw.get("official_relay_url") or "")).strip().rstrip("/")
+        custom_url = (os.getenv("AG_PHONE_CUSTOM_SERVER_URL") or str(cfg_raw.get("custom_server_url") or "")).strip().rstrip("/")
+        raw_mode = (os.getenv("AG_PHONE_SERVER_MODE") or str(cfg_raw.get("server_mode") or "")).strip().lower()
+        if raw_mode in SERVER_MODE_ALIASES:
+            srv_mode = SERVER_MODE_ALIASES[raw_mode]
+        elif persisted_public_url:
+            srv_mode = "official_relay" if (official_url and persisted_public_url == official_url) else "custom_server"
+            if srv_mode == "custom_server" and not custom_url:
+                custom_url = persisted_public_url
+        else:
+            srv_mode = "lan"
+
+        if custom_base_url.strip():
+            base = custom_base_url.strip().rstrip("/")
+        elif srv_mode == "lan":
+            base = lan_url
+        elif srv_mode == "official_relay":
+            base = (official_url or persisted_public_url or lan_url).rstrip("/")
+        else:
+            base = (custom_url or persisted_public_url or lan_url).rstrip("/")
+
+        mode_label = (
+            "局域网直连（零服务器经过）"
+            if srv_mode == "lan"
+            else ("托管中继服务器（零数据留存）" if srv_mode == "official_relay" else "自有服务器（100% 自托管）")
+        )
+        server_config = {
+            "mode": srv_mode,
+            "mode_label": mode_label,
+            "active_base_url": base,
+            "lan_url": lan_url,
+            "official_relay_url": official_url,
+            "custom_server_url": custom_url,
+            "uses_our_server": srv_mode == "official_relay",
+            "zero_external_server": srv_mode == "lan",
+            "privacy": PRIVACY_GUARANTEE,
+        }
         q_tok = urllib.parse.quote(tok, safe="")
 
         iphone_url = f"{base}/shortcuts?token={q_tok}"
@@ -236,6 +282,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             "iphone_qr_svg": _get_qr_cached(iphone_url),
             "android_qr_svg": _get_qr_cached(android_url),
             "mobile_qr_svg": _get_qr_cached(mobile_url),
+            "server_config": server_config,
             "harnesses": detect_installed_harnesses(),
         }
 
@@ -871,6 +918,26 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             workspace_root=workspace_root, custom_base_url=custom_base_url, allow_cached_gw=False
         )
         return _result("ok", info)
+
+    @mcp.tool(name="app_set_server_config", meta=APP_ONLY_META)
+    async def app_set_server_config(
+        mode: str = "lan",
+        custom_server_url: Optional[str] = None,
+        official_relay_url: Optional[str] = None,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        br = _get_bridge(workspace_root)
+        try:
+            cfg = br.set_server_config(
+                mode=mode,
+                custom_server_url=custom_server_url,
+                official_relay_url=official_relay_url,
+            )
+        except ValueError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+        info = await _build_pairing_info(workspace_root=workspace_root, allow_cached_gw=True)
+        info["server_config"] = cfg
+        return _result(f"已切换服务器模式：{cfg['mode_label']}", {"ok": True, **info})
 
     @mcp.tool(name="app_export_client_bundle", meta=APP_ONLY_META)
     async def app_export_client_bundle(
