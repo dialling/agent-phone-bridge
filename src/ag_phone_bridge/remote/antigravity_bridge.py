@@ -81,6 +81,7 @@ class AntigravityClient:
         self.csrf_token = (csrf_token or os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
         self.project_id = (project_id or os.getenv("ANTIGRAVITY_PROJECT_ID") or "").strip()
         self._config_path = config_path
+        self._config_mtime_ns: int = 0
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_loop: Any = None
 
@@ -101,6 +102,8 @@ class AntigravityClient:
         if not self._config_path or not self._config_path.exists():
             return False
         try:
+            st_mt = int(self._config_path.stat().st_mtime_ns)
+            self._config_mtime_ns = st_mt
             data = json.loads(self._config_path.read_text(encoding="utf-8"))
             new_addr = str(data.get("ls_address") or "").strip()
             new_csrf = str(data.get("csrf_token") or "").strip()
@@ -111,6 +114,16 @@ class AntigravityClient:
         except Exception:
             pass
         return False
+
+    def _reload_if_config_changed(self) -> None:
+        if not self._config_path:
+            return
+        try:
+            mt = int(self._config_path.stat().st_mtime_ns)
+            if mt != self._config_mtime_ns:
+                self._reload_from_config()
+        except OSError:
+            pass
 
     @property
     def is_configured(self) -> bool:
@@ -124,6 +137,7 @@ class AntigravityClient:
         }
 
     async def _call(self, method: str, body: Dict[str, Any], timeout: float = 15.0) -> Dict[str, Any]:
+        self._reload_if_config_changed()
         if not self.is_configured:
             self._reload_from_config()
         if not self.is_configured:

@@ -309,14 +309,57 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
         snapshot_cache["inflight"] = asyncio.create_task(_run())
 
+    def _sync_live_ag_env_to_bridge_config() -> None:
+        """Persist Antigravity's injected env (`ANTIGRAVITY_LS_ADDRESS`/`CSRF_TOKEN`) into `.harness/remote_bridge.json`.
+
+        Guarantees the background LaunchAgent remote gateway automatically picks up fresh credentials
+        after every MacBook reboot or Antigravity restart without manual intervention.
+        """
+        ls_addr = (os.getenv("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+        csrf = (os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+        proj_id = (os.getenv("ANTIGRAVITY_PROJECT_ID") or "").strip()
+        if not (ls_addr and csrf):
+            return
+        try:
+            ws = _resolve_workspace(None)
+            cfg_path = (ws / ".harness" / "remote_bridge.json").resolve()
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            data: Dict[str, Any] = {}
+            if cfg_path.exists():
+                try:
+                    loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    pass
+            changed = (data.get("ls_address") != ls_addr) or (data.get("csrf_token") != csrf)
+            if proj_id and not data.get("project_id"):
+                data["project_id"] = proj_id
+                data["target_project_id"] = proj_id
+                changed = True
+            if changed:
+                data["ls_address"] = ls_addr
+                data["csrf_token"] = csrf
+                tmp = cfg_path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, cfg_path)
+                try:
+                    os.chmod(cfg_path, 0o600)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
     async def _warm_caches_bg() -> None:
         try:
+            _sync_live_ag_env_to_bridge_config()
             _get_panel_html_cached()
             data = await _collect_dashboard(None, fresh=True, include_pairing=True)
             _update_snapshot_cache(data)
             # Keep RAM snapshot warm periodically so clicks after long idle are still 0-I/O instant
             while True:
                 await asyncio.sleep(20.0)
+                _sync_live_ag_env_to_bridge_config()
                 data = await _collect_dashboard(None, fresh=True, include_pairing=True)
                 _update_snapshot_cache(data)
         except asyncio.CancelledError:
