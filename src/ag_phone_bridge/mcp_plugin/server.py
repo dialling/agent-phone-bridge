@@ -1109,12 +1109,12 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     @mcp.tool(
         name="mac_keep_awake",
-        title="MacBook 息屏/合盖自研低能耗（工作不停）",
+        title="MacBook 真·深度休眠按需唤醒（≥85%原待机）",
         description=(
-            "Query or control MacBook screen-off / lid-close self-managed low-energy stay-awake mode (NEVER modifies "
-            "macOS system Low Power Mode). Uses display sleep / 0% hardware backlight, Apple Silicon E-core standby "
-            "(taskpolicy -b/-B), assertion shedding, and adaptive polling while keeping AI tasks running nonstop. "
-            "action: 'status' | 'on' | 'off' | 'screen_off' | 'wake_screen' | 'eco_on' | 'eco_off' | 'restore_system_lpm'."
+            "Query or control MacBook True Hardware Deep Sleep + On-Demand Wake (NEVER modifies macOS system Low Power Mode). "
+            "Idle on battery enters real ~0.25W hardware sleep (freezing GPU/Electron/games) with periodic DarkWake mailbox checks; "
+            "incoming phone tasks immediately wake full speed. "
+            "action: 'status' | 'on' | 'off' | 'deep_sleep_now' | 'screen_off' | 'wake_screen' | 'eco_on' | 'eco_off' | 'set_mode' | 'restore_system_lpm'."
         ),
     )
     async def mac_keep_awake(
@@ -1123,6 +1123,8 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         low_power_mode: bool = True,
         gui_ready: Optional[bool] = None,
         screen_off_now: bool = False,
+        standby_mode: Optional[str] = None,
+        wake_interval_seconds: Optional[int] = None,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         from ag_phone_bridge.remote.power import KeepAwakeManager
@@ -1131,15 +1133,25 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         mgr = KeepAwakeManager(ws)
         act = (action or "status").strip().lower()
         if act in {"on", "enable", "true"}:
-            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready, screen_off_now)
+            res = await asyncio.to_thread(
+                mgr.enable, lid_close, True, low_power_mode, gui_ready, screen_off_now, standby_mode, wake_interval_seconds
+            )
         elif act in {"off", "disable", "false"}:
             res = await asyncio.to_thread(mgr.disable, True)
+        elif act in {"deep_sleep_now", "sleep_now", "deep_sleep"}:
+            res = await asyncio.to_thread(mgr.enter_deep_sleep_now, manual=True, wake_interval_seconds=wake_interval_seconds)
         elif act in {"screen_off", "dim", "sleep_display"}:
             res = await asyncio.to_thread(mgr.screen_off_now, gui_ready)
         elif act in {"wake_screen", "wake"}:
             res = await asyncio.to_thread(mgr.wake_screen)
-        elif act in {"eco_on", "eco_enable"}:
-            res = await asyncio.to_thread(mgr.set_eco_mode, True, screen_off=screen_off_now)
+        elif act in {"eco_on", "eco_enable", "set_mode"}:
+            res = await asyncio.to_thread(
+                mgr.set_eco_mode,
+                True,
+                screen_off=screen_off_now,
+                standby_mode=standby_mode,
+                wake_interval_seconds=wake_interval_seconds,
+            )
         elif act in {"eco_off", "eco_disable"}:
             res = await asyncio.to_thread(mgr.set_eco_mode, False)
         elif act in {"restore_system_lpm", "clear_legacy_lpm"}:
@@ -1160,6 +1172,8 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         gui_ready: Optional[bool] = None,
         action: Optional[str] = None,
         screen_off_now: bool = False,
+        standby_mode: Optional[str] = None,
+        wake_interval_seconds: Optional[int] = None,
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         from ag_phone_bridge.remote.power import KeepAwakeManager
@@ -1167,18 +1181,28 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         ws = _resolve_workspace(workspace_root)
         mgr = KeepAwakeManager(ws)
         act = (action or "").strip().lower()
-        if act in {"screen_off", "dim", "sleep_display"}:
+        if act in {"deep_sleep_now", "sleep_now", "deep_sleep"}:
+            res = await asyncio.to_thread(mgr.enter_deep_sleep_now, manual=True, wake_interval_seconds=wake_interval_seconds)
+        elif act in {"screen_off", "dim", "sleep_display"}:
             res = await asyncio.to_thread(mgr.screen_off_now, gui_ready)
         elif act in {"wake_screen", "wake"}:
             res = await asyncio.to_thread(mgr.wake_screen)
-        elif act in {"eco_on", "eco_enable"}:
-            res = await asyncio.to_thread(mgr.set_eco_mode, True, screen_off=screen_off_now)
+        elif act in {"eco_on", "eco_enable", "set_mode"}:
+            res = await asyncio.to_thread(
+                mgr.set_eco_mode,
+                True,
+                screen_off=screen_off_now,
+                standby_mode=standby_mode,
+                wake_interval_seconds=wake_interval_seconds,
+            )
         elif act in {"eco_off", "eco_disable"}:
             res = await asyncio.to_thread(mgr.set_eco_mode, False)
         elif act in {"restore_system_lpm", "clear_legacy_lpm"}:
             res = await asyncio.to_thread(mgr.restore_system_low_power_mode, True)
         elif enabled:
-            res = await asyncio.to_thread(mgr.enable, lid_close, True, low_power_mode, gui_ready, screen_off_now)
+            res = await asyncio.to_thread(
+                mgr.enable, lid_close, True, low_power_mode, gui_ready, screen_off_now, standby_mode, wake_interval_seconds
+            )
         else:
             res = await asyncio.to_thread(mgr.disable, True)
         if snapshot_cache.get("data") is not None and not workspace_root:

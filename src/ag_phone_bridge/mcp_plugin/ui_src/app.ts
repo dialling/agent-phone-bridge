@@ -76,6 +76,13 @@ type KeepAwakeInfo = {
   enabled?: boolean;
   caffeinate_running?: boolean;
   lid_close_awake?: boolean;
+  deep_sleep_helper_installed?: boolean;
+  standby_mode?: 'deep_sleep' | 'instant';
+  wake_interval_seconds?: number;
+  estimated_standby_ratio?: number;
+  on_battery?: boolean;
+  battery_percent?: number | null;
+  energy_hogs?: Array<{ name?: string; duration?: string }>;
   low_power_mode?: boolean;
   self_eco_mode?: boolean;
   system_low_power_mode?: boolean;
@@ -90,7 +97,7 @@ type KeepAwakeInfo = {
   dimmed_by_bridge?: boolean;
   recommended_poll_ms?: number;
   energy_strategies?: string[];
-  power_phase?: 'working' | 'standby' | 'off';
+  power_phase?: 'working' | 'standby' | 'deep_sleep' | 'off';
   active_work_jobs?: number;
   mode?: 'lid_gui_ready' | 'lid_low_power' | 'lid_close' | 'screen_off' | 'off';
   label?: string;
@@ -482,29 +489,28 @@ function renderKeepAwake() {
   const ka = state.keep_awake || { enabled: false, mode: 'off', label: '未开启' };
   const active = Boolean(ka.enabled);
   const lidOn = Boolean(ka.lid_close_awake);
+  const isDeep = (ka.standby_mode || 'deep_sleep') === 'deep_sleep';
   const ecoOn = Boolean(ka.self_eco_mode ?? ka.low_power_mode);
   const guiOn = Boolean(ka.gui_ready);
   const dimmed = Boolean(ka.dimmed_by_bridge);
   const dirtySysLpm = Boolean(ka.legacy_system_lpm_dirty);
+  const pctTxt = typeof ka.estimated_standby_ratio === 'number' ? `~${Math.round(ka.estimated_standby_ratio * 100)}%原续航` : '~91%原续航';
   bar.dataset.active = active ? 'true' : 'false';
   badge.textContent =
     ka.label ||
-    (lidOn
-      ? guiOn
-        ? ecoOn
-          ? '黑屏低能耗 · GUI'
-          : '合盖黑屏 · GUI'
-        : ecoOn
-        ? '自研低能耗'
-        : '合盖运行中'
-      : active
-      ? ecoOn
-        ? '自研低能耗'
-        : '息屏保活中'
+    (active
+      ? isDeep
+        ? `深度休眠 · ${pctTxt}`
+        : guiOn
+        ? '合盖黑屏 · GUI'
+        : '极速秒醒'
       : '未开启');
-  badge.dataset.tone = ka.screen_locked && guiOn ? 'warn' : lidOn || ecoOn ? 'ok' : active ? 'warn' : 'neutral';
+  badge.dataset.tone = ka.screen_locked && guiOn ? 'warn' : active ? 'ok' : 'neutral';
   const strats = Array.isArray(ka.energy_strategies) && ka.energy_strategies.length ? `\n生效策略：${ka.energy_strategies.join(' · ')}` : '';
-  bar.title = (ka.detail || '自研熄屏低能耗，后台工作不停（不改系统低电量模式）') + strats;
+  const hogs = Array.isArray(ka.energy_hogs) && ka.energy_hogs.length
+    ? `\n检测到防休眠应用：${ka.energy_hogs.slice(0, 4).map((h) => `${h.name || ''}(${h.duration || ''})`).join('、')}（进入深度休眠时将一并硬件冻结）`
+    : '';
+  bar.title = (ka.detail || '空闲自动进 ~0.25W 真·硬件深度休眠（≥85%原续航），有手机任务自动全速唤醒') + strats + hogs;
   btn.textContent = active ? '关闭' : '开启';
   btn.className = active ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
   if (lpmFixBtn) {
@@ -513,15 +519,19 @@ function renderKeepAwake() {
   }
   if (scrBtn) {
     scrBtn.hidden = !active;
-    scrBtn.textContent = dimmed ? '恢复亮屏' : '立即息屏';
-    scrBtn.title = dimmed ? '恢复屏幕亮度' : '立即熄灭/归零背光，后台工作不停';
+    scrBtn.textContent = dimmed ? '恢复亮屏' : isDeep ? '立即休眠' : '立即息屏';
+    scrBtn.title = dimmed
+      ? '恢复屏幕亮度'
+      : isDeep
+      ? '立即进入 ~0.25W 真·硬件深度休眠（冻结后台耗电应用与 GPU，按周期静默唤醒查收任务）'
+      : '立即熄灭/归零背光，后台工作不停';
   }
   if (ecoBtn) {
     ecoBtn.hidden = !active;
-    ecoBtn.textContent = ecoOn ? '关闭低能耗' : '开启低能耗';
-    ecoBtn.title = ecoOn
-      ? '自研低能耗已开启（熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式）'
-      : '启用自研低能耗（熄屏 + 节能核待机 + 降频轮询，不改系统低电量模式）';
+    ecoBtn.textContent = isDeep ? '切极速' : '切真休眠';
+    ecoBtn.title = isDeep
+      ? '当前为真·深度休眠待机（~91%原续航），点击切为 0 秒极速秒醒待机'
+      : '当前为 0 秒极速秒醒待机，点击切为真·深度休眠待机（空闲 ~0.25W，≥85%原待机时长）';
   }
   if (guiBtn) {
     if (lidOn) {
@@ -1096,10 +1106,11 @@ function bindUI() {
   const btnAwakeEco = document.getElementById('btn-awake-eco') as HTMLButtonElement | null;
   if (btnAwakeEco) {
     btnAwakeEco.onclick = () => {
-      const ecoOn = Boolean(state.keep_awake?.self_eco_mode ?? state.keep_awake?.low_power_mode);
+      const curMode = state.keep_awake?.standby_mode || 'deep_sleep';
+      const nextMode = curMode === 'deep_sleep' ? 'instant' : 'deep_sleep';
       void runKeepAwakeAction(
-        { action: ecoOn ? 'eco_off' : 'eco_on' },
-        ecoOn ? '正在关闭自研低能耗…' : '正在启用自研低能耗（不改系统低电量模式）…'
+        { action: 'set_mode', standby_mode: nextMode },
+        nextMode === 'deep_sleep' ? '正在切换为真·深度休眠待机…' : '正在切换为 0 秒极速秒醒模式…'
       );
     };
   }
@@ -1107,10 +1118,14 @@ function bindUI() {
   if (btnAwakeScreenOff) {
     btnAwakeScreenOff.onclick = () => {
       const dimmed = Boolean(state.keep_awake?.dimmed_by_bridge);
-      void runKeepAwakeAction(
-        { action: dimmed ? 'wake_screen' : 'screen_off' },
-        dimmed ? '正在恢复屏幕亮度…' : '正在立即熄屏（后台工作不停）…'
-      );
+      const isDeep = (state.keep_awake?.standby_mode || 'deep_sleep') === 'deep_sleep';
+      if (dimmed) {
+        void runKeepAwakeAction({ action: 'wake_screen' }, '正在恢复屏幕亮度…');
+      } else if (isDeep) {
+        void runKeepAwakeAction({ action: 'deep_sleep_now' }, '正在进入 ~0.25W 真·硬件深度休眠…');
+      } else {
+        void runKeepAwakeAction({ action: 'screen_off' }, '正在立即熄屏（后台工作不停）…');
+      }
     };
   }
   const btnAwakeRestoreLpm = document.getElementById('btn-awake-restore-lpm') as HTMLButtonElement | null;

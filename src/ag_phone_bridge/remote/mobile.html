@@ -927,10 +927,16 @@
           }
         }
         if (Array.isArray(h.harnesses)) renderHarnesses(h.harnesses, h.default_harness);
-        const readyCnt = Array.isArray(h.harnesses) ? h.harnesses.filter(x => x.available).length : (h.antigravity_connected ? 1 : 0);
-        const okAny = Boolean(h.any_harness_ready || h.antigravity_connected);
-        pill.textContent = okAny ? (readyCnt > 1 ? `已连接 · ${readyCnt} 引擎` : '已连接') : '未就绪';
-        pill.dataset.tone = okAny ? 'ok' : 'warn';
+        if (h.mac_sleeping) {
+          const wakeMin = Math.max(1, Math.round((Number(h.wake_interval_seconds || 180)) / 60));
+          pill.textContent = `🌙 深度休眠 · ≤${wakeMin}分唤醒`;
+          pill.dataset.tone = 'warn';
+        } else {
+          const readyCnt = Array.isArray(h.harnesses) ? h.harnesses.filter(x => x.available).length : (h.antigravity_connected ? 1 : 0);
+          const okAny = Boolean(h.any_harness_ready || h.antigravity_connected);
+          pill.textContent = okAny ? (readyCnt > 1 ? `已连接 · ${readyCnt} 引擎` : '已连接') : '未就绪';
+          pill.dataset.tone = okAny ? 'ok' : 'warn';
+        }
       } catch {
         pill.textContent = '离线';
         pill.dataset.tone = 'err';
@@ -1560,10 +1566,13 @@
         const attHtml = atts.length
           ? `<div class="att-tags">${atts.map(a => `<span class="att-tag">📎 ${escAttr(a.filename || '附件')}</span>`).join('')}</div>`
           : '';
-        const promoteBtn = (!d.pane_connected && d.kind === 'antigravity')
+        const promoteBtn = (!d.pane_connected && d.kind === 'antigravity' && p.status !== 'queued_relay')
           ? `<button type="button" class="wx-mini-btn accent" onclick="promoteQueuedReply('${escAttr(p.reply_id)}')">立即续聊</button>`
           : '';
-        const stateTxt = d.pane_connected ? '⏳ 排队中' : '⏳ 待侧栏接通';
+        const cancelBtn = p.status === 'queued_relay'
+          ? ''
+          : `<button type="button" class="wx-mini-btn" onclick="cancelQueuedReply('${escAttr(p.reply_id)}')">撤回</button>`;
+        const stateTxt = p.status === 'queued_relay' ? '🌙 云端信箱 · 唤醒即执行' : (d.pane_connected ? '⏳ 排队中' : '⏳ 待侧栏接通');
         parts.push(`<div class="wx-row is-user is-queued is-new">
           <div class="wx-avatar">我</div>
           <div class="wx-col">
@@ -1574,7 +1583,7 @@
             <div class="wx-meta-row">
               <span>${stateTxt}</span>
               ${promoteBtn}
-              <button type="button" class="wx-mini-btn" onclick="cancelQueuedReply('${escAttr(p.reply_id)}')">撤回</button>
+              ${cancelBtn}
             </div>
           </div>
         </div>`);

@@ -74,11 +74,19 @@ def main(argv: list[str] | None = None) -> int:
     p_insp.add_argument("--log-filter", default="")
     p_insp.add_argument("--serial", default=None)
 
-    p_awake = sub.add_parser("keep-awake", help="Toggle MacBook screen-off / lid-close stay-awake mode")
-    p_awake.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
-    p_awake.add_argument("--no-lid-close", action="store_true", help="Only prevent idle/screen-off sleep without admin pmset")
-    p_awake.add_argument("--gui-ready", action="store_true", help="Dim backlight to 0%% without locking screen so desktop GUI/computer-use works lid-closed")
-    p_awake.add_argument("--lock-screen", action="store_true", help="Force lock screen on lid close (safer for pure CLI/code tasks)")
+    p_relay = sub.add_parser("relay", help="Start zero-dependency Standby Mailbox Relay for sleeping MacBooks")
+    p_relay.add_argument("--listen", default="127.0.0.1:18788", help="Listen host:port (default 127.0.0.1:18788)")
+    p_relay.add_argument("--upstream", default="127.0.0.1:18787", help="Upstream Mac tunnel host:port (default 127.0.0.1:18787)")
+    p_relay.add_argument("--data-dir", type=Path, default=Path.home() / ".ag_phone_relay")
+    p_relay.add_argument("--token", default="", help="Optional fixed pairing token")
+
+    p_awake = sub.add_parser("keep-awake", help="Control MacBook true hardware Deep Sleep + on-demand wake")
+    p_awake.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "sleep-now"])
+    p_awake.add_argument("--no-lid-close", action="store_true", help="Only prevent idle/screen-off sleep without admin helper")
+    p_awake.add_argument("--gui-ready", action="store_true", help="Dim backlight to 0%% without locking screen during active GUI tasks")
+    p_awake.add_argument("--lock-screen", action="store_true", help="Force lock screen on lid close")
+    p_awake.add_argument("--standby-mode", choices=["deep_sleep", "instant"], default=None, help="deep_sleep (~91%% native battery) or instant (0s wake)")
+    p_awake.add_argument("--wake-interval", type=int, default=None, help="DarkWake mailbox check interval in seconds (30-1800, default 180)")
 
     p_dlg = sub.add_parser("delegate", help="Command another local AgentHarness (e.g. workbuddy, deepseek-harness, codex) to execute a task")
     p_dlg.add_argument("--to", required=True, dest="target", help="Target AgentHarness ID (workbuddy|deepseek-harness|codex|claude-code|antigravity|...)")
@@ -194,13 +202,37 @@ def main(argv: list[str] | None = None) -> int:
         console.print_json(json.dumps(data, ensure_ascii=False))
         return 0
 
+    if args.command == "relay":
+        from ag_phone_bridge.remote.relay import main as relay_main
+
+        relay_args = [
+            "--listen",
+            args.listen,
+            "--upstream",
+            args.upstream,
+            "--data-dir",
+            str(args.data_dir),
+        ]
+        if args.token:
+            relay_args.extend(["--token", args.token])
+        relay_main(relay_args)
+        return 0
+
     if args.command == "keep-awake":
         from ag_phone_bridge.remote.power import KeepAwakeManager
 
         mgr = KeepAwakeManager(ws)
         if args.action == "on":
             gui_opt = True if args.gui_ready else (False if args.lock_screen else None)
-            res = mgr.enable(allow_lid_close=not args.no_lid_close, prompt_admin=True, gui_ready=gui_opt)
+            res = mgr.enable(
+                allow_lid_close=not args.no_lid_close,
+                prompt_admin=True,
+                gui_ready=gui_opt,
+                standby_mode=args.standby_mode,
+                wake_interval_seconds=args.wake_interval,
+            )
+        elif args.action == "sleep-now":
+            res = mgr.enter_deep_sleep_now(manual=True, wake_interval_seconds=args.wake_interval)
         elif args.action == "off":
             res = mgr.disable(prompt_admin=True)
         else:

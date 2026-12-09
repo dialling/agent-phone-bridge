@@ -165,11 +165,74 @@ def create_remote_app(
     async def _start_power_watchdog() -> None:
         power_mgr.register_gateway_pid(os.getpid())
 
+        async def _pull_and_replay_relay_mailbox(retries: int = 1) -> int:
+            relay_base = (os.getenv("AG_PHONE_RELAY_URL") or remote_bridge.public_base_url or "").strip().rstrip("/")
+            if not relay_base or not remote_bridge.pairing_token:
+                return 0
+            st_cur = power_mgr._load_state()
+            wake_iv = int(st_cur.get("wake_interval_seconds") or power_mgr.default_wake_interval_seconds)
+            pull_url = f"{relay_base}/api/relay/mailbox/pull?wake_interval={wake_iv}&token={urllib.parse.quote(remote_bridge.pairing_token)}"
+            ack_url = f"{relay_base}/api/relay/mailbox/ack?token={urllib.parse.quote(remote_bridge.pairing_token)}"
+            import httpx
+
+            items: List[Dict[str, Any]] = []
+            for attempt in range(max(1, retries)):
+                try:
+                    async with httpx.AsyncClient(timeout=4.0) as hc:
+                        r = await hc.get(pull_url, headers={"X-VH-Token": remote_bridge.pairing_token})
+                        if r.status_code == 200:
+                            data = r.json()
+                            if data.get("ok") and isinstance(data.get("items"), list):
+                                items = data["items"]
+                            break
+                except Exception:
+                    if attempt + 1 < retries:
+                        await asyncio.sleep(0.8)
+            if not items:
+                return 0
+
+            # Wake full speed IMMEDIATELY before replaying tasks!
+            replayed_ids: List[str] = []
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1", timeout=60.0) as local_hc:
+                for it in items:
+                    mid = str(it.get("id") or "")
+                    method = str(it.get("method") or "POST").upper()
+                    path = str(it.get("path") or "/")
+                    query = str(it.get("query") or "")
+                    ctype = str(it.get("content_type") or "application/json")
+                    raw_body = base64.b64decode(str(it.get("body_b64") or "")) if it.get("body_b64") else b""
+                    full_path = f"{path}?{query}" if query else path
+                    try:
+                        await asyncio.to_thread(power_mgr.notify_work_started, f"mbx_{mid}")
+                        resp = await local_hc.request(
+                            method,
+                            full_path,
+                            content=raw_body,
+                            headers={"Content-Type": ctype, "X-VH-Token": remote_bridge.pairing_token},
+                        )
+                        if resp.status_code < 500:
+                            replayed_ids.append(mid)
+                    except Exception:
+                        pass
+            if replayed_ids:
+                try:
+                    async with httpx.AsyncClient(timeout=4.0) as hc:
+                        await hc.post(
+                            ack_url,
+                            headers={"X-VH-Token": remote_bridge.pairing_token},
+                            json={"ids": replayed_ids, "ok": True},
+                        )
+                except Exception:
+                    pass
+            return len(replayed_ids)
+
         async def _warm_convs() -> None:
             try:
                 health_cache["payload"] = await asyncio.to_thread(_compute_health)
                 health_cache["ts"] = time.monotonic()
                 await remote_bridge.list_live_conversations(limit=50, fresh=True)
+                await _pull_and_replay_relay_mailbox(retries=1)
             except Exception:
                 pass
 
@@ -177,9 +240,37 @@ def create_remote_app(
 
         async def _loop() -> None:
             delay = 2.0
+            prev_wall = time.time()
+            prev_mono = time.monotonic()
+            last_mbx_poll = time.monotonic()
             try:
                 while True:
                     await asyncio.sleep(delay)
+                    now_wall = time.time()
+                    now_mono = time.monotonic()
+                    wall_dt = now_wall - prev_wall
+                    mono_dt = now_mono - prev_mono
+                    prev_wall, prev_mono = now_wall, now_mono
+
+                    # Detect genuine macOS Hardware Sleep -> DarkWake clock jump (> 5s wall drift)!
+                    if (wall_dt - mono_dt) > 5.0:
+                        try:
+                            replayed = await _pull_and_replay_relay_mailbox(retries=3)
+                            local_pending = bool(remote_bridge.list_pending_replies())
+                            await asyncio.to_thread(
+                                power_mgr.on_system_wake_check,
+                                has_pending_work=(replayed > 0 or local_pending),
+                            )
+                            last_mbx_poll = time.monotonic()
+                        except Exception:
+                            pass
+                    elif (now_mono - last_mbx_poll) >= 30.0:
+                        last_mbx_poll = now_mono
+                        try:
+                            await _pull_and_replay_relay_mailbox(retries=1)
+                        except Exception:
+                            pass
+
                     try:
                         res = await asyncio.to_thread(power_mgr.tick)
                         delay = max(1.0, min(10.0, float((res or {}).get("next_tick_seconds") or 2.0)))
@@ -258,15 +349,21 @@ def create_remote_app(
         action = str(body.get("action") or "").strip().lower()
         gui_ready = bool(body["gui_ready"]) if "gui_ready" in body and body["gui_ready"] is not None else None
         prompt_admin = bool(body.get("prompt_admin", False))
+        standby_mode = str(body.get("standby_mode") or "").strip().lower() or None
+        wake_iv = int(body["wake_interval_seconds"]) if body.get("wake_interval_seconds") is not None else None
+        if action in {"deep_sleep_now", "sleep_now", "deep_sleep"}:
+            return await asyncio.to_thread(power_mgr.enter_deep_sleep_now, manual=True, wake_interval_seconds=wake_iv)
         if action in {"screen_off", "dim", "sleep_display"}:
             return await asyncio.to_thread(power_mgr.screen_off_now, gui_ready)
         if action in {"wake_screen", "wake"}:
             return await asyncio.to_thread(power_mgr.wake_screen)
-        if action in {"eco_on", "eco_enable"}:
+        if action in {"eco_on", "eco_enable", "set_mode"}:
             return await asyncio.to_thread(
                 power_mgr.set_eco_mode,
                 True,
                 screen_off=bool(body.get("screen_off_now", False)),
+                standby_mode=standby_mode,
+                wake_interval_seconds=wake_iv,
             )
         if action in {"eco_off", "eco_disable"}:
             return await asyncio.to_thread(power_mgr.set_eco_mode, False)
@@ -285,6 +382,8 @@ def create_remote_app(
                 low_power_mode,
                 gui_ready,
                 screen_off_now,
+                standby_mode,
+                wake_iv,
             )
         return await asyncio.to_thread(power_mgr.disable, prompt_admin)
 

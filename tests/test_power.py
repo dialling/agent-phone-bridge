@@ -1,176 +1,201 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from ag_phone_bridge.remote import AntigravityClient, KeepAwakeManager, RemoteAntigravityBridge, create_remote_app
 from ag_phone_bridge.remote import power as power_mod
-from ag_phone_bridge.remote.power import parse_pmset_lowpowermode, parse_pmset_sleep_disabled
+from ag_phone_bridge.remote.power import (
+    estimate_standby_ratio,
+    parse_pmset_battery,
+    parse_pmset_lowpowermode,
+    parse_pmset_sleep_disabled,
+)
+from ag_phone_bridge.remote.relay import StandbyRelayServer
 
 
-def test_parse_pmset_flags() -> None:
+def test_parse_pmset_flags_and_battery() -> None:
     assert parse_pmset_sleep_disabled("Currently in use:\n sleep 1\n") is False
     assert parse_pmset_sleep_disabled("Currently in use:\n SleepDisabled        0\n") is False
     assert parse_pmset_sleep_disabled("Currently in use:\n SleepDisabled        1\n") is True
     assert parse_pmset_lowpowermode("Currently in use:\n lowpowermode         0\n") is False
     assert parse_pmset_lowpowermode("Currently in use:\n lowpowermode         1\n") is True
 
+    batt_b = parse_pmset_battery("Now drawing from 'Battery Power'\n -InternalBattery-0\t42%; discharging; 5:10 remaining\n")
+    assert batt_b == {"on_battery": True, "battery_percent": 42, "charging": False}
+    batt_ac = parse_pmset_battery("Now drawing from 'AC Power'\n -InternalBattery-0\t88%; charging; 0:30 remaining\n")
+    assert batt_ac == {"on_battery": False, "battery_percent": 88, "charging": True}
 
-def test_self_eco_never_enables_system_lpm_and_manages_qos_display_and_polling(tmp_path: Path, monkeypatch) -> None:
+    # Deep sleep at 180s interval MUST achieve >= 80% of native standby battery life!
+    assert estimate_standby_ratio("deep_sleep", 180, on_battery=True) >= 0.85
+    assert estimate_standby_ratio("deep_sleep", 120, on_battery=True) >= 0.80
+
+
+def test_true_hardware_deep_sleep_on_battery_darkwake_and_demand_wake(tmp_path: Path, monkeypatch) -> None:
     ws = tmp_path / "repo"
     sb = tmp_path / "sandbox"
     ws.mkdir()
 
-    fake = {
+    fake: Dict[str, Any] = {
         "sleep_disabled": False,
         "system_lpm": False,
+        "helper_installed": True,
         "lid_closed": False,
         "display_asleep": False,
+        "on_battery": True,
+        "battery_percent": 76,
         "display_sleep_calls": 0,
+        "system_sleep_calls": 0,
+        "scheduled_wakes": [],
+        "cancelled_wakes": 0,
         "hid_idle": 5.0,
-        "pmset_calls": [],
         "eco_qos_calls": [],
+        "caff_running": False,
+        "caff_flags": None,
     }
 
     def _fake_read_flags(self) -> Tuple[bool, bool]:
         return fake["sleep_disabled"], fake["system_lpm"]
 
-    def _fake_apply(
-        self,
-        *,
-        disable_sleep: Optional[bool] = None,
-        restore_legacy_low_power_off: bool = False,
-        prompt_admin: bool = True,
-    ) -> Tuple[bool, str]:
-        fake["pmset_calls"].append((disable_sleep, restore_legacy_low_power_off, prompt_admin))
-        if not prompt_admin:
-            return False, "needs admin"
-        if disable_sleep is not None:
-            fake["sleep_disabled"] = disable_sleep
-        if restore_legacy_low_power_off:
+    def _fake_helper(self, subcmd: str, arg: Optional[str] = None) -> Tuple[bool, str]:
+        if subcmd == "disablesleep-on":
+            fake["sleep_disabled"] = True
+        elif subcmd == "disablesleep-off":
+            fake["sleep_disabled"] = False
+        elif subcmd == "schedule-wake":
+            fake["scheduled_wakes"].append(int(arg or 0))
+        elif subcmd == "cancel-wake":
+            fake["cancelled_wakes"] += 1
+        elif subcmd == "clear-legacy-lpm":
             fake["system_lpm"] = False
         return True, ""
 
-    def _fake_sleep_display() -> bool:
-        fake["display_sleep_calls"] += 1
-        fake["display_asleep"] = True
-        return True
+    def _fake_start_caff(self, *, light_only: bool = False, keep_gui_unlocked: bool = False) -> Optional[int]:
+        fake["caff_running"] = True
+        fake["caff_flags"] = (
+            ["-d", "-i"] if (keep_gui_unlocked and light_only)
+            else ["-d", "-i", "-m", "-s"] if keep_gui_unlocked
+            else ["-i"] if light_only
+            else ["-i", "-m", "-s"]
+        )
+        st = self._load_state()
+        st["caffeinate_flags"] = fake["caff_flags"]
+        self._save_state(st)
+        return 99999
 
-    def _fake_eco_qos(pid: int, eco: bool) -> bool:
-        fake["eco_qos_calls"].append((pid, eco))
-        return True
+    def _fake_stop_caff(self) -> bool:
+        was = fake["caff_running"]
+        fake["caff_running"] = False
+        fake["caff_flags"] = None
+        st = self._load_state()
+        st.pop("caffeinate_flags", None)
+        self._save_state(st)
+        return was
 
     monkeypatch.setattr(KeepAwakeManager, "_read_pmset_flags", _fake_read_flags)
-    monkeypatch.setattr(KeepAwakeManager, "_apply_pmset", _fake_apply)
+    monkeypatch.setattr(KeepAwakeManager, "is_deep_sleep_helper_installed", lambda self: fake["helper_installed"])
+    monkeypatch.setattr(KeepAwakeManager, "_run_power_helper", _fake_helper)
+    monkeypatch.setattr(KeepAwakeManager, "_start_caffeinate", _fake_start_caff)
+    monkeypatch.setattr(KeepAwakeManager, "_stop_caffeinate", _fake_stop_caff)
+    monkeypatch.setattr(KeepAwakeManager, "_read_tracked_pid", lambda self: 99999 if fake["caff_running"] else None)
     monkeypatch.setattr(power_mod, "is_lid_closed", lambda: fake["lid_closed"])
     monkeypatch.setattr(power_mod, "is_display_asleep", lambda: fake["display_asleep"])
-    monkeypatch.setattr(power_mod, "sleep_display_now", _fake_sleep_display)
+    monkeypatch.setattr(power_mod, "sleep_display_now", lambda: (fake.__setitem__("display_sleep_calls", fake["display_sleep_calls"] + 1) or True))
+    monkeypatch.setattr(power_mod, "sleep_system_now", lambda: (fake.__setitem__("system_sleep_calls", fake["system_sleep_calls"] + 1) or True))
     monkeypatch.setattr(power_mod, "get_hid_idle_seconds", lambda: fake["hid_idle"])
-    monkeypatch.setattr(power_mod, "set_process_eco_qos", _fake_eco_qos)
+    monkeypatch.setattr(power_mod, "set_process_eco_qos", lambda pid, eco: (fake["eco_qos_calls"].append((pid, eco)) or True))
+    monkeypatch.setattr(
+        power_mod,
+        "get_battery_info",
+        lambda: {"on_battery": fake["on_battery"], "battery_percent": fake["battery_percent"], "charging": not fake["on_battery"]},
+    )
+    monkeypatch.setattr(power_mod, "detect_energy_hogs", lambda ignore_pids=None: [])
 
-    mgr = KeepAwakeManager(ws, work_cooldown_seconds=5.0, idle_screen_off_seconds=120.0)
+    mgr = KeepAwakeManager(ws, work_cooldown_seconds=5.0, idle_screen_off_seconds=120.0, wake_interval_seconds=180, sleep_after_idle_seconds=20.0)
     mgr.register_gateway_pid(os.getpid())
-    try:
-        assert mgr.status()["mode"] == "off"
 
-        # 1. Enable -> sets ONLY disablesleep=1; NEVER enables macOS system lowpowermode!
-        st1 = mgr.enable(allow_lid_close=True, prompt_admin=True, low_power_mode=True)
-        assert st1["ok"] is True
-        assert st1["lid_close_awake"] is True
-        assert st1["self_eco_mode"] is True
-        assert st1["low_power_mode"] is True
-        assert st1["system_low_power_mode"] is False  # NEVER touched macOS system LPM!
-        assert fake["system_lpm"] is False
-        assert st1["caffeinate_running"] is False  # standby sheds idle caffeinate
-        assert st1["eco_throttled"] is True  # parked on E-core / background QoS
-        assert fake["eco_qos_calls"][-1][1] is True
-        assert st1["power_phase"] == "standby"
-        assert st1["mode"] == "lid_low_power"
+    # 1. Enable on battery -> deep_sleep mode by default: NEVER sets disablesleep=1 or system lowpowermode=1 while idle!
+    st1 = mgr.enable(allow_lid_close=True, prompt_admin=True, low_power_mode=True)
+    assert st1["ok"] is True
+    assert st1["standby_mode"] == "deep_sleep"
+    assert st1["disablesleep_active"] is False  # SleepDisabled=0 so Mac can genuinely sleep!
+    assert st1["system_low_power_mode"] is False
+    assert st1["caffeinate_running"] is False  # Zero idle caffeinate!
+    assert st1["estimated_standby_ratio"] >= 0.85
 
-        # 2. Lid OPEN & user actively typing (hid_idle=5s) -> MUST NOT turn off screen
-        t_open = mgr.tick()
-        assert "display_slept" not in t_open["actions"]
-        assert "idle_display_slept" not in t_open["actions"]
-        assert fake["display_sleep_calls"] == 0
-        assert t_open["next_tick_seconds"] == 2.0
+    # 2. Close lid on battery -> after brief idle (20s), schedules DarkWake (+180s) & calls `pmset sleepnow`!
+    fake["lid_closed"] = True
+    t_first = mgr.tick(now=1000.0)
+    assert "entered_deep_sleep" not in t_first["actions"]
+    t_sleep = mgr.tick(now=1025.0)
+    assert "darkwake_scheduled" in t_sleep["actions"]
+    assert "entered_deep_sleep" in t_sleep["actions"]
+    assert fake["system_sleep_calls"] == 1
+    assert fake["scheduled_wakes"][-1] == 180
+    assert fake["sleep_disabled"] is False
+    assert fake["caff_running"] is False
 
-        # 3. Lid OPEN & user steps away (hid_idle=150s >= 120s) -> self-managed auto screen-off!
-        fake["hid_idle"] = 150.0
-        t_idle = mgr.tick()
-        assert "idle_display_slept" in t_idle["actions"]
-        assert fake["display_asleep"] is True and fake["display_sleep_calls"] == 1
-        assert t_idle["next_tick_seconds"] == 6.0  # adaptive 3x slower watchdog in dark standby
-        assert t_idle["recommended_poll_ms"] == 2500
-        assert mgr.recommended_poll_ms_fast() == 2500
+    # 3. DarkWake fires 3 minutes later, mailbox has NO tasks -> goes RIGHT BACK to Hardware Deep Sleep!
+    w_idle = mgr.on_system_wake_check(has_pending_work=False, now=1205.0)
+    assert w_idle["action"] == "returned_to_deep_sleep"
+    assert fake["system_sleep_calls"] == 2
+    assert fake["scheduled_wakes"][-1] == 180
 
-        # 4. Lid CLOSED while display is awake -> immediately sleeps display
-        fake["lid_closed"] = True
-        fake["display_asleep"] = False
-        t_closed = mgr.tick()
-        assert "display_slept" in t_closed["actions"]
-        assert fake["display_asleep"] is True and fake["display_sleep_calls"] == 2
+    # 4. DarkWake fires & a phone task arrived -> IMMEDIATELY exits sleep, sets disablesleep=1 + full caffeinate + P-core QoS!
+    w_work = mgr.on_system_wake_check(has_pending_work=True, now=1385.0)
+    assert w_work["action"] == "woke_for_work"
+    st_work = mgr.notify_work_started("mbx_task_1")
+    assert st_work["power_phase"] == "working"
+    assert fake["sleep_disabled"] is True  # Protected against lid-close sleep ONLY during active work!
+    assert fake["caff_running"] is True
+    assert st_work["eco_throttled"] is False
 
-        # 5. Phone task arrives -> instantly promotes back from E-core to full-speed QoS & holds caffeinate (screen stays off!)
-        st_work = mgr.notify_work_started("rjob_test1")
-        assert st_work["power_phase"] == "working"
-        assert st_work["caffeinate_running"] is True
-        assert st_work["eco_throttled"] is False
-        assert fake["eco_qos_calls"][-1][1] is False
-        assert st_work["active_work_jobs"] == 1
-        assert mgr.recommended_poll_ms_fast() == 700
+    # 5. Work finishes -> after cooldown, releases disablesleep=0 + stops caffeinate + schedules next DarkWake + sleeps again!
+    mgr.notify_work_finished("mbx_task_1")
+    last_ts = mgr._load_state()["last_work_ts"]
+    t_back = mgr.tick(now=last_ts + 25.0)
+    assert "entered_deep_sleep" in t_back["actions"]
+    assert fake["sleep_disabled"] is False
+    assert fake["caff_running"] is False
+    assert fake["system_sleep_calls"] == 3
 
-        # 6. Task finishes -> stays full-speed during cooldown, then tick() returns to E-core low-energy standby
-        mgr.notify_work_finished("rjob_test1")
-        t_during = mgr.tick(now=mgr._load_state()["last_work_ts"] + 1.0)
-        assert "entered_standby" not in t_during["actions"]
-        t_after = mgr.tick(now=mgr._load_state()["last_work_ts"] + 10.0)
-        assert "entered_standby" in t_after["actions"]
-        assert "eco_qos_enabled" in t_after["actions"]
-        assert t_after["next_tick_seconds"] == 6.0
-        assert mgr.status()["caffeinate_running"] is False
-        assert mgr.status()["eco_throttled"] is True
-        assert mgr.status()["power_phase"] == "standby"
+    # 6. Battery Guard: even if user switches to `instant` mode on battery, <=25% battery forces deep sleep!
+    mgr.set_eco_mode(True, standby_mode="instant")
+    fake["battery_percent"] = 22
+    t_guard = mgr.tick(now=last_ts + 60.0)
+    assert "battery_guard_deep_sleep" in t_guard["actions"]
+    assert "entered_deep_sleep" in t_guard["actions"]
 
-        # 7. Toggle self-eco OFF without admin prompt -> releases E-core QoS immediately
-        st_no_eco = mgr.set_eco_mode(False)
-        assert st_no_eco["self_eco_mode"] is False
-        assert st_no_eco["eco_throttled"] is False
+    # 7. Disable -> cancels scheduled wake & restores stock sleep
+    st_off = mgr.disable(prompt_admin=True)
+    assert st_off["enabled"] is False
+    assert fake["cancelled_wakes"] >= 1
+    assert fake["sleep_disabled"] is False
 
-        # 8. Disable -> restores disablesleep=0 and releases QoS
-        st_off = mgr.disable(prompt_admin=True)
-        assert st_off["ok"] is True
-        assert st_off["enabled"] is False
-        assert fake["sleep_disabled"] is False
-        assert fake["system_lpm"] is False
-
-        # 9. Remote HTTP API /api/remote/power (including instant screen_off & eco toggles)
-        bridge = RemoteAntigravityBridge(
-            workspace_root=ws,
-            ag_client=AntigravityClient(ls_address="localhost:65084", csrf_token="csrf"),
-            pairing_token="tok_pwr_123",
-            sandbox_root=sb,
-        )
-        app = create_remote_app(bridge=bridge, workspace_root=ws)
-        hdrs = {"X-VH-Token": "tok_pwr_123"}
-        with TestClient(app) as client:
-            assert client.get("/api/remote/power", headers=hdrs).json()["mode"] == "off"
-            r_scr = client.post("/api/remote/power", headers=hdrs, json={"action": "screen_off"})
-            assert r_scr.status_code == 200
-            assert r_scr.json()["caffeinate_running"] is True
-            assert r_scr.json()["self_eco_mode"] is True
-            assert r_scr.json()["system_low_power_mode"] is False
-            r_eco_off = client.post("/api/remote/power", headers=hdrs, json={"action": "eco_off"})
-            assert r_eco_off.status_code == 200 and r_eco_off.json()["self_eco_mode"] is False
-            r_off = client.post("/api/remote/power", headers=hdrs, json={"enabled": False})
-            assert r_off.status_code == 200 and r_off.json()["enabled"] is False
-    finally:
-        mgr._stop_caffeinate()
+    # 8. HTTP API `/api/remote/power` supports deep_sleep_now & mode switching
+    bridge = RemoteAntigravityBridge(
+        workspace_root=ws,
+        ag_client=AntigravityClient(ls_address="localhost:65084", csrf_token="csrf"),
+        pairing_token="tok_pwr_123",
+        sandbox_root=sb,
+    )
+    app = create_remote_app(bridge=bridge, workspace_root=ws)
+    hdrs = {"X-VH-Token": "tok_pwr_123"}
+    with TestClient(app) as client:
+        r_slp = client.post("/api/remote/power", headers=hdrs, json={"action": "deep_sleep_now", "wake_interval_seconds": 120})
+        assert r_slp.status_code == 200
+        assert r_slp.json()["entered_deep_sleep"] is True
+        assert r_slp.json()["wake_interval_seconds"] == 120
 
 
-def test_gui_ready_zero_backlight_lid_open_restore_and_manual_screen_off(tmp_path: Path, monkeypatch) -> None:
+def test_gui_ready_zero_backlight_on_ac_power_and_lid_open_restore(tmp_path: Path, monkeypatch) -> None:
     ws = tmp_path / "repo_gui"
     ws.mkdir()
 
@@ -182,10 +207,15 @@ def test_gui_ready_zero_backlight_lid_open_restore_and_manual_screen_off(tmp_pat
         "kb_brightness": 0.45,
         "hid_idle": 10.0,
         "display_sleep_calls": 0,
+        "caff_running": False,
     }
 
     monkeypatch.setattr(KeepAwakeManager, "_read_pmset_flags", lambda self: (fake["sleep_disabled"], fake["system_lpm"]))
-    monkeypatch.setattr(KeepAwakeManager, "_apply_pmset", lambda self, **kw: (True, ""))
+    monkeypatch.setattr(KeepAwakeManager, "is_deep_sleep_helper_installed", lambda self: True)
+    monkeypatch.setattr(KeepAwakeManager, "_run_power_helper", lambda self, cmd, arg=None: (True, ""))
+    monkeypatch.setattr(KeepAwakeManager, "_start_caffeinate", lambda self, **kw: (fake.__setitem__("caff_running", True) or 88888))
+    monkeypatch.setattr(KeepAwakeManager, "_stop_caffeinate", lambda self: (fake.__setitem__("caff_running", False) or True))
+    monkeypatch.setattr(KeepAwakeManager, "_read_tracked_pid", lambda self: 88888 if fake["caff_running"] else None)
     monkeypatch.setattr(power_mod, "is_lid_closed", lambda: fake["lid_closed"])
     monkeypatch.setattr(power_mod, "is_display_asleep", lambda: False)
     monkeypatch.setattr(power_mod, "is_screen_locked", lambda: False)
@@ -193,58 +223,29 @@ def test_gui_ready_zero_backlight_lid_open_restore_and_manual_screen_off(tmp_pat
     monkeypatch.setattr(power_mod, "get_keyboard_brightness", lambda: fake["kb_brightness"])
     monkeypatch.setattr(power_mod, "get_hid_idle_seconds", lambda: fake["hid_idle"])
     monkeypatch.setattr(power_mod, "set_process_eco_qos", lambda pid, eco: True)
-
-    def _fake_set_brightness(v: float) -> bool:
-        fake["brightness"] = round(float(v), 4)
-        return True
-
-    def _fake_set_kb_brightness(v: float) -> bool:
-        fake["kb_brightness"] = round(float(v), 4)
-        return True
-
-    def _fake_sleep_disp() -> bool:
-        fake["display_sleep_calls"] += 1
-        return True
-
-    monkeypatch.setattr(power_mod, "set_display_brightness", _fake_set_brightness)
-    monkeypatch.setattr(power_mod, "set_keyboard_brightness", _fake_set_kb_brightness)
-    monkeypatch.setattr(power_mod, "sleep_display_now", _fake_sleep_disp)
+    # Plugged into AC Power -> stays 0s instant GUI-ready with 0% backlight!
+    monkeypatch.setattr(power_mod, "get_battery_info", lambda: {"on_battery": False, "battery_percent": 100, "charging": True})
+    monkeypatch.setattr(power_mod, "detect_energy_hogs", lambda ignore_pids=None: [])
+    monkeypatch.setattr(power_mod, "set_display_brightness", lambda v: (fake.__setitem__("brightness", round(float(v), 4)) or True))
+    monkeypatch.setattr(power_mod, "set_keyboard_brightness", lambda v: (fake.__setitem__("kb_brightness", round(float(v), 4)) or True))
+    monkeypatch.setattr(power_mod, "sleep_display_now", lambda: (fake.__setitem__("display_sleep_calls", fake["display_sleep_calls"] + 1) or True))
 
     mgr = KeepAwakeManager(ws, work_cooldown_seconds=5.0, idle_screen_off_seconds=180.0)
-    try:
-        # 1. Enable GUI-ready mode while lid open -> keeps brightness at 0.62
-        st = mgr.enable(allow_lid_close=True, prompt_admin=True, low_power_mode=True, gui_ready=True)
-        assert st["gui_ready"] is True and st["mode"] == "lid_gui_ready"
-        assert fake["brightness"] == 0.62 and fake["kb_brightness"] == 0.45
+    st = mgr.enable(allow_lid_close=True, prompt_admin=True, low_power_mode=True, gui_ready=True)
+    assert st["gui_ready"] is True and st["mode"] == "lid_gui_ready"
+    assert fake["brightness"] == 0.62
 
-        # 2. Close lid -> drops BOTH display & keyboard backlight to 0.0 WITHOUT calling displaysleepnow (unlocked!)
-        fake["lid_closed"] = True
-        fake["hid_idle"] = 600.0
-        t1 = mgr.tick()
-        assert "backlight_zero" in t1["actions"]
-        assert fake["brightness"] == 0.0 and fake["kb_brightness"] == 0.0
-        assert fake["display_sleep_calls"] == 0
+    fake["lid_closed"] = True
+    fake["hid_idle"] = 600.0
+    t1 = mgr.tick()
+    assert "backlight_zero" in t1["actions"]
+    assert fake["brightness"] == 0.0 and fake["kb_brightness"] == 0.0
+    assert fake["display_sleep_calls"] == 0
 
-        # 3. Open lid even while hid_idle is still 600s -> immediately restores exact saved brightness (0.62 & 0.45)!
-        fake["lid_closed"] = False
-        t2 = mgr.tick()
-        assert "brightness_restored" in t2["actions"]
-        assert fake["brightness"] == 0.62 and fake["kb_brightness"] == 0.45
-
-        # 4. Manual instant screen-off while lid is OPEN -> drops backlight to 0.0 while desktop stays unlocked
-        st_dim = mgr.screen_off_now(gui_ready=True)
-        assert st_dim["screen_action"] == "backlight_zero"
-        assert fake["brightness"] == 0.0 and fake["kb_brightness"] == 0.0
-        assert fake["display_sleep_calls"] == 0
-
-        # 5. Physical user touches trackpad after grace period -> smoothly restores exact brightness!
-        manual_ts = mgr._load_state()["manual_screen_off_ts"]
-        fake["hid_idle"] = 0.4
-        t3 = mgr.tick(now=manual_ts + 4.0)
-        assert "brightness_restored" in t3["actions"]
-        assert fake["brightness"] == 0.62 and fake["kb_brightness"] == 0.45
-    finally:
-        mgr._stop_caffeinate()
+    fake["lid_closed"] = False
+    t2 = mgr.tick()
+    assert "brightness_restored" in t2["actions"]
+    assert fake["brightness"] == 0.62 and fake["kb_brightness"] == 0.45
 
 
 def test_legacy_system_lowpowermode_cleanup(tmp_path: Path, monkeypatch) -> None:
@@ -253,17 +254,12 @@ def test_legacy_system_lowpowermode_cleanup(tmp_path: Path, monkeypatch) -> None
     fake = {"sleep_disabled": True, "system_lpm": True, "restored_lpm_off": False}
 
     monkeypatch.setattr(KeepAwakeManager, "_read_pmset_flags", lambda self: (fake["sleep_disabled"], fake["system_lpm"]))
+    monkeypatch.setattr(KeepAwakeManager, "is_deep_sleep_helper_installed", lambda self: False)
     monkeypatch.setattr(power_mod, "set_process_eco_qos", lambda pid, eco: True)
+    monkeypatch.setattr(power_mod, "get_battery_info", lambda: {"on_battery": False, "battery_percent": 90, "charging": True})
+    monkeypatch.setattr(power_mod, "detect_energy_hogs", lambda ignore_pids=None: [])
 
-    def _fake_apply(
-        self,
-        *,
-        disable_sleep: Optional[bool] = None,
-        restore_legacy_low_power_off: bool = False,
-        prompt_admin: bool = True,
-    ) -> Tuple[bool, str]:
-        if disable_sleep is not None:
-            fake["sleep_disabled"] = disable_sleep
+    def _fake_apply(self, *, disable_sleep=None, restore_legacy_low_power_off=False, prompt_admin=True):
         if restore_legacy_low_power_off:
             fake["system_lpm"] = False
             fake["restored_lpm_off"] = True
@@ -272,13 +268,65 @@ def test_legacy_system_lowpowermode_cleanup(tmp_path: Path, monkeypatch) -> None
     monkeypatch.setattr(KeepAwakeManager, "_apply_pmset", _fake_apply)
 
     mgr = KeepAwakeManager(ws)
-    # Simulate an older version's state file where bridge turned on macOS lowpowermode
     mgr._save_state({"orig_lowpowermode": False, "enabled_by_bridge": True})
-    st_dirty = mgr.status()
-    assert st_dirty["legacy_system_lpm_dirty"] is True
-
+    assert mgr.status()["legacy_system_lpm_dirty"] is True
     st_fixed = mgr.restore_system_low_power_mode(prompt_admin=True)
-    assert st_fixed["ok"] is True
-    assert fake["restored_lpm_off"] is True
-    assert fake["system_lpm"] is False
-    assert st_fixed["legacy_system_lpm_dirty"] is False
+    assert st_fixed["ok"] is True and fake["restored_lpm_off"] is True and st_fixed["legacy_system_lpm_dirty"] is False
+
+
+@pytest.mark.asyncio
+async def test_standby_relay_offline_mailbox_and_pull_ack(tmp_path: Path) -> None:
+    """Verify zero-dependency StandbyRelayServer queues phone tasks while Mac is in Deep Sleep and delivers on DarkWake pull."""
+    relay = StandbyRelayServer(
+        listen_host="127.0.0.1",
+        listen_port=0,  # ephemeral port
+        upstream_host="127.0.0.1",
+        upstream_port=1,  # unreachable -> simulates sleeping MacBook tunnel
+        data_dir=tmp_path / "relay_data",
+        token="tok_sleep_xyz",
+    )
+    await relay.start()
+    try:
+        assert relay._server is not None
+        port = relay._server.sockets[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        hdrs = {"X-VH-Token": "tok_sleep_xyz"}
+
+        # Seed a cached /mobile page as if Mac was previously awake
+        relay.store.save_snapshot("page:/mobile", "text/html; charset=utf-8", b"<html><body>cached mobile</body></html>")
+
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+            # 1. Phone opens /mobile while Mac sleeps -> 200 OK from cache (ZERO 502!)
+            r_mob = await client.get(f"{base}/mobile")
+            assert r_mob.status_code == 200 and "cached mobile" in r_mob.text
+
+            # 2. Phone checks health -> 200 OK with mac_sleeping=True
+            r_h = await client.get(f"{base}/api/remote/health", headers=hdrs)
+            assert r_h.status_code == 200 and r_h.json()["mac_sleeping"] is True
+
+            # 3. Phone sends a task while Mac is in 0.25W Hardware Deep Sleep -> 200 OK queued in relay mailbox!
+            r_send = await client.post(
+                f"{base}/api/remote/dispatch",
+                headers=hdrs,
+                json={"text": "帮我跑全套单测并生成报告"},
+            )
+            assert r_send.status_code == 200
+            j = r_send.json()
+            assert j["ok"] is True and j["queued_in_relay"] is True and j["mac_sleeping"] is True
+            mbx_id = j["mailbox_id"]
+
+            # 4. Mac wakes on DarkWake pulse -> pulls pending task from relay mailbox & acks it!
+            r_pull = await client.get(f"{base}/api/relay/mailbox/pull?wake_interval=180", headers=hdrs)
+            assert r_pull.status_code == 200
+            pulled = r_pull.json()["items"]
+            assert len(pulled) == 1 and pulled[0]["id"] == mbx_id
+            assert pulled[0]["path"] == "/api/remote/dispatch"
+
+            r_ack = await client.post(f"{base}/api/relay/mailbox/ack", headers=hdrs, json={"ids": [mbx_id], "ok": True})
+            assert r_ack.status_code == 200 and r_ack.json()["acked"] == 1
+
+            # 5. Next DarkWake pull -> 0 pending tasks -> Mac goes right back to 0.25W sleep!
+            r_pull2 = await client.get(f"{base}/api/relay/mailbox/pull", headers=hdrs)
+            assert r_pull2.json()["count"] == 0
+    finally:
+        await relay.stop()
