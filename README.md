@@ -111,11 +111,20 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
   --port 8787 \
   --sandbox "$HOME/Antigravity-Phone-Sandbox"
 
-# （可选）在自有云服务器上零依赖启动休眠信箱中继（纯 Python 3 标准库，无需 pip install）
-# MacBook 真·深度休眠期间继续秒开手机页并暂存任务，待 Mac 呼吸唤醒自动全速执行
+# （可选）在自有云服务器上零依赖启动「单进程多租户」休眠信箱中继（纯 Python 3 标准库，~14MB 内存可承载 500–1,000+ 用户）
+# MacBook 真·深度休眠期间继续秒开手机页并按 Token 隔离暂存任务，带单租户/全局磁盘配额与 24h 自动 GC
 python3 src/ag_phone_bridge/remote/relay.py \
   --listen 127.0.0.1:18788 \
-  --upstream 127.0.0.1:18787
+  --upstream 127.0.0.1:18787 \
+  --max-tenant-mb 50 \
+  --max-total-mb 20480 \
+  --blob-ttl-hours 24
+
+# 多用户动态开户（通过管理员 Token 调用 /api/relay/admin/tenants）
+curl -X POST http://127.0.0.1:18788/api/relay/admin/tenants \
+  -H "X-Relay-Admin-Token: <admin_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"tenant_id":"user_a","token":"<user_a_token>","upstream_port":18789,"quota_mb":50}'
 ```
 
 > **多台电脑同时使用**：每台电脑各自运行上述命令并生成独立二维码；在手机网页顶部 **「执行电脑」→ `+ 添加电脑`** 中粘贴其他电脑的「复制链接」即可备注保存，在同一页面内随时切换多台电脑。

@@ -74,11 +74,15 @@ def main(argv: list[str] | None = None) -> int:
     p_insp.add_argument("--log-filter", default="")
     p_insp.add_argument("--serial", default=None)
 
-    p_relay = sub.add_parser("relay", help="Start zero-dependency Standby Mailbox Relay for sleeping MacBooks")
+    p_relay = sub.add_parser("relay", help="Start zero-dependency single-process Multi-Tenant Standby Mailbox Relay")
     p_relay.add_argument("--listen", default="127.0.0.1:18788", help="Listen host:port (default 127.0.0.1:18788)")
-    p_relay.add_argument("--upstream", default="127.0.0.1:18787", help="Upstream Mac tunnel host:port (default 127.0.0.1:18787)")
+    p_relay.add_argument("--upstream", default="127.0.0.1:18787", help="Default upstream Mac tunnel host:port")
     p_relay.add_argument("--data-dir", type=Path, default=Path.home() / ".ag_phone_relay")
-    p_relay.add_argument("--token", default="", help="Optional fixed pairing token")
+    p_relay.add_argument("--token", default="", help="Optional default tenant pairing token")
+    p_relay.add_argument("--admin-token", default="", help="Admin token for /api/relay/admin/tenants provisioning API")
+    p_relay.add_argument("--max-tenant-mb", type=int, default=50, help="Per-tenant pending blob quota in MB (default 50)")
+    p_relay.add_argument("--max-total-mb", type=int, default=20480, help="Global disk quota in MB (default 20480)")
+    p_relay.add_argument("--blob-ttl-hours", type=float, default=24.0, help="Auto-GC TTL for unpulled blobs in hours (default 24)")
 
     p_awake = sub.add_parser("keep-awake", help="Control MacBook true hardware Deep Sleep + on-demand wake")
     p_awake.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "sleep-now"])
@@ -212,9 +216,17 @@ def main(argv: list[str] | None = None) -> int:
             args.upstream,
             "--data-dir",
             str(args.data_dir),
+            "--max-tenant-mb",
+            str(args.max_tenant_mb),
+            "--max-total-mb",
+            str(args.max_total_mb),
+            "--blob-ttl-hours",
+            str(args.blob_ttl_hours),
         ]
         if args.token:
             relay_args.extend(["--token", args.token])
+        if args.admin_token:
+            relay_args.extend(["--admin-token", args.admin_token])
         relay_main(relay_args)
         return 0
 

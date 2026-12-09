@@ -330,3 +330,105 @@ async def test_standby_relay_offline_mailbox_and_pull_ack(tmp_path: Path) -> Non
             assert r_pull2.json()["count"] == 0
     finally:
         await relay.stop()
+
+
+@pytest.mark.asyncio
+async def test_standby_relay_multi_tenant_isolation_quotas_and_gc(tmp_path: Path) -> None:
+    """Verify ONE single-process relay isolates multiple tenants strictly, enforces disk quotas, and runs TTL GC."""
+    relay = StandbyRelayServer(
+        listen_host="127.0.0.1",
+        listen_port=0,
+        upstream_host="127.0.0.1",
+        upstream_port=1,
+        data_dir=tmp_path / "mt_relay",
+        admin_token="adm_secret_999",
+        max_tenant_mb=1,  # 1 MB per tenant quota for deterministic testing
+        max_total_mb=10,
+        blob_ttl_hours=0.1,
+    )
+    await relay.start()
+    try:
+        assert relay._server is not None
+        port = relay._server.sockets[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        adm_hdrs = {"X-Relay-Admin-Token": "adm_secret_999"}
+
+        # Seed shared static /mobile HTML ONCE across all tenants
+        relay.registry.save_shared_page("page:/mobile", "text/html; charset=utf-8", b"<html>shared mobile ui</html>")
+
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+            # 1. Admin API requires admin token
+            assert (await client.get(f"{base}/api/relay/admin/tenants")).status_code == 401
+
+            # 2. Dynamically register two isolated tenants (Alice & Bob) inside the SAME process
+            r_a = await client.post(
+                f"{base}/api/relay/admin/tenants",
+                headers=adm_hdrs,
+                json={"tenant_id": "alice", "token": "tok_alice_111111", "upstream_port": 18791, "quota_mb": 1},
+            )
+            r_b = await client.post(
+                f"{base}/api/relay/admin/tenants",
+                headers=adm_hdrs,
+                json={"tenant_id": "bob", "token": "tok_bob_222222", "upstream_port": 18792, "quota_mb": 1},
+            )
+            assert r_a.status_code == 200 and r_b.status_code == 200
+
+            # Seed Alice-only snapshot -> Bob MUST NOT see it!
+            relay.registry.get_store("alice").save_snapshot(
+                "api:/api/remote/conversations",
+                "application/json",
+                json.dumps({"ok": True, "conversations": [{"id": "alice_secret_conv"}]}).encode("utf-8"),
+            )
+
+            # 3. Both share /mobile shell, but API requests & mailbox queues are 100% isolated by token
+            assert (await client.get(f"{base}/mobile")).status_code == 200
+            r_ca = await client.get(f"{base}/api/remote/conversations", headers={"X-VH-Token": "tok_alice_111111"})
+            assert r_ca.status_code == 200 and r_ca.json()["conversations"][0]["id"] == "alice_secret_conv"
+            r_cb = await client.get(f"{base}/api/remote/conversations", headers={"X-VH-Token": "tok_bob_222222"})
+            assert r_cb.status_code == 503  # Bob has no snapshot of his own -> ZERO leak of Alice's data!
+
+            # 4. Alice enqueues a task; Bob pulls -> 0 items! Alice pulls -> gets her exact task!
+            r_qa = await client.post(
+                f"{base}/api/remote/dispatch",
+                headers={"X-VH-Token": "tok_alice_111111"},
+                json={"text": "Alice private task"},
+            )
+            assert r_qa.status_code == 200 and r_qa.json()["tenant_id"] == "alice"
+
+            r_pb = await client.get(f"{base}/api/relay/mailbox/pull", headers={"X-VH-Token": "tok_bob_222222"})
+            assert r_pb.status_code == 200 and r_pb.json()["count"] == 0
+
+            r_pa = await client.get(f"{base}/api/relay/mailbox/pull", headers={"X-VH-Token": "tok_alice_111111"})
+            assert r_pa.status_code == 200 and r_pa.json()["count"] == 1
+            assert r_pa.json()["tenant_id"] == "alice"
+
+            # 5. Per-tenant 1MB disk quota enforcement -> >1MB payload returns 507 Insufficient Storage
+            big_payload = json.dumps({"text": "X" * (1_100_000)})
+            r_over = await client.post(
+                f"{base}/api/remote/dispatch",
+                headers={"X-VH-Token": "tok_bob_222222", "Content-Type": "application/json"},
+                content=big_payload.encode("utf-8"),
+            )
+            assert r_over.status_code == 507
+
+            # 6. TTL GC reclaims expired blobs cleanly
+            r_qb = await client.post(
+                f"{base}/api/remote/dispatch",
+                headers={"X-VH-Token": "tok_bob_222222"},
+                json={"text": "Bob temporary payload"},
+            )
+            assert r_qb.status_code == 200
+            bob_store = relay.registry.get_store("bob")
+            assert bob_store.current_blob_bytes() > 0
+            gc_res = relay.registry.gc_all(now=1e12)  # far future -> expires all unpulled blobs
+            assert gc_res["blobs_removed"] >= 1
+            assert bob_store.current_blob_bytes() == 0
+
+            # 7. Admin lists & deletes tenant cleanly
+            r_ls = await client.get(f"{base}/api/relay/admin/tenants", headers=adm_hdrs)
+            assert r_ls.status_code == 200 and r_ls.json()["tenant_count"] >= 2
+            r_del = await client.delete(f"{base}/api/relay/admin/tenants/bob", headers=adm_hdrs)
+            assert r_del.status_code == 200 and r_del.json()["ok"] is True
+            assert (await client.get(f"{base}/api/relay/status", headers={"X-VH-Token": "tok_bob_222222"})).status_code == 401
+    finally:
+        await relay.stop()
