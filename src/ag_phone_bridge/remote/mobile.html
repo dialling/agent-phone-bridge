@@ -481,6 +481,7 @@
           </div>
           <button type="button" class="sm" onclick="loadConversations(true, true)">刷新</button>
         </div>
+        <div id="conv-warn-banner" class="wx-banner" hidden style="border-radius:8px;margin-bottom:8px"></div>
         <div id="conv-list" class="conv-list">
           <p class="muted" style="padding:14px 0">正在加载电脑上的对话…</p>
         </div>
@@ -1629,6 +1630,16 @@
         const newEtag = res.headers.get('ETag');
         if (newEtag) convsEtag = newEtag;
         const data = await res.json();
+        const warnEl = document.getElementById('conv-warn-banner');
+        if (warnEl) {
+          if (data.antigravity_error) {
+            warnEl.hidden = false;
+            warnEl.textContent = data.antigravity_error;
+          } else {
+            warnEl.hidden = true;
+            warnEl.textContent = '';
+          }
+        }
         convItems = Array.isArray(data.conversations) ? data.conversations : [];
         convGroups = Array.isArray(data.groups) ? data.groups : [];
         saveSwr('convs', { conversations: convItems, groups: convGroups, running_count: data.running_count || 0 });

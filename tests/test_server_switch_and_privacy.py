@@ -107,3 +107,48 @@ def test_server_mode_switching_and_zero_data_privacy_api(tmp_path: Path) -> None
     # 9. MCP server exposes `app_set_server_config`
     mcp = create_mcp_server(default_workspace_root=ws)
     assert "app_set_server_config" in {t.name for t in mcp._tool_manager.list_tools()}
+
+
+def test_antigravity_stale_port_falls_back_to_snapshot_with_warning(tmp_path: Path) -> None:
+    import asyncio
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    sb = tmp_path / "sb"
+    sb.mkdir()
+
+    class _FlakyAG(AntigravityClient):
+        def __init__(self) -> None:
+            super().__init__(ls_address="localhost:59999", csrf_token="tok")
+            self.fail = False
+
+        async def list_conversations(self, **kwargs):  # type: ignore[override]
+            if self.fail:
+                raise ConnectionRefusedError("stale port")
+            return [
+                {
+                    "id": "conv_snap_1",
+                    "metadata": {"projectId": "outside-of-project"},
+                    "annotations": {"title": "关键架构对话"},
+                    "state": {"runState": "RUN_STATE_RUNNING", "updateTime": "2026-12-09T12:00:00Z"},
+                }
+            ]
+
+    ag = _FlakyAG()
+    bridge = RemoteAntigravityBridge(workspace_root=ws, ag_client=ag, pairing_token="tok_snap", sandbox_root=sb)
+
+    # First call succeeds and persists snapshot
+    res1 = asyncio.run(bridge.list_live_conversations(fresh=True))
+    assert res1["total"] == 1
+    assert res1["antigravity_reachable"] is True
+    assert res1["antigravity_error"] == ""
+
+    # Antigravity restarts on a new port -> old port refuses connection -> snapshot keeps list intact + emits clear warning!
+    ag.fail = True
+    res2 = asyncio.run(bridge.list_live_conversations(fresh=True))
+    assert res2["total"] == 1
+    assert res2["conversations"][0]["title"] == "关键架构对话"
+    assert res2["conversations"][0]["stale"] is True
+    assert res2["antigravity_reachable"] is False
+    assert "端口" in res2["antigravity_error"]
+

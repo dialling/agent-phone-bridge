@@ -1,0 +1,18 @@
+{
+  "ag-phone-env-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/sync-ag-env",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/sync-ag-env",
+        "timeout": 5
+      }
+    ]
+  }
+}

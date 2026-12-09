@@ -128,6 +128,12 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
     if default_workspace_root is not None:
         os.environ.setdefault("AG_PHONE_WORKSPACE_ROOT", str(default_workspace_root.resolve()))
 
+    # Immediately sync live Antigravity LS port/CSRF into `.harness/remote_bridge.json` on MCP startup
+    try:
+        _read_pairing_config_fast(_resolve_workspace(None))
+    except Exception:
+        pass
+
     phone = USBPhoneBridge()
     stream_mgr_holder: Dict[str, Any] = {"mgr": None}
 

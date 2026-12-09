@@ -387,6 +387,9 @@ class RemoteAntigravityBridge:
         self.jobs_path = self.state_dir / "remote_jobs.json"
         self.reply_queue_path = self.state_dir / "in_session_replies.json"
         self.aux_panes_path = self.state_dir / "aux_panes.json"
+        self.ag_convs_snapshot_path = self.state_dir / "ag_convs_snapshot.json"
+        self._ag_reachable: Optional[bool] = None
+        self._ag_last_error: str = ""
         self._job_reply_locks: Dict[str, Any] = {}
         self._proj_maps_cache: Optional[Tuple[float, Dict[str, str], Dict[str, str]]] = None
         self._conv_list_cache: Dict[Tuple[int, bool], Tuple[float, Dict[str, Any]]] = {}
@@ -1523,6 +1526,7 @@ class RemoteAntigravityBridge:
 
         items: List[Dict[str, Any]] = []
         seen_ag_ids: set[str] = set()
+        ag_items: List[Dict[str, Any]] = []
 
         if self.ag_client.is_configured or self.ag_client._reload_from_config():
             try:
@@ -1531,6 +1535,8 @@ class RemoteAntigravityBridge:
                     include_archived=include_archived,
                     all_projects=True,
                 )
+                self._ag_reachable = True
+                self._ag_last_error = ""
                 for c in convs:
                     cid = str(c.get("id") or "").strip()
                     if not cid:
@@ -1551,33 +1557,58 @@ class RemoteAntigravityBridge:
                         folder_key = f"proj:{pid}"
                         folder_name = proj_names.get(pid) or f"项目 {pid[:8]}"
                         folder_path = proj_paths.get(pid, "")
-                    items.append(
-                        {
-                            "id": cid,
-                            "kind": "antigravity",
-                            "harness": "antigravity",
-                            "harness_name": "Antigravity",
-                            "title": title,
-                            "summary": str(st.get("summary") or ""),
-                            "run_state": run_state,
-                            "running": run_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"},
-                            "project_id": pid,
-                            "project_name": folder_name,
-                            "folder_key": folder_key,
-                            "folder_name": folder_name,
-                            "folder_path": folder_path,
-                            "pinned": bool(ann.get("pinned")),
-                            "starred": bool(ann.get("starred")),
-                            "archived": bool(ann.get("archived")),
-                            "tags": list(ann.get("tags") or meta.get("tags") or []),
-                            "updated_at": updated_at,
-                            "can_annotate": True,
-                            "pane_connected": cid in connected_convs,
-                            "pending_count": pending_by_conv.get(cid, 0),
-                        }
-                    )
+                    ag_entry = {
+                        "id": cid,
+                        "kind": "antigravity",
+                        "harness": "antigravity",
+                        "harness_name": "Antigravity",
+                        "title": title,
+                        "summary": str(st.get("summary") or ""),
+                        "run_state": run_state,
+                        "running": run_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"},
+                        "project_id": pid,
+                        "project_name": folder_name,
+                        "folder_key": folder_key,
+                        "folder_name": folder_name,
+                        "folder_path": folder_path,
+                        "pinned": bool(ann.get("pinned")),
+                        "starred": bool(ann.get("starred")),
+                        "archived": bool(ann.get("archived")),
+                        "tags": list(ann.get("tags") or meta.get("tags") or []),
+                        "updated_at": updated_at,
+                        "can_annotate": True,
+                        "pane_connected": cid in connected_convs,
+                        "pending_count": pending_by_conv.get(cid, 0),
+                    }
+                    ag_items.append(ag_entry)
+                    items.append(ag_entry)
+                if not include_archived and brain_root is None and ag_items:
+                    try:
+                        self._atomic_write_json(self.ag_convs_snapshot_path, ag_items[:80])
+                    except Exception:
+                        pass
             except Exception:
-                pass
+                self._ag_reachable = False
+                self._ag_last_error = (
+                    f"本地 Antigravity 端口（{self.ag_client.ls_address}）暂不可达，可能已重启换端口；"
+                    "以下先展示最近缓存对话，电脑端 Antigravity 任意对话活动后将自动恢复实时同步。"
+                )
+                cached_snap = self._load_json_safe(self.ag_convs_snapshot_path, [])
+                if isinstance(cached_snap, list):
+                    for snap_it in cached_snap:
+                        if not isinstance(snap_it, dict):
+                            continue
+                        scid = str(snap_it.get("id") or "").strip()
+                        if not scid or scid in seen_ag_ids:
+                            continue
+                        seen_ag_ids.add(scid)
+                        copy_it = dict(snap_it)
+                        copy_it["running"] = False
+                        copy_it["run_state"] = "RUN_STATE_IDLE"
+                        copy_it["stale"] = True
+                        copy_it["pane_connected"] = scid in connected_convs
+                        copy_it["pending_count"] = pending_by_conv.get(scid, 0)
+                        items.append(copy_it)
 
         # Include non-Antigravity CLI/API harness jobs
         for j in sorted(self._jobs.values(), key=lambda x: x.updated_at or x.created_at, reverse=True)[:limit]:
@@ -1659,6 +1690,8 @@ class RemoteAntigravityBridge:
             "groups": groups,
             "running_count": running_count,
             "total": len(sliced),
+            "antigravity_reachable": self._ag_reachable is not False,
+            "antigravity_error": self._ag_last_error,
         }
         for it in sliced:
             if it.get("kind") == "antigravity":
