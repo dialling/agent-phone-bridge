@@ -1,13 +1,13 @@
 # 万物协同（Agent Phone Bridge）
 
 > 将你的手机（iPhone / Android）、多台电脑与本机运行的任意 **AgentHarness** 无缝打通的开源协同中枢（原名 `antigravity-phone-bridge`）。  
-> 支持 **离机手机遥控（下拉控制中心一键秒开） + 进行中原会话直发排队/传图 + Type-C 实时连贯视频流与系统内存深度读取 + MacBook 自研息屏低能耗引擎（不改系统低电量模式，工作不停） + 跨 Agent 一字不差交接与代码委派**。  
+> 支持 **离机手机遥控（下拉控制中心一键秒开 + 仿微信聊天界面 + 0ms 秒开/SSE 实时推送） + 进行中原会话直发排队/传图 + Type-C 实时连贯视频流与系统内存深度读取 + MacBook 真·硬件深度休眠按需唤醒（~91% 原待机时长 + 云端休眠信箱，不改系统低电量模式） + 跨 Agent 一字不差交接与代码委派**。  
 > 原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Cursor、DeepSeek API** 及自定义 CLI / MCP Agent。
 
 ## 核心能力
 
 1. **离机手机远程遥控（多电脑 · 多引擎）**
-   - **扫码直达纯净手机网页控制台（`/mobile`）**：手机相机或微信扫码即开，提供 **「新建任务」** 与 **「进行中对话」** 双标签切换——主界面纯净下达指令与传图（端侧自动压缩至 ~150 KB，毫秒级秒达电脑），点 **「进行中对话」** 可实时查看电脑上所有正在工作的对话与工具进展，直接 **回复 / 修改方向（续聊）**、**一键跨引擎无损交接（`⇄ 交接引擎`）**、重命名、置顶或归档。
+   - **扫码直达仿微信极速手机网页控制台（`/mobile`）**：手机相机或微信扫码即开，提供 **「新建任务」** 与 **「进行中对话」** 双标签切换——全屏暗黑仿微信聊天界面（头像 + 紧凑尖角绿/灰气泡 + Markdown 渲染 + `+` 附件抽屉），`localStorage` SWR **0ms 秒开** + **0ms 乐观发消息** + **GZip / ETag 304 / SSE 实时推送** + 侧栏 **35ms 长轮询原位直发排队**，支持传图压缩（6MB 压至 ~150KB）、**一键跨引擎无损交接（`⇄ 交接引擎`）**、重命名、置顶或归档。
    - **多台电脑自由切换**：顶部 **「执行电脑」** 支持添加并切换多台 Mac / 电脑（`+ 添加电脑` 粘贴对应配对链接即可，支持 CORS 跨机调度与独立 Token）。
    - **9 大执行引擎与完整控制项**：手机端直接选择 **执行引擎（AgentHarness）**、**工作文件夹（独立沙盘 / 新建目录 / 电脑已有项目）**、**模型类型**（如 `Gemini 4 Neon/Carbon/Hydrogen`、`DeepSeek Reasoner/Chat`、`WorkBuddy Deep/Primary/Balanced/Fast`、`GPT-5.4` 等）、**思考强度** 与 **安全限制**。
    - **顶部直达 iPhone / Android 快捷工具**：点击网页顶部 **`iPhone`** 直达 5 个 Apple 官方签名快捷指令安装页（**「打开万物协同」下拉控制中心秒开按钮**、轻点背面截屏 OCR、Siri 语音指挥、微信共享传文件、蓝牙耳机查进度）；点击 **`Android`** 直达开源 HTTP Shortcuts 一键导入包、Termux 命令行脚本与免 App 桌面 PWA。
@@ -36,9 +36,9 @@
   ├── 顶部 iPhone  -> /shortcuts（5 个 Apple 官方签名快捷指令：下拉屏秒开 / 轻点背面截屏 / Siri / 分享 / 查进度）
   ├── 顶部 Android -> /android（HTTP Shortcuts JSON / Termux 命令行脚本 / PWA 桌面应用）
   └── 可选 Telegram Bot（5G 免穿透）
-        │  LAN / 自有 HTTPS 反代 / Tailscale + Bearer Token (CORS 多机互通)
+        │  LAN / 自有 HTTPS 反代 + 零依赖云端休眠信箱 (`agent-phone relay`) + Bearer Token (CORS 多机互通)
         ▼
-  agent-phone remote (FastAPI Gateway, :8787) + KeepAwakeManager (自研熄屏/零背光 + E-Core节能核待机 + 降频轮询，不改系统低电量模式)
+  agent-phone remote (FastAPI Gateway, :8787, GZip/ETag/SSE) + KeepAwakeManager (~0.25W 真·硬件深度休眠 + DarkWake 呼吸按需唤醒，~91% 原待机时长)
         ├── 独立沙盘目录 (~/Antigravity-Phone-Sandbox/) 或电脑已有项目目录（白名单校验）
         ├── 手机图片/文件 SHA-256 落盘 inbound/（截图自动离线 Apple Vision OCR）
         ├── CrossAgentCoordinator（跨 Agent 协作引擎：100% 逐字无损交接包 + 主控代码委派）
@@ -101,14 +101,21 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
 
 ### 3. 启动远程服务并扫码配对
 
-- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **万物协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；合盖/息屏挂机可直接在面板顶部点开启 **「息屏不关机」** 或 **「立即息屏」**（软件自研熄屏 + 节能核待机 + 降频轮询，不开启系统低电量模式，收到任务自动全速运行；放入密闭电脑包前请务必关闭防发热）。
-- **命令行启动**：
+- **图形化一键启动（推荐）**：打开 Antigravity 左侧 **万物协同 → 手机配对**，若显示「远程服务未启动」，直接点 **`一键启动服务`**，随后用手机扫描二维码即可直达 **手机网页控制台**（也可点 **保存二维码** / **复制二维码**）；合盖省电待机直接点面板顶部 **「开启」**（完成一次 Touch ID 授权后，电池空闲自动进入 ~0.25W 真·硬件深度休眠，约 **91% 原待机时长**，收到任务自动全速唤醒执行，插电保持 0 秒响应；放入密闭电脑包前请务必关闭防发热）。
+- **命令行启动（含可选云端休眠信箱中继）**：
 
 ```bash
+# 本机启动多引擎远程网关
 .venv/bin/agent-phone remote \
   --host 0.0.0.0 \
   --port 8787 \
   --sandbox "$HOME/Antigravity-Phone-Sandbox"
+
+# （可选）在自有云服务器上零依赖启动休眠信箱中继（纯 Python 3 标准库，无需 pip install）
+# MacBook 真·深度休眠期间继续秒开手机页并暂存任务，待 Mac 呼吸唤醒自动全速执行
+python3 src/ag_phone_bridge/remote/relay.py \
+  --listen 127.0.0.1:18788 \
+  --upstream 127.0.0.1:18787
 ```
 
 > **多台电脑同时使用**：每台电脑各自运行上述命令并生成独立二维码；在手机网页顶部 **「执行电脑」→ `+ 添加电脑`** 中粘贴其他电脑的「复制链接」即可备注保存，在同一页面内随时切换多台电脑。
