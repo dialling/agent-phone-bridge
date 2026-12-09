@@ -129,6 +129,8 @@ def test_true_hardware_deep_sleep_on_battery_darkwake_and_demand_wake(tmp_path: 
     assert st1["system_low_power_mode"] is False
     assert st1["caffeinate_running"] is False  # Zero idle caffeinate!
     assert st1["estimated_standby_ratio"] >= 0.85
+    assert st1["darkwake_armed"] is True  # Hardware RTC DarkWake MUST be pre-armed BEFORE lid-close!
+    assert fake["scheduled_wakes"][-1] == 180
 
     # 2. Close lid on battery -> after brief idle (20s), schedules DarkWake (+180s) & calls `pmset sleepnow`!
     fake["lid_closed"] = True
@@ -148,6 +150,15 @@ def test_true_hardware_deep_sleep_on_battery_darkwake_and_demand_wake(tmp_path: 
     assert fake["system_sleep_calls"] == 2
     assert fake["scheduled_wakes"][-1] == 180
 
+    # 3b. Physical lid-close sleep (even if `in_deep_sleep` wasn't set by software) STILL re-arms DarkWake on wake!
+    st_raw = mgr._load_state()
+    st_raw["in_deep_sleep"] = False
+    st_raw["manual_deep_sleep"] = False
+    mgr._save_state(st_raw)
+    w_phys = mgr.on_system_wake_check(has_pending_work=False, now=1250.0)
+    assert w_phys["action"] == "returned_to_deep_sleep"
+    assert fake["scheduled_wakes"][-1] == 180
+
     # 4. DarkWake fires & a phone task arrived -> IMMEDIATELY exits sleep, sets disablesleep=1 + full caffeinate + P-core QoS!
     w_work = mgr.on_system_wake_check(has_pending_work=True, now=1385.0)
     assert w_work["action"] == "woke_for_work"
@@ -164,10 +175,15 @@ def test_true_hardware_deep_sleep_on_battery_darkwake_and_demand_wake(tmp_path: 
     assert "entered_deep_sleep" in t_back["actions"]
     assert fake["sleep_disabled"] is False
     assert fake["caff_running"] is False
-    assert fake["system_sleep_calls"] == 3
+    assert fake["system_sleep_calls"] == 4
 
-    # 6. Battery Guard: even if user switches to `instant` mode on battery, <=25% battery forces deep sleep!
-    mgr.set_eco_mode(True, standby_mode="instant")
+    # 6. Switching to `instant` mode MUST immediately set SleepDisabled=1 + caffeinate (keeps Wi-Fi & music alive on lid-close!)
+    st_inst = mgr.set_eco_mode(True, standby_mode="instant")
+    assert st_inst["standby_mode"] == "instant"
+    assert fake["sleep_disabled"] is True
+    assert st_inst["disablesleep_active"] is True
+    assert fake["caff_running"] is True
+    # Battery Guard: even in `instant` mode on battery, <=25% battery forces deep sleep!
     fake["battery_percent"] = 22
     t_guard = mgr.tick(now=last_ts + 60.0)
     assert "battery_guard_deep_sleep" in t_guard["actions"]

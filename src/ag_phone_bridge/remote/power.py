@@ -927,6 +927,8 @@ class KeepAwakeManager:
             if self.is_deep_sleep_helper_installed():
                 self._run_power_helper("disablesleep-off")
                 scheduled = self._schedule_darkwake(wake_iv)
+                if scheduled:
+                    st_data["last_darkwake_arm_ts"] = now
             elif self._read_sleep_disabled():
                 self._apply_pmset(disable_sleep=False, prompt_admin=False)
             self._save_state(st_data)
@@ -958,11 +960,11 @@ class KeepAwakeManager:
             self._save_state(st_data)
             return {"action": "woke_for_work"}
 
-        # No tasks found on this DarkWake pulse! If lid is closed & on battery (or manual sleep), go RIGHT BACK to sleep!
+        # No tasks found on this DarkWake pulse! If lid is closed (even from physical lid shut!) or manual sleep, re-arm & go RIGHT BACK to sleep!
         batt = get_battery_info() if self._is_macos() else {"on_battery": False}
         lid_closed = is_lid_closed() if self._is_macos() else False
         jobs = self._prune_active_jobs(st_data, ts_now)
-        if not jobs and (st_data.get("in_deep_sleep") or st_data.get("manual_deep_sleep")):
+        if not jobs and (lid_closed or st_data.get("in_deep_sleep") or st_data.get("manual_deep_sleep")):
             if lid_closed or (batt.get("on_battery") and st_data.get("manual_deep_sleep")):
                 wake_iv = int(st_data.get("wake_interval_seconds") or self.default_wake_interval_seconds)
                 self.enter_deep_sleep_now(manual=bool(st_data.get("manual_deep_sleep")), wake_interval_seconds=wake_iv)
@@ -1061,14 +1063,42 @@ class KeepAwakeManager:
         if screen_off:
             return self.screen_off_now()
 
+        eff_mode = str(st_data.get("standby_mode") or "deep_sleep")
+        wake_iv = int(st_data.get("wake_interval_seconds") or self.default_wake_interval_seconds)
+        gui_ready = bool(st_data.get("gui_ready", False))
         active_jobs = self._prune_active_jobs(st_data)
+        batt = get_battery_info() if self._is_macos() else {"on_battery": False}
+        on_battery = bool(batt.get("on_battery", False))
+
+        # Apply REAL macOS pmset transitions IMMEDIATELY on mode switch!
+        if self._is_macos() and st_data.get("enabled_by_bridge"):
+            if eff_mode == "instant":
+                st_data["in_deep_sleep"] = False
+                st_data["manual_deep_sleep"] = False
+                self._cancel_darkwake()
+                st_data.pop("last_darkwake_arm_ts", None)
+                self._apply_pmset(disable_sleep=True, prompt_admin=False)
+                self._start_caffeinate(light_only=not bool(active_jobs), keep_gui_unlocked=gui_ready)
+                self._save_state(st_data)
+            else:
+                if on_battery and not active_jobs:
+                    self._stop_caffeinate()
+                    self._apply_pmset(disable_sleep=False, prompt_admin=False)
+                    if self.is_deep_sleep_helper_installed() and self._schedule_darkwake(wake_iv):
+                        st_data["last_darkwake_arm_ts"] = time.time()
+                    self._save_state(st_data)
+                else:
+                    self._apply_pmset(disable_sleep=True, prompt_admin=False)
+
         if not active_jobs:
             self._apply_eco_qos(st_data, eco=True)
         st = self.status()
         if st["standby_mode"] == "deep_sleep":
-            st["message"] = f"已开启真·深度休眠待机（电池空闲进 ~0.25W 真休眠，约原待机 {int(st['estimated_standby_ratio'] * 100)}%，任务到达自动全速唤醒）。"
+            st["message"] = f"已开启真·深度休眠待机（合盖自动进 ~0.25W 真休眠，每 {wake_iv}s 硬件呼吸查收手机任务，约 {int(st['estimated_standby_ratio'] * 100)}% 原续航）。"
+        elif st.get("disablesleep_active"):
+            st["message"] = "已切换为极速合盖模式（合盖不断网、不断音乐、0 秒收消息；电量 ≤25% 自动转真休眠防关机）。"
         else:
-            st["message"] = "已切换为极速秒醒待机（0秒响应；低电量 ≤25% 自动转真·深度休眠防止掉电关机）。"
+            st["message"] = "已切换为极速模式（需点「授权合盖」才能合盖不断网/不断音乐）。"
         return st
 
     def restore_system_low_power_mode(self, prompt_admin: bool = True) -> Dict[str, Any]:
@@ -1245,13 +1275,24 @@ class KeepAwakeManager:
                 if self._apply_eco_qos(st_data, eco=False):
                     actions.append("eco_qos_released")
 
-            # In deep_sleep mode on battery: ensure disablesleep=0 and 0 caffeinate when idle!
+            # In deep_sleep mode on battery: ensure disablesleep=0, 0 caffeinate, AND pre-arm rolling RTC DarkWake BEFORE lid-close!
             if standby_mode == "deep_sleep" and on_battery:
                 if caff_on and self._stop_caffeinate():
                     actions.append("entered_standby")
                 if lid_on and self.is_deep_sleep_helper_installed():
                     if self._run_power_helper("disablesleep-off")[0]:
                         actions.append("released_disablesleep")
+                if self._is_macos() and self.is_deep_sleep_helper_installed():
+                    last_arm = float(st_data.get("last_darkwake_arm_ts") or 0.0)
+                    if (ts_now - last_arm) >= max(45.0, wake_iv * 0.55):
+                        if self._schedule_darkwake(wake_iv):
+                            st_data["last_darkwake_arm_ts"] = ts_now
+                            self._save_state(st_data)
+                            actions.append("darkwake_prearmed")
+            elif standby_mode == "instant" and not battery_guard_triggered and not lid_on and self._is_macos() and self.is_deep_sleep_helper_installed():
+                if self._run_power_helper("disablesleep-on")[0]:
+                    lid_on = True
+                    actions.append("enforced_instant_disablesleep")
             elif lid_on:
                 if gui_ready:
                     if st_data.get("caffeinate_flags") != ["-d", "-i"]:
@@ -1388,6 +1429,12 @@ class KeepAwakeManager:
             "lid_close_awake": lid_on or (enabled and helper_ok),
             "disablesleep_active": lid_on,
             "deep_sleep_helper_installed": helper_ok,
+            "darkwake_armed": bool(
+                helper_ok
+                and standby_mode == "deep_sleep"
+                and float(st_data.get("last_darkwake_arm_ts") or 0.0) > 0.0
+                and (now - float(st_data.get("last_darkwake_arm_ts") or 0.0)) < (wake_iv + 60)
+            ),
             "standby_mode": standby_mode,
             "wake_interval_seconds": wake_iv,
             "estimated_standby_ratio": est_ratio,
@@ -1489,8 +1536,12 @@ class KeepAwakeManager:
 
         active_jobs = self._prune_active_jobs(st_data)
         if eff_mode == "deep_sleep" and on_battery and not active_jobs:
-            # CRITICAL: Zero caffeinate assertions in deep_sleep standby on battery!
+            # CRITICAL: Zero caffeinate assertions in deep_sleep standby on battery + pre-arm RTC DarkWake before lid-close!
             self._stop_caffeinate()
+            if self._is_macos() and self.is_deep_sleep_helper_installed():
+                if self._schedule_darkwake(int(st_data.get("wake_interval_seconds") or self.default_wake_interval_seconds)):
+                    st_data["last_darkwake_arm_ts"] = time.time()
+                    self._save_state(st_data)
         elif lid_now:
             if effective_gui_ready:
                 self._start_caffeinate(light_only=not bool(active_jobs), keep_gui_unlocked=True)

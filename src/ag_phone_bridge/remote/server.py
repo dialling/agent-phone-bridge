@@ -190,7 +190,7 @@ def create_remote_app(
                             break
                 except Exception:
                     if attempt + 1 < retries:
-                        await asyncio.sleep(0.8)
+                        await asyncio.sleep(1.1)
             if not items:
                 return 0
 
@@ -258,7 +258,7 @@ def create_remote_app(
                     # Detect genuine macOS Hardware Sleep -> DarkWake clock jump (> 5s wall drift)!
                     if (wall_dt - mono_dt) > 5.0:
                         try:
-                            replayed = await _pull_and_replay_relay_mailbox(retries=3)
+                            replayed = await _pull_and_replay_relay_mailbox(retries=8)
                             local_pending = bool(remote_bridge.list_pending_replies())
                             await asyncio.to_thread(
                                 power_mgr.on_system_wake_check,
