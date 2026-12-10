@@ -340,7 +340,84 @@ class USBPhoneBridge:
                         hint="请解锁手机并重新插拔 Type-C 数据线。",
                     )
                 )
-        return devices
+        return await self._append_unenabled_usb_android(devices)
+
+    async def _append_unenabled_usb_android(self, existing: List[PhoneDeviceInfo]) -> List[PhoneDeviceInfo]:
+        """Detect physically connected Android phones on macOS USB bus whose USB Debugging (ADB) is still OFF."""
+        import platform as _platform
+
+        if _platform.system() != "Darwin" or type(self)._run_adb is not USBPhoneBridge._run_adb:
+            return existing
+        ioreg = shutil.which("ioreg") or "/usr/sbin/ioreg"
+        if not Path(ioreg).exists():
+            return existing
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ioreg, "-r", "-c", "IOUSBHostDevice", "-l", "-w0",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out_b, _ = await asyncio.wait_for(proc.communicate(), timeout=1.2)
+            text = out_b.decode("utf-8", errors="replace")
+        except Exception:
+            return existing
+
+        android_vids = {
+            0x2717,  # Xiaomi / Redmi / POCO
+            0x18D1,  # Google Pixel
+            0x04E8,  # Samsung
+            0x12D1,  # Huawei / Honor
+            0x22D9,  # OPPO / Realme
+            0x2D95,  # vivo / iQOO
+            0x2A70,  # OnePlus
+            0x2A45,  # Meizu
+            0x2B4C,  # Nubia / RedMagic
+            0x34B7,  # Nothing
+            0x19D2,  # ZTE
+            0x0FCE,  # Sony
+            0x22B8,  # Motorola
+        }
+        seen_serials = {d.serial for d in existing}
+        blocks = re.split(r"\n(?=\s*[|+ ]*\+-o [^\n]+<class IOUSBHostDevice,)", text)
+        out = list(existing)
+        for blk in blocks:
+            if "<class IOUSBHostDevice," not in blk:
+                continue
+            m_vid = re.search(r'"idVendor"\s*=\s*(\d+)', blk)
+            m_prod = re.search(r'"USB Product Name"\s*=\s*"([^"]+)"', blk)
+            m_vend = re.search(r'"USB Vendor Name"\s*=\s*"([^"]+)"', blk)
+            m_ser = re.search(r'"USB Serial Number"\s*=\s*"([^"]+)"', blk)
+            vid = int(m_vid.group(1)) if m_vid else 0
+            prod = (m_prod.group(1) if m_prod else "").strip()
+            vend = (m_vend.group(1) if m_vend else "").strip()
+            ser = (m_ser.group(1) if m_ser else "").strip()
+            has_mtp = ('"kUSBString" = "MTP"' in blk) or ("+-o MTP@" in blk)
+            if not (vid in android_vids or has_mtp):
+                continue
+            if not ser or ser in seen_serials:
+                continue
+            seen_serials.add(ser)
+            label = prod if (prod and vend.lower() in prod.lower()) else f"{vend} {prod}".strip() or f"Android ({ser[:8]})"
+            is_xiaomi = vid == 0x2717 or "xiaomi" in vend.lower() or "redmi" in prod.lower()
+            hint = (
+                "已检测到 USB 数据线连接（当前仅 MTP 模式，未开启 ADB 接口）。"
+                "请在小米/红米手机打开「设置 → 更多设置 → 开发者选项 → 开启『USB 调试』」（等待倒计时点确定），"
+                "并在弹出窗口勾选「一律允许使用这台计算机进行调试」后点刷新。"
+                if is_xiaomi
+                else "已检测到 USB 数据线连接（当前仅 MTP 模式，未开启 ADB 接口）。请在手机「开发者选项」内打开「USB 调试」，并在弹窗点击「允许」后刷新。"
+            )
+            out.append(
+                PhoneDeviceInfo(
+                    serial=ser,
+                    platform="android",
+                    state="usb_debug_off",
+                    model=label,
+                    os_version="Android (未开 USB 调试)",
+                    connection="usb",
+                    hint=hint,
+                )
+            )
+        return out
 
     async def _detect_ios(self) -> List[PhoneDeviceInfo]:
         try:

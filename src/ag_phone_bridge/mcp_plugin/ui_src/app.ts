@@ -705,7 +705,7 @@ function renderAll() {
           <span class="device-name">${escapeHtml(d.model || d.serial)}</span>
           <span class="device-os">${escapeHtml(d.os_version)}</span>
         </div>
-        <span class="badge" data-tone="${d.state === 'ready' ? 'ok' : 'warn'}">${d.state === 'ready' ? '已连接' : escapeHtml(d.state)}</span>
+        <span class="badge" data-tone="${d.state === 'ready' ? 'ok' : 'warn'}">${d.state === 'ready' ? '已连接' : d.state === 'usb_debug_off' ? '待开 USB 调试' : d.state === 'unauthorized' ? '待手机点允许' : escapeHtml(d.state)}</span>
         <p class="device-hint">${escapeHtml(d.hint)}</p>
       </div>`
       )
