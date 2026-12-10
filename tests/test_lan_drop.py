@@ -174,8 +174,33 @@ def test_gateway_landrop_api_mcp_tools_and_panel_ui(tmp_path: Path) -> None:
     for name in ("lan_drop_discover", "lan_drop_send", "lan_drop_inbox", "lan_drop_share_link", "app_landrop_action"):
         assert name in tool_names
 
+    # Direct LocalSend v2 binary upload using `fileToken` (avoids `?token=` collision with relay auth)
+    prep_bin = client.post(
+        "/api/localsend/v2/prepare-upload",
+        headers=hdrs,
+        json={
+            "info": {"alias": "Relay Phone", "version": "2.1", "deviceType": "web", "fingerprint": "web_2", "port": 0, "protocol": "http"},
+            "files": {"f0": {"id": "f0", "fileName": "photo.bin", "size": 9, "fileType": "application/octet-stream"}},
+        },
+    )
+    assert prep_bin.status_code == 200
+    pd_bin = prep_bin.json()
+    up_bin = client.post(
+        f"/api/localsend/v2/upload?sessionId={pd_bin['sessionId']}&fileId=f0&fileToken={pd_bin['files']['f0']}",
+        headers=hdrs,
+        content=b"123456789",
+    )
+    assert up_bin.status_code == 200
+
+    # Relay token extractor prefers X-VH-Token header over query `?token=`
+    from ag_phone_bridge.remote.relay import _extract_token
+
+    assert _extract_token({"x-vh-token": "relay_secret"}, "token=localsend_file_tok") == "relay_secret"
+    assert _extract_token({}, "token=url_tok") == "url_tok"
+
     # Desktop panel.html contains new LAN Drop tab & controls
     panel_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/mcp_plugin/panel.html").read_text(encoding="utf-8")
     assert 'data-tab="landrop"' in panel_html
     assert "局域网快传" in panel_html
     assert "btn-ld-scan" in panel_html
+    assert "btn-ld-qr-toggle" in panel_html

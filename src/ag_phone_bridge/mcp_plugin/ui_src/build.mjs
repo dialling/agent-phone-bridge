@@ -1132,6 +1132,7 @@ const html = `<!doctype html>
           <button id="btn-ld-share-toggle" class="btn-ghost btn-sm">传文件给手机</button>
           <button id="btn-ld-quicksave" class="btn-ghost btn-sm">自动接收：开</button>
           <button id="btn-ld-inbox" class="btn-ghost btn-sm">打开文件夹</button>
+          <button id="btn-ld-qr-toggle" class="btn-ghost btn-sm" hidden>切局域网码</button>
           <button id="btn-ld-copy-web" class="btn-ghost btn-sm">复制链接</button>
         </div>
         <div id="ld-share-box" class="ld-send-box" hidden>

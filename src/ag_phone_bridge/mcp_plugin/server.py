@@ -2179,9 +2179,28 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         else:
             res.setdefault("gateway_offline", False)
             lan_ip = get_lan_ip()
-            http_url = f"http://{lan_ip}:8787/landrop"
-            res["http_web_url"] = http_url
-            res["http_web_qr_svg"] = _get_qr_cached(http_url)
+            lan_url = f"http://{lan_ip}:8787/landrop"
+            res["lan_web_url"] = lan_url
+            res["lan_web_qr_svg"] = _get_qr_cached(lan_url)
+            # If user configured an HTTPS remote/relay server, default the scan QR to that tunnel URL
+            # so campus/public Wi-Fi (AP client isolation), 5G, and VPN phones load instantly without hanging!
+            pinfo = await _build_pairing_info(workspace_root=workspace_root, allow_cached_gw=True)
+            srv_cfg = pinfo.get("server_config") or {}
+            active_base = str(pinfo.get("base_url") or "").rstrip("/")
+            tok_q = urllib.parse.quote(str(pinfo.get("token") or ""), safe="")
+            if srv_cfg.get("mode") != "lan" and active_base and active_base != f"http://{lan_ip}:8787":
+                remote_url = f"{active_base}/landrop?token={tok_q}" if tok_q else f"{active_base}/landrop"
+                res["remote_web_url"] = remote_url
+                res["remote_web_qr_svg"] = _get_qr_cached(remote_url)
+                res["http_web_url"] = remote_url
+                res["http_web_qr_svg"] = res["remote_web_qr_svg"]
+                res["qr_route"] = "remote"
+            else:
+                res["remote_web_url"] = ""
+                res["remote_web_qr_svg"] = ""
+                res["http_web_url"] = lan_url
+                res["http_web_qr_svg"] = res["lan_web_qr_svg"]
+                res["qr_route"] = "lan"
         return _result("ok", res, is_error=res.get("ok") is False)
 
     @mcp.tool(name="app_dispatch_phone_command", meta=APP_ONLY_META)

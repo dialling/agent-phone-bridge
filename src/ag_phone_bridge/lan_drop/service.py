@@ -1070,8 +1070,10 @@ class LanDropService:
             sessionId: str = Query(default=""),
             fileId: str = Query(default=""),
             token: str = Query(default=""),
+            fileToken: str = Query(default=""),
         ) -> Response:
-            if not sessionId or not fileId or not token:
+            effective_tok = (fileToken or token).strip()
+            if not sessionId or not fileId or not effective_tok:
                 raise HTTPException(status_code=400, detail="Missing parameters")
 
             sess = self._active_upload_session
@@ -1083,7 +1085,7 @@ class LanDropService:
                 raise HTTPException(status_code=403, detail="Sender IP mismatch")
 
             finfo = (sess.get("files") or {}).get(fileId)
-            if not finfo or not secrets.compare_digest(str(finfo.get("token") or ""), token):
+            if not finfo or not secrets.compare_digest(str(finfo.get("token") or ""), effective_tok):
                 raise HTTPException(status_code=403, detail="Invalid file token")
 
             dest_dir = Path(sess["dest_dir"]).resolve()
@@ -1241,12 +1243,12 @@ class LanDropService:
                 sz_lbl = f"{sz / 1048576:.2f} MB" if sz >= 1048576 else f"{max(1, round(sz / 1024))} KB"
                 share_rows += (
                     f'<div class="row"><div class="meta"><b>{fn}</b><span>{sz_lbl}</span></div>'
-                    f'<a class="btn primary" href="/api/localsend/v2/download?sessionId={sid}&fileId={fid}">下载</a></div>'
+                    f'<a class="btn primary" data-dl="/api/localsend/v2/download?sessionId={sid}&fileId={fid}" href="/api/localsend/v2/download?sessionId={sid}&fileId={fid}">下载</a></div>'
                 )
         share_block = (
             f'<section class="card"><h2>电脑正在分享的文件</h2>{share_rows}</section>'
             if share_rows
-            else '<section class="card muted">当前暂无分享中的电脑文件；你也可以直接从下方传文件或文本给电脑。</section>'
+            else '<section class="card muted">当前暂无分享中的电脑文件，可直接从下方把照片、文件或文字传给电脑。</section>'
         )
         return f"""<!doctype html>
 <html lang="zh-CN">
@@ -1271,19 +1273,25 @@ class LanDropService:
 <body>
 <main>
   <h1>⚡ 局域网快传 · {alias_esc}</h1>
-  <div class="muted">免装 App · 同 Wi-Fi 免流量直传：下方可直接选照片/文件或输文字发给电脑（自动存入沙盘 <code>局域网快传/</code>）；电脑分享的文件也会显示在上方直接下载。</div>
+  <div class="muted">免装 App，直接互传照片、文件或文字到这台电脑。</div>
   {share_block}
   <section class="card">
-    <h2>发送文件或文本到这台电脑（直达独立沙盘）</h2>
+    <h2>发送到这台电脑</h2>
     <input id="f" type="file" multiple />
-    <textarea id="t" rows="3" placeholder="或直接输入要发给电脑的文本/链接…"></textarea>
-    <input id="pin" type="text" placeholder="PIN 码（如电脑未开启则留空）" />
-    <button class="btn primary" onclick="sendDrop()">⚡ 极速发送到电脑</button>
-    <div id="st" class="muted">局域网点对点直传，零公网流量。</div>
+    <textarea id="t" rows="3" placeholder="或直接输入要发给电脑的文字/链接…"></textarea>
+    <input id="pin" type="text" placeholder="口令（未设置留空）" />
+    <button class="btn primary" onclick="sendDrop()">⚡ 发送到电脑</button>
+    <div id="st" class="muted">选择文件或输入文字后点击发送。</div>
   </section>
 </main>
 <script>
 const LD_BASE = location.pathname.replace(/\\/landrop\\/?$/, '').replace(/\\/$/, '');
+const VH_TOK = new URLSearchParams(location.search).get('token') || '';
+const AUTH_HDR = VH_TOK ? {{'X-VH-Token': VH_TOK}} : {{}};
+document.querySelectorAll('a[data-dl]').forEach((a) => {{
+  const p = a.getAttribute('data-dl') || '';
+  a.setAttribute('href', LD_BASE + p + (VH_TOK ? '&token=' + encodeURIComponent(VH_TOK) : ''));
+}});
 async function sendDrop(){{
   const files = document.getElementById('f').files;
   const txt = document.getElementById('t').value.trim();
@@ -1303,26 +1311,27 @@ async function sendDrop(){{
       map[id] = files[i];
     }}
   }}
-  st.textContent = '正在握手准备传输…';
+  st.textContent = '正在连接电脑…';
   const prep = await fetch(LD_BASE + '/api/localsend/v2/prepare-upload'+q,{{
-    method:'POST',headers:{{'Content-Type':'application/json'}},
+    method:'POST',headers:{{'Content-Type':'application/json',...AUTH_HDR}},
     body:JSON.stringify({{info:{{alias:'手机浏览器',version:'2.1',deviceModel:navigator.platform||'Browser',deviceType:'web',fingerprint:'web_'+Date.now(),port:0,protocol:'http'}},files:manifest}})
   }});
-  if(prep.status===204){{ document.getElementById('t').value=''; st.textContent='✓ 文本已秒达电脑沙盘！'; return; }}
+  if(prep.status===204){{ document.getElementById('t').value=''; st.textContent='✓ 文本已发送到电脑！'; return; }}
   if(!prep.ok){{ st.textContent='发送被拒绝：HTTP '+prep.status; return; }}
   const pd = await prep.json();
   let done = 0;
   const ids = Object.keys(pd.files||{{}});
   for(const fid of ids){{
-    st.textContent = '传输中 ('+(done+1)+'/'+ids.length+')…';
-    const up = await fetch(LD_BASE + '/api/localsend/v2/upload?sessionId='+encodeURIComponent(pd.sessionId)+'&fileId='+encodeURIComponent(fid)+'&token='+encodeURIComponent(pd.files[fid]),{{
-      method:'POST',headers:{{'Content-Type':'application/octet-stream'}},body:map[fid]
+    st.textContent = '正在发送 ('+(done+1)+'/'+ids.length+')…';
+    const tokKey = VH_TOK ? 'fileToken' : 'token';
+    const up = await fetch(LD_BASE + '/api/localsend/v2/upload?sessionId='+encodeURIComponent(pd.sessionId)+'&fileId='+encodeURIComponent(fid)+'&'+tokKey+'='+encodeURIComponent(pd.files[fid]),{{
+      method:'POST',headers:{{'Content-Type':'application/octet-stream',...AUTH_HDR}},body:map[fid]
     }});
-    if(!up.ok){{ st.textContent='上传失败：HTTP '+up.status; return; }}
+    if(!up.ok){{ st.textContent='发送失败：HTTP '+up.status; return; }}
     done++;
   }}
   document.getElementById('f').value='';
-  st.textContent='✓ 全部 '+done+' 个文件已直达电脑独立沙盘！';
+  st.textContent='✓ 全部 '+done+' 个文件已发送到电脑！';
 }}
 </script>
 </body>

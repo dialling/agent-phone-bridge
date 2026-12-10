@@ -642,16 +642,18 @@ class MultiTenantRelayRegistry:
 
 
 def _extract_token(headers: Dict[str, str], query_str: str) -> str:
-    q = urllib.parse.parse_qs(query_str, keep_blank_values=False)
-    tok = (q.get("token") or [""])[0].strip()
-    if tok:
-        return tok
+    # Prefer explicit `X-VH-Token` / `Authorization` header over `?token=` so protocols using `?token=`
+    # for their own per-file upload tokens (e.g. LocalSend v2) never collide with relay auth!
     vh = headers.get("x-vh-token", "").strip()
     if vh:
         return vh
     auth = headers.get("authorization", "").strip()
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
+    q = urllib.parse.parse_qs(query_str, keep_blank_values=False)
+    tok = (q.get("token") or [""])[0].strip()
+    if tok:
+        return tok
     return ""
 
 

@@ -166,6 +166,7 @@ let pairPlatform: 'iphone' | 'android' = 'iphone';
 let selectedServerMode: 'lan' | 'official_relay' | 'custom_server' = 'lan';
 let lanDropState: Record<string, unknown> | null = null;
 let lanDropSendTarget = '';
+let lanDropQrMode: 'auto' | 'remote' | 'lan' = 'auto';
 let activeCategory = 'all';
 let phoneFilters: PhoneFilterChip[] = [];
 let phoneFiltersSerial = '';
@@ -1845,17 +1846,35 @@ function renderLanDrop() {
     badge.textContent = offline ? '未启动' : running ? '在线' : '未就绪';
     badge.dataset.tone = offline ? 'warn' : running ? 'ok' : 'neutral';
   }
+  const remoteUrl = String(st.remote_web_url || '');
+  const remoteQr = String(st.remote_web_qr_svg || '');
+  const lanUrl = String(st.lan_web_url || st.http_web_url || st.web_url || '');
+  const lanQr = String(st.lan_web_qr_svg || st.http_web_qr_svg || '');
+  const useRemote = Boolean(remoteUrl && remoteQr) && (lanDropQrMode === 'remote' || lanDropQrMode === 'auto');
+  const activeUrl = useRemote ? remoteUrl : lanUrl;
+  const activeQr = useRemote ? remoteQr : lanQr;
+
+  const qrToggleBtn = document.getElementById('btn-ld-qr-toggle') as HTMLButtonElement | null;
+  if (qrToggleBtn) {
+    qrToggleBtn.hidden = !(remoteUrl && lanUrl);
+    qrToggleBtn.textContent = useRemote ? '切局域网码' : '切通用扫码';
+    qrToggleBtn.title = useRemote
+      ? '当前为通用扫码（支持 5G / 校园网 / 任何 Wi-Fi），点击切换为纯局域网直连二维码'
+      : '当前为纯局域网直连（需同 Wi-Fi 且未隔离），点击切换为跨网通用二维码';
+  }
+
   if (metaEl) {
-    const webUrl = String(st.http_web_url || st.web_url || '');
+    const cleanUrl = activeUrl.replace(/\?token=[^&]+/, '');
     metaEl.textContent = offline
       ? '请先在「远程控制」点「启动服务」'
-      : `快传网址：${webUrl}`;
+      : useRemote
+      ? `通用快传（5G / 校园网 / Wi-Fi 均可扫码）：${cleanUrl}`
+      : `局域网直连（需同一家庭 Wi-Fi）：${cleanUrl}`;
   }
   const qrBox = document.getElementById('ld-web-qr');
   if (qrBox) {
-    const qrSvg = String(st.http_web_qr_svg || '');
-    if (qrSvg && !offline) {
-      qrBox.innerHTML = qrSvg;
+    if (activeQr && !offline) {
+      qrBox.innerHTML = activeQr;
     } else {
       qrBox.innerHTML = '<span class="ld-sub" style="color:#555;text-align:center">启动后显示二维码</span>';
     }
@@ -2244,10 +2263,27 @@ function bindUI() {
   }
   const btnLdInbox = document.getElementById('btn-ld-inbox');
   if (btnLdInbox) btnLdInbox.onclick = () => void loadLanDropState('open_inbox');
+  const btnLdQrToggle = document.getElementById('btn-ld-qr-toggle');
+  if (btnLdQrToggle) {
+    btnLdQrToggle.onclick = () => {
+      const hasRemote = Boolean(lanDropState?.remote_web_url);
+      if (!hasRemote) return;
+      const curRemote = lanDropQrMode === 'auto' || lanDropQrMode === 'remote';
+      lanDropQrMode = curRemote ? 'lan' : 'remote';
+      renderLanDrop();
+      setFeedback(lanDropQrMode === 'remote' ? '已切换为通用二维码（5G/校园网可用）' : '已切换为纯局域网二维码（同 Wi-Fi 免流量）', 'ok');
+    };
+  }
   const btnLdCopyWeb = document.getElementById('btn-ld-copy-web');
   if (btnLdCopyWeb) {
     btnLdCopyWeb.onclick = () => {
-      const url = String(lanDropState?.http_web_url || lanDropState?.web_url || '');
+      const hasRemote = Boolean(lanDropState?.remote_web_url);
+      const useRemote = hasRemote && (lanDropQrMode === 'auto' || lanDropQrMode === 'remote');
+      const url = String(
+        useRemote
+          ? lanDropState?.remote_web_url || ''
+          : lanDropState?.lan_web_url || lanDropState?.http_web_url || lanDropState?.web_url || ''
+      );
       if (url) void copyText(url);
     };
   }
