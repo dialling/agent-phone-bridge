@@ -324,4 +324,57 @@ async def test_dynamic_app_filter_discovery_and_strict_category_isolation() -> N
     assert "需求文档" in snip or "项目核心研发群" in snip
 
 
+def test_mtp_dir_handle_cache_and_zero_reflow_panel_assets() -> None:
+    """Ensure MTP directory handle caching avoids repeat USB walks and panel.html has zero-reflow hooks."""
+    import time
+    from ag_phone_bridge.phone.mtp_bridge import FMT_ASSOCIATION, MTPObjectInfo, MTPPhoneBridge
+
+    br = MTPPhoneBridge()
+    calls = {"list_subdirs": 0}
+
+    class _FakeClient:
+        usb_serial = "SER_CACHE_01"
+
+        def list_subdirs(self, storage_id: int, parent_handle: int = 0xFFFFFFFF, parent_path: str = "", limit: int = 350):
+            calls["list_subdirs"] += 1
+            if parent_handle == 0xFFFFFFFF:
+                return [
+                    MTPObjectInfo(10, storage_id, FMT_ASSOCIATION, 0, 0xFFFFFFFF, "Pictures", full_path="/Pictures"),
+                    MTPObjectInfo(11, storage_id, FMT_ASSOCIATION, 0, 0xFFFFFFFF, "Download", full_path="/Download"),
+                ]
+            if parent_handle == 10:
+                return [
+                    MTPObjectInfo(20, storage_id, FMT_ASSOCIATION, 0, 10, "WeiXin", full_path="/Pictures/WeiXin"),
+                ]
+            return []
+
+    c = _FakeClient()
+    res1 = br._resolve_dir_cached(c, 65537, "Pictures/WeiXin")  # type: ignore[arg-type]
+    assert res1 == (20, "/Pictures/WeiXin")
+    assert calls["list_subdirs"] == 2
+
+    # Second lookup hits RAM dir cache with ZERO USB calls!
+    res2 = br._resolve_dir_cached(c, 65537, "Pictures/WeiXin")  # type: ignore[arg-type]
+    assert res2 == (20, "/Pictures/WeiXin")
+    assert calls["list_subdirs"] == 2
+
+    # Simulate discover_filters index timestamp -> negative cache avoids probing nonexistent 2-level dirs
+    br._dir_index_ts["SER_CACHE_01"] = time.monotonic()
+    res_miss = br._resolve_dir_cached(c, 65537, "Pictures/NoSuchApp")  # type: ignore[arg-type]
+    assert res_miss is None
+    assert calls["list_subdirs"] == 2
+
+    # Invalidate clears cache cleanly
+    br.invalidate_cache("SER_CACHE_01")
+    assert "SER_CACHE_01" not in br._dir_cache
+
+    # Verify compiled panel.html includes CSS containment & in-place preview patching (zero-reflow UI)
+    panel_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/mcp_plugin/panel.html").read_text(encoding="utf-8")
+    assert "content-visibility: auto" in panel_html
+    assert "data-row-idx" in panel_html
+    assert "data-sub-idx" in panel_html
+    assert "data-tags-idx" in panel_html
+
+
+
 

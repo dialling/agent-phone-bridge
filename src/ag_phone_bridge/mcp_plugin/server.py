@@ -145,12 +145,28 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             stream_mgr_holder["mgr"] = PhoneLiveStreamManager(phone)
         return stream_mgr_holder["mgr"]
 
-    # In-memory caches for <1ms zero-I/O panel open + SSR boot injection
+    # In-memory caches for <1ms zero-I/O panel open + SSR boot injection + instant SWR file browsing
     html_cache: Dict[str, Any] = {"path": "", "mtime_ns": 0, "content": ""}
     device_cache: Dict[str, Any] = {"devices": [], "ts": 0.0, "inflight": None}
     qr_cache: Dict[str, str] = {}
     gateway_cache: Dict[int, tuple[bool, float]] = {}
     snapshot_cache: Dict[str, Any] = {"data": None, "boot_json": "null", "ts": 0.0, "inflight": None}
+    file_list_cache: Dict[tuple[Any, ...], tuple[str, Dict[str, Any], float]] = {}
+    filter_cache: Dict[str, tuple[Dict[str, Any], float]] = {}
+    preview_cache: Dict[str, Dict[str, Any]] = {}
+    http_client_holder: Dict[str, Any] = {"client": None}
+
+    def _get_http_client() -> Any:
+        import httpx
+
+        c = http_client_holder.get("client")
+        if c is None or getattr(c, "is_closed", False):
+            c = httpx.AsyncClient(
+                trust_env=False,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
+            http_client_holder["client"] = c
+        return c
 
     def _get_panel_html_cached() -> str:
         override = os.getenv("AG_PHONE_PANEL_HTML", "").strip()
@@ -185,8 +201,13 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
         async def _scan() -> List[Dict[str, Any]]:
             try:
+                prev_serials = tuple((d.get("serial"), d.get("state")) for d in device_cache.get("devices") or [])
                 devs = await phone.detect_devices()
                 data = [d.to_dict() for d in devs]
+                next_serials = tuple((d.get("serial"), d.get("state")) for d in data)
+                if next_serials != prev_serials:
+                    file_list_cache.clear()
+                    filter_cache.clear()
                 device_cache["devices"] = data
                 device_cache["ts"] = time.monotonic()
                 return data
@@ -410,11 +431,22 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             _get_panel_html_cached()
             data = await _collect_dashboard(None, fresh=True, include_pairing=True)
             _update_snapshot_cache(data)
-            # Keep RAM snapshot warm periodically so clicks after long idle are still 0-I/O instant
+            # Pre-warm installed app chips & MTP directory handle table once on startup so first open is <1ms!
+            ready_dev = next((d for d in (data.get("devices") or []) if d.get("state") == "ready"), None)
+            if ready_dev and ready_dev.get("serial"):
+                try:
+                    ser = str(ready_dev["serial"])
+                    fdata = await phone.discover_filters(serial=ser)
+                    filter_cache[ser] = (fdata, time.monotonic())
+                    filter_cache["_default_"] = (fdata, time.monotonic())
+                except Exception:
+                    pass
+            # Keep RAM snapshot warm periodically without ever contending with active user USB clicks!
             while True:
-                await asyncio.sleep(20.0)
+                await asyncio.sleep(35.0)
                 _sync_live_ag_env_to_bridge_config()
-                data = await _collect_dashboard(None, fresh=True, include_pairing=True)
+                usb_busy = phone.mtp._lock.locked() or phone.mtp.seconds_since_last_io() < 15.0
+                data = await _collect_dashboard(None, fresh=not usb_busy, include_pairing=True)
                 _update_snapshot_cache(data)
         except asyncio.CancelledError:
             raise
@@ -428,6 +460,12 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             yield {}
         finally:
             warm_task.cancel()
+            c = http_client_holder.get("client")
+            if c is not None and not getattr(c, "is_closed", False):
+                try:
+                    await c.aclose()
+                except Exception:
+                    pass
 
     mcp = MCPServer("ag-phone-bridge", lifespan=_lifespan)
 
@@ -538,7 +576,24 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         custom_path: Optional[str] = None,
         paths: Optional[List[str]] = None,
         extensions: Optional[List[str]] = None,
+        fresh: bool = False,
     ) -> types.CallToolResult:
+        cache_key = (
+            serial or "",
+            (category or "all").strip().lower(),
+            (query or "").strip().lower(),
+            int(max_results),
+            bundle_id or "",
+            package_name or "",
+            custom_path or "",
+            tuple(paths or ()),
+            tuple(extensions or ()),
+        )
+        now = time.monotonic()
+        if not fresh:
+            hit = file_list_cache.get(cache_key)
+            if hit and (now - hit[2]) < 25.0:
+                return _result(hit[0], hit[1])
         try:
             dev, entries = await phone.list_files(
                 serial=serial,
@@ -564,11 +619,12 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
                 meta_tag = f" [《{e.metadata['title']}》 {e.metadata.get('bvid', '')}]" if e.metadata.get("title") else ""
                 lines.append(f"- {e.name}{meta_tag} ({e.size_bytes} B) -> `{e.remote_path}`")
             txt = f"手机 {dev.model} ({dev.platform}) 匹配到 {len(entries)} 个文件：\n" + ("\n".join(lines) if lines else "（无匹配）")
+            if len(file_list_cache) > 64:
+                file_list_cache.clear()
+            file_list_cache[cache_key] = (txt, payload, time.monotonic())
             return _result(txt, payload)
         except USBPhoneError as exc:
             return _result(str(exc), {"error": str(exc)}, is_error=True)
-
-    filter_cache: Dict[str, tuple[Dict[str, Any], float]] = {}
 
     @mcp.tool(name="app_phone_detect_filters", meta=APP_ONLY_META)
     async def app_phone_detect_filters(
@@ -578,46 +634,90 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         cache_key = serial or "_default_"
         now = time.monotonic()
         cached = filter_cache.get(cache_key)
-        if not fresh and cached and (now - cached[1]) < 25.0:
+        if not fresh and cached and (now - cached[1]) < 45.0:
             return _result("ok", {"ok": True, **cached[0]})
         try:
+            if fresh:
+                phone.invalidate_device_cache()
+                file_list_cache.clear()
             data = await phone.discover_filters(serial=serial)
             filter_cache[cache_key] = (data, time.monotonic())
             return _result("ok", {"ok": True, **data})
         except USBPhoneError as exc:
             return _result(str(exc), {"ok": False, "error": str(exc), "filters": []}, is_error=True)
 
-    preview_cache: Dict[str, Dict[str, Any]] = {}
-
     @mcp.tool(name="app_phone_fetch_previews", meta=APP_ONLY_META)
     async def app_phone_fetch_previews(
         items: List[Dict[str, Any]],
         serial: Optional[str] = None,
-        with_ocr: bool = True,
+        with_ocr: bool = False,
     ) -> types.CallToolResult:
-        """Fetch real MTP/USB image thumbnails, readable timestamps, and chat-group/OCR clues with in-memory caching."""
+        """Fetch real MTP/USB image thumbnails, readable timestamps, and optional on-demand OCR clues with RAM caching."""
+        import base64
+        import tempfile
+
         hit: Dict[str, Dict[str, Any]] = {}
         missing: List[Dict[str, Any]] = []
+        need_ram_ocr: List[str] = []
         for it in (items or [])[:24]:
             rp = str(it.get("remote_path") or "")
             if not rp:
                 continue
-            if rp in preview_cache:
-                hit[rp] = preview_cache[rp]
+            cached = preview_cache.get(rp)
+            if cached is not None:
+                hit[rp] = cached
+                if with_ocr and not cached.get("ocr_done") and str(cached.get("preview_uri") or "").startswith("data:image/jpeg;base64,"):
+                    need_ram_ocr.append(rp)
             else:
                 missing.append(it)
+
         if missing:
             try:
-                res = await phone.fetch_file_previews(missing, serial=serial, with_ocr=with_ocr, ocr_limit=6)
+                res = await phone.fetch_file_previews(missing, serial=serial, with_ocr=with_ocr, ocr_limit=4)
                 fetched = res.get("previews") or {}
                 for rp, info in fetched.items():
-                    if len(preview_cache) > 240:
+                    if len(preview_cache) > 320:
                         preview_cache.clear()
                     preview_cache[rp] = info
                     hit[rp] = info
             except USBPhoneError as exc:
                 if not hit:
                     return _result(str(exc), {"ok": False, "error": str(exc), "previews": {}}, is_error=True)
+
+        # Upgrade cached thumbnails with concurrent Apple Vision OCR directly from RAM (ZERO USB I/O!)
+        if with_ocr and need_ram_ocr:
+            from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
+
+            targets = need_ram_ocr[:4]
+            with tempfile.TemporaryDirectory() as td:
+                async def _ocr_cached(idx: int, rp: str) -> None:
+                    entry = preview_cache.get(rp)
+                    if not entry:
+                        return
+                    uri = str(entry.get("preview_uri") or "")
+                    b64 = uri.split(",", 1)[1] if "," in uri else ""
+                    if not b64:
+                        entry["ocr_done"] = True
+                        return
+                    tmp_p = Path(td) / f"c_{idx}.jpg"
+                    try:
+                        tmp_p.write_bytes(base64.b64decode(b64))
+                        ocr = await asyncio.wait_for(ocr_image_async(tmp_p), timeout=2.5)
+                        lines = [str(x).strip() for x in (ocr.get("lines") or []) if str(x).strip()]
+                        grp, snip = phone._extract_chat_header_from_ocr(lines)
+                        if grp and not entry.get("chat_group"):
+                            entry["chat_group"] = grp
+                            entry["chat_note"] = ""
+                        if snip:
+                            entry["ocr_snippet"] = snip
+                    except Exception:
+                        pass
+                    finally:
+                        entry["ocr_done"] = True
+                        hit[rp] = entry
+
+                await asyncio.gather(*(_ocr_cached(i, rp) for i, rp in enumerate(targets)))
+
         return _result("ok", {"ok": True, "count": len(hit), "previews": hit})
 
     @mcp.tool(
@@ -838,19 +938,17 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         workspace_root: Optional[str] = None,
         timeout: float = 20.0,
     ) -> Optional[Dict[str, Any]]:
-        import httpx
-
         ws = _resolve_workspace(workspace_root)
         tok, _ = _read_pairing_config_fast(ws)
         url = "http://127.0.0.1:8787/api/usb/stream"
         try:
-            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as hc:
-                r = await hc.post(url, headers={"X-VH-Token": tok}, json=body)
-                if r.status_code < 500:
-                    data = r.json()
-                    if r.status_code >= 400:
-                        return {"ok": False, "error": data.get("detail") or f"HTTP {r.status_code}"}
-                    return data
+            hc = _get_http_client()
+            r = await hc.post(url, headers={"X-VH-Token": tok}, json=body, timeout=timeout)
+            if r.status_code < 500:
+                data = r.json()
+                if r.status_code >= 400:
+                    return {"ok": False, "error": data.get("detail") or f"HTTP {r.status_code}"}
+                return data
         except Exception:
             return None
         return None
@@ -1528,7 +1626,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             except OSError:
                 last_mt = 0
             while time.monotonic() < deadline:
-                await asyncio.sleep(0.035)
+                await asyncio.sleep(0.10)
                 try:
                     cur_mt = int(q_path.stat().st_mtime_ns) if q_path.exists() else 0
                 except OSError:
@@ -1867,22 +1965,20 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         workspace_root: Optional[str] = None,
         timeout: float = 20.0,
     ) -> Optional[Dict[str, Any]]:
-        import httpx
-
         ws = _resolve_workspace(workspace_root)
         tok, _ = _read_pairing_config_fast(ws)
         url = f"http://127.0.0.1:8787/api/remote/landrop/{endpoint.lstrip('/')}"
         try:
-            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as hc:
-                if method.upper() == "GET":
-                    r = await hc.get(url, headers={"X-VH-Token": tok})
-                else:
-                    r = await hc.post(url, headers={"X-VH-Token": tok}, json=body or {})
-                if r.status_code < 500:
-                    data = r.json()
-                    if r.status_code >= 400:
-                        return {"ok": False, "error": data.get("detail") or f"HTTP {r.status_code}"}
-                    return data
+            hc = _get_http_client()
+            if method.upper() == "GET":
+                r = await hc.get(url, headers={"X-VH-Token": tok}, timeout=timeout)
+            else:
+                r = await hc.post(url, headers={"X-VH-Token": tok}, json=body or {}, timeout=timeout)
+            if r.status_code < 500:
+                data = r.json()
+                if r.status_code >= 400:
+                    return {"ok": False, "error": data.get("detail") or f"HTTP {r.status_code}"}
+                return data
         except Exception:
             return None
         return None

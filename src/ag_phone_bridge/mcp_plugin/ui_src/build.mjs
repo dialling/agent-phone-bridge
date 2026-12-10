@@ -171,7 +171,10 @@ const html = `<!doctype html>
       justify-content: center;
       gap: 6px;
       line-height: 1.25;
-      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+      transition: background-color 90ms ease, border-color 90ms ease, color 90ms ease, opacity 90ms ease, transform 70ms ease;
+    }
+    .btn-primary:active, .btn-ghost:active, .chip:active, .tab-btn:active {
+      transform: scale(0.97);
     }
 
     .btn-primary {
@@ -276,15 +279,31 @@ const html = `<!doctype html>
     }
     .search-input::placeholder { color: var(--ink-3); }
 
-    .flat-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+    .flat-list {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--line);
+      position: relative;
+      transition: opacity 90ms ease;
+    }
+    .flat-list.is-loading {
+      opacity: 0.62;
+    }
     .list-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: var(--space-3);
-      padding: 10px 2px;
+      padding: 10px 4px;
       border-bottom: 1px solid var(--line);
       min-width: 0;
+      content-visibility: auto;
+      contain-intrinsic-size: 64px;
+      contain: layout style;
+      transition: background-color 90ms ease;
+    }
+    .list-row.is-selected {
+      background: rgba(255, 255, 255, 0.04);
     }
     .list-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
     .row-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -731,7 +750,9 @@ const html = `<!doctype html>
       border-radius: var(--radius-md);
       border: 1px solid var(--line-strong);
       background: var(--surface-1);
-      box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.22);
+      box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.16);
+      transform: translateZ(0);
+      contain: layout style;
       display: flex;
       flex-direction: column;
       gap: 7px;
@@ -878,7 +899,9 @@ const html = `<!doctype html>
       height: 100%;
       object-fit: cover;
       display: block;
+      animation: thumbIn 110ms ease-out;
     }
+    @keyframes thumbIn { from { opacity: 0; } to { opacity: 1; } }
     .file-thumb-skel {
       font-size: 10px;
       color: var(--ink-3);

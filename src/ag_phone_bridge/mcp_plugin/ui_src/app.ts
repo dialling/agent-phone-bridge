@@ -52,6 +52,7 @@ type PhoneFilePreview = {
   chat_group?: string;
   chat_note?: string;
   ocr_snippet?: string;
+  ocr_done?: boolean;
   width?: number;
   height?: number;
 };
@@ -200,6 +201,16 @@ let panePollTimer: number | null = null;
 let panePollDelayMs = 700;
 let panePollBusy = false;
 let paneConvsLoaded = false;
+let scanSeq = 0;
+let lastDevicesSig = '';
+let lastFoldersSig = '';
+let lastChipsSig = '';
+let lastPairingSig = '';
+let lastLanDropFetchTs = 0;
+let phoneResultsDelegated = false;
+let phoneChipsDelegated = false;
+const filesCache = new Map<string, { files: PhoneFile[]; contextText: string; ts: number }>();
+const MEDIA_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.mp4', '.mov']);
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -244,14 +255,20 @@ function switchTab(tab: 'phone' | 'landrop' | 'pair' | 'tasks') {
       void loadPairingInfo();
     }
   } else if (tab === 'landrop') {
-    void loadLanDropState('status');
+    if (lanDropState) {
+      renderLanDrop();
+    }
+    if (!lanDropState || Date.now() - lastLanDropFetchTs > 8000) {
+      void loadLanDropState('status', {}, Boolean(lanDropState));
+    }
   }
 }
 
-function renderPairing() {
+function renderPairing(force = false) {
   const box = $<HTMLDivElement>('pair-content');
   if (!pairing) {
     box.innerHTML = '<div class="empty-state"><p class="empty-sub">正在准备配对二维码</p></div>';
+    lastPairingSig = '';
     return;
   }
 
@@ -273,6 +290,12 @@ function renderPairing() {
   document.querySelectorAll<HTMLButtonElement>('[data-os]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.os === pairPlatform);
   });
+
+  const pairSig = `${pairPlatform}|${pairing.mobile_url}|${(pairing.harnesses || []).map((h) => `${h.id}:${h.mcp_installed}`).join(',')}`;
+  if (!force && pairSig === lastPairingSig) {
+    return;
+  }
+  lastPairingSig = pairSig;
 
   if (pairPlatform === 'iphone') {
     box.innerHTML = `
@@ -604,20 +627,26 @@ async function pushAndroidViaUSB() {
 }
 
 function applyDashboardPayload(payload: DashboardState) {
+  const prevReadySerial = (state.devices || []).find((d) => d.state === 'ready')?.serial || '';
   state = { ...state, ...payload };
   if (payload.pairing) {
     pairing = payload.pairing;
   }
-  renderAll();
+  renderKeepAwake();
+  renderHeaderCounts();
+  renderDevices();
+  renderFolders();
   if (activeTab === 'pair' && pairing) {
     renderPairing();
   }
   const readyDev = (state.devices || []).find((d) => d.state === 'ready');
   if (!readyDev) {
+    if (prevReadySerial) filesCache.clear();
     phoneFilters = [];
     phoneFiltersSerial = '';
     renderPhoneChips();
   } else if (mcpConnected && (readyDev.serial !== phoneFiltersSerial || phoneFilters.length === 0)) {
+    if (prevReadySerial && prevReadySerial !== readyDev.serial) filesCache.clear();
     void loadPhoneFilters(readyDev.serial, false);
   }
 }
@@ -731,51 +760,141 @@ async function toggleKeepAwake(enabled: boolean, lidClose = true, lowPowerMode =
   await runKeepAwakeAction(args, enabled ? '正在更新自研低能耗策略…' : '正在关闭息屏不关机');
 }
 
-function renderAll() {
-  renderKeepAwake();
+function renderHeaderCounts() {
   const devCount = (state.devices || []).length;
   const folderCount = (state.task_folders || []).length;
   $<HTMLSpanElement>('tab-phone-count').textContent = devCount > 0 ? String(devCount) : '';
   $<HTMLSpanElement>('tab-tasks-count').textContent = folderCount > 0 ? String(folderCount) : '';
-
   const sbEl = $<HTMLSpanElement>('sandbox-path');
   if (sbEl && state.sandbox_root) sbEl.textContent = state.sandbox_root;
+}
 
-  // Connected phone strip
+function renderDevices() {
   const devBox = $<HTMLDivElement>('devices-strip');
   const devs = state.devices || [];
+  const sig = JSON.stringify(devs.map((d) => [d.serial, d.state, d.model, d.os_version, d.hint]));
+  if (sig === lastDevicesSig) return;
+  lastDevicesSig = sig;
   if (devs.length === 0) {
     devBox.innerHTML =
       '<div class="empty-state"><p class="empty-title">还没有连接手机</p><p class="empty-sub">用数据线连上手机，或切到「远程控制」扫码使用</p></div>';
-  } else {
-    devBox.innerHTML = devs
-      .map((d) => {
-        const ready = d.state === 'ready';
-        const statusLabel = ready
-          ? '已连接'
-          : d.state === 'mtp_locked'
-          ? '待授权'
-          : d.state === 'usb_debug_off'
-          ? '已连线'
-          : d.state === 'unauthorized'
-          ? '待允许'
-          : d.state;
-        const hintLine = ready ? '' : `<p class="device-hint">${escapeHtml(d.hint)}</p>`;
-        return `
-      <div class="device-row">
-        <div class="device-main">
-          <span class="device-name">${escapeHtml(d.model || d.serial)}</span>
-          <span class="device-os">${escapeHtml(d.os_version)}</span>
-        </div>
-        <span class="badge" data-tone="${ready ? 'ok' : 'warn'}">${escapeHtml(statusLabel)}</span>
-        ${hintLine}
-      </div>`;
-      })
-      .join('');
+    return;
   }
+  devBox.innerHTML = devs
+    .map((d) => {
+      const ready = d.state === 'ready';
+      const statusLabel = ready
+        ? '已连接'
+        : d.state === 'mtp_locked'
+        ? '待授权'
+        : d.state === 'usb_debug_off'
+        ? '已连线'
+        : d.state === 'unauthorized'
+        ? '待允许'
+        : d.state;
+      const hintLine = ready ? '' : `<p class="device-hint">${escapeHtml(d.hint)}</p>`;
+      return `
+    <div class="device-row">
+      <div class="device-main">
+        <span class="device-name">${escapeHtml(d.model || d.serial)}</span>
+        <span class="device-os">${escapeHtml(d.os_version)}</span>
+      </div>
+      <span class="badge" data-tone="${ready ? 'ok' : 'warn'}">${escapeHtml(statusLabel)}</span>
+      ${hintLine}
+    </div>`;
+    })
+    .join('');
+}
 
-  // Phone files / apps / context list
+function ensurePhoneResultsDelegation() {
+  if (phoneResultsDelegated) return;
   const resBox = $<HTMLDivElement>('phone-results');
+  phoneResultsDelegated = true;
+  resBox.addEventListener('change', (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target || target.tagName !== 'INPUT') return;
+    const chk = target as HTMLInputElement;
+    if (chk.dataset.chkIdx === undefined) return;
+    const file = phoneFiles[Number(chk.dataset.chkIdx)];
+    if (file) toggleSelectPhoneFile(file, chk.checked);
+  });
+  resBox.addEventListener('click', (ev) => {
+    const btn = (ev.target as HTMLElement | null)?.closest('button') as HTMLButtonElement | null;
+    if (!btn || !resBox.contains(btn)) return;
+    if (btn.dataset.appIdx !== undefined) {
+      const item = phoneApps[Number(btn.dataset.appIdx)];
+      if (item) void scanPhoneFiles({ bundle_id: item.bundle_id, package_name: item.package, category: 'all' });
+      return;
+    }
+    if (btn.dataset.zoomIdx !== undefined) {
+      const file = phoneFiles[Number(btn.dataset.zoomIdx)];
+      if (file) openImageLightbox(file);
+      return;
+    }
+    if (btn.dataset.selIdx !== undefined) {
+      const file = phoneFiles[Number(btn.dataset.selIdx)];
+      if (!file) return;
+      const already = selectedPhoneFiles.some((x) => x.remote_path === file.remote_path);
+      toggleSelectPhoneFile(file, !already);
+      if (!already) {
+        const inp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
+        if (inp) {
+          inp.focus();
+          if (!inp.value.trim()) {
+            inp.placeholder = `告诉 AI 如何处理「${file.name}」（如：识别图片文字 / 总结要点 / 翻译）…`;
+          }
+        }
+        setFeedback(`已选中「${file.name}」，可在底部输入具体指令`, 'ok');
+      } else {
+        setFeedback(`已取消选中「${file.name}」`, 'neutral');
+      }
+      return;
+    }
+    if (btn.dataset.pullIdx !== undefined) {
+      const file = phoneFiles[Number(btn.dataset.pullIdx)];
+      if (!file) return;
+      if (!selectedPhoneFiles.some((x) => x.remote_path === file.remote_path)) {
+        selectedPhoneFiles = [file];
+        syncAllVisibleRowSelections();
+      }
+      renderAiDock();
+      const customText = (document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null)?.value.trim();
+      void dispatchAiPhoneCommand(
+        customText || `请读取我从手机拉取到沙盘的文件「${file.name}」，如果是图片请识别画面内容与文字，如果是文档请提炼核心要点并整理输出。`
+      );
+      return;
+    }
+    if (btn.id === 'btn-send-telemetry') {
+      attachTelemetry = true;
+      renderAiDock();
+      void dispatchAiPhoneCommand('请分析我通过 Type-C 采集的手机内存、存储、电池与运行状态数据，指出主要瓶颈并给出具体可执行的优化和清理建议。');
+      return;
+    }
+    if (btn.id === 'btn-send-screen') {
+      attachContextText = true;
+      renderAiDock();
+      void dispatchAiPhoneCommand(`请根据我采集的「${phoneContextLabel || '手机内容'}」提取重点并整理给我。`);
+    }
+  });
+}
+
+function buildFileMetaParts(f: PhoneFile, prev?: PhoneFilePreview): string {
+  const timeStr = prev?.friendly_time || f.modified_hint || '';
+  const originStr = prev?.origin_label || f.source || '';
+  return [originStr, timeStr, formatBytes(f.size_bytes)].filter(Boolean).join(' · ');
+}
+
+function buildFileExtraTagsHtml(prev?: PhoneFilePreview): string {
+  const groupHtml = prev?.chat_group ? `<div><span class="row-group-tag">群聊：${escapeHtml(prev.chat_group)}</span></div>` : '';
+  const ocrHtml = prev?.ocr_snippet ? `<div class="row-ocr">${escapeHtml(prev.ocr_snippet)}</div>` : '';
+  return groupHtml + ocrHtml;
+}
+
+function renderPhoneResults() {
+  ensurePhoneResultsDelegation();
+  const resBox = $<HTMLDivElement>('phone-results');
+  resBox.classList.remove('is-loading');
+
   if (phoneApps.length > 0) {
     resBox.innerHTML = phoneApps
       .map((a, idx) => {
@@ -798,48 +917,40 @@ function renderAll() {
       </div>`;
       })
       .join('');
-    resBox.querySelectorAll<HTMLButtonElement>('button[data-app-idx]').forEach((btn) => {
-      btn.onclick = () => {
-        const item = phoneApps[Number(btn.dataset.appIdx)];
-        if (!item) return;
-        void scanPhoneFiles({ bundle_id: item.bundle_id, package_name: item.package, category: 'all' });
-      };
-    });
-  } else if (phoneFiles.length > 0) {
-    const imgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.mp4', '.mov']);
+    return;
+  }
+
+  if (phoneFiles.length > 0) {
+    const selectedSet = new Set(selectedPhoneFiles.map((x) => x.remote_path));
     resBox.innerHTML = phoneFiles
       .map((f, i) => {
         const extra = f.metadata?.title ? `《${f.metadata.title}》` : '';
         const prev = phoneFilePreviews[f.remote_path];
         const dotIdx = f.name.lastIndexOf('.');
         const ext = dotIdx >= 0 ? f.name.slice(dotIdx).toLowerCase() : '';
-        const isMedia = imgExts.has(ext);
-        const timeStr = prev?.friendly_time || f.modified_hint || '';
-        const originStr = prev?.origin_label || f.source || '';
-        const metaParts = [originStr, timeStr, formatBytes(f.size_bytes)].filter(Boolean).join(' · ');
-        const groupHtml = prev?.chat_group ? `<span class="row-group-tag">群聊：${escapeHtml(prev.chat_group)}</span>` : '';
-        const ocrHtml = prev?.ocr_snippet ? `<div class="row-ocr">${escapeHtml(prev.ocr_snippet)}</div>` : '';
+        const isMedia = MEDIA_EXTS.has(ext);
+        const metaParts = buildFileMetaParts(f, prev);
+        const tagsHtml = buildFileExtraTagsHtml(prev);
         const thumbHtml = isMedia
           ? `<button class="file-thumb-btn" type="button" data-zoom-idx="${i}" title="查看大图">
               ${
                 prev?.thumb_uri
-                  ? `<img src="${prev.thumb_uri}" alt="${escapeHtml(f.name)}" />`
+                  ? `<img src="${prev.thumb_uri}" alt="${escapeHtml(f.name)}" decoding="async" />`
                   : '<span class="file-thumb-skel">载图…</span>'
               }
             </button>`
           : '';
-        const checked = selectedPhoneFiles.some((x) => x.remote_path === f.remote_path);
+        const checked = selectedSet.has(f.remote_path);
         return `
-      <div class="list-row">
+      <div class="list-row${checked ? ' is-selected' : ''}" data-row-idx="${i}">
         <input class="file-chk" type="checkbox" data-chk-idx="${i}" ${checked ? 'checked' : ''} aria-label="选中 ${escapeHtml(f.name)}" />
         ${thumbHtml}
         <div class="list-main">
           <div class="row-head">
             <span class="row-title">${escapeHtml(extra ? `${extra} ${f.name}` : f.name)}</span>
           </div>
-          <span class="row-sub">${escapeHtml(metaParts)}</span>
-          ${groupHtml ? `<div>${groupHtml}</div>` : ''}
-          ${ocrHtml}
+          <span class="row-sub" data-sub-idx="${i}">${escapeHtml(metaParts)}</span>
+          <div data-tags-idx="${i}">${tagsHtml}</div>
         </div>
         <div class="row-actions">
           <button class="btn-ghost btn-sm" data-sel-idx="${i}">${checked ? '已选' : '选中'}</button>
@@ -848,49 +959,10 @@ function renderAll() {
       </div>`;
       })
       .join('');
-    resBox.querySelectorAll<HTMLInputElement>('input[data-chk-idx]').forEach((chk) => {
-      chk.onchange = () => {
-        const file = phoneFiles[Number(chk.dataset.chkIdx)];
-        if (!file) return;
-        toggleSelectPhoneFile(file, chk.checked);
-      };
-    });
-    resBox.querySelectorAll<HTMLButtonElement>('button[data-zoom-idx]').forEach((btn) => {
-      btn.onclick = () => {
-        const file = phoneFiles[Number(btn.dataset.zoomIdx)];
-        if (file) openImageLightbox(file);
-      };
-    });
-    resBox.querySelectorAll<HTMLButtonElement>('button[data-sel-idx]').forEach((btn) => {
-      btn.onclick = () => {
-        const file = phoneFiles[Number(btn.dataset.selIdx)];
-        if (!file) return;
-        toggleSelectPhoneFile(file, true);
-        const inp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
-        if (inp) {
-          inp.focus();
-          if (!inp.value.trim()) {
-            inp.placeholder = `告诉 AI 如何处理「${file.name}」（如：识别图片文字 / 总结要点 / 翻译）…`;
-          }
-        }
-        setFeedback(`已选中「${file.name}」，可在底部输入具体指令`, 'ok');
-      };
-    });
-    resBox.querySelectorAll<HTMLButtonElement>('button[data-pull-idx]').forEach((btn) => {
-      btn.onclick = () => {
-        const file = phoneFiles[Number(btn.dataset.pullIdx)];
-        if (!file) return;
-        if (!selectedPhoneFiles.some((x) => x.remote_path === file.remote_path)) {
-          selectedPhoneFiles = [file];
-        }
-        renderAiDock();
-        const customText = (document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null)?.value.trim();
-        void dispatchAiPhoneCommand(
-          customText || `请读取我从手机拉取到沙盘的文件「${file.name}」，如果是图片请识别画面内容与文字，如果是文档请提炼核心要点并整理输出。`
-        );
-      };
-    });
-  } else if (phoneTelemetry) {
+    return;
+  }
+
+  if (phoneTelemetry) {
     const hw = (phoneTelemetry.hardware || {}) as Record<string, unknown>;
     const mem = (phoneTelemetry.memory || {}) as Record<string, unknown>;
     const sto = (phoneTelemetry.storage || {}) as Record<string, unknown>;
@@ -946,106 +1018,167 @@ function renderAll() {
       </div>
       ${procRows}
       ${crashes.length ? `<pre class="context-pre">异常记录 (${crashes.length}):\n${escapeHtml(crashes.slice(-6).join('\n'))}</pre>` : ''}`;
-    const tbtn = document.getElementById('btn-send-telemetry') as HTMLButtonElement | null;
-    if (tbtn) {
-      tbtn.onclick = () => {
-        attachTelemetry = true;
-        renderAiDock();
-        void dispatchAiPhoneCommand('请分析我通过 Type-C 采集的手机内存、存储、电池与运行状态数据，指出主要瓶颈并给出具体可执行的优化和清理建议。');
-      };
-    }
-  } else if (phoneContextText) {
+    return;
+  }
+
+  if (phoneContextText) {
     const sendScreenBtn = `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 AI 帮我整理</button></div>`;
     const previewCard =
       lastScreenPreviewUri || lastScreenNotice
         ? `<div class="screen-preview-card" data-stale="${lastScreenIsStale ? 'true' : 'false'}">
-            ${lastScreenPreviewUri ? `<img src="${lastScreenPreviewUri}" alt="识别的截屏" />` : ''}
+            ${lastScreenPreviewUri ? `<img src="${lastScreenPreviewUri}" alt="识别的截屏" decoding="async" />` : ''}
             <div class="screen-preview-info">
               <span>${escapeHtml(lastScreenNotice || '已识别这张截屏')}</span>
             </div>
           </div>`
         : '';
     resBox.innerHTML = `${sendScreenBtn}${previewCard}<pre class="context-pre">${escapeHtml(phoneContextText)}</pre>`;
-    const sbtn = document.getElementById('btn-send-screen') as HTMLButtonElement | null;
-    if (sbtn) {
-      sbtn.onclick = () => {
-        attachContextText = true;
-        renderAiDock();
-        void dispatchAiPhoneCommand(`请根据我采集的「${phoneContextLabel || '手机内容'}」提取重点并整理给我。`);
-      };
-    }
-  } else {
-    resBox.innerHTML =
-      '<div class="empty-state"><p class="empty-sub">点上方应用名称即可查看文件，选中后在下方告诉 AI 怎么处理</p></div>';
+    return;
   }
-  renderAiDock();
 
-  // File space list
+  resBox.innerHTML =
+    '<div class="empty-state"><p class="empty-sub">点上方应用名称即可查看文件，选中后在下方告诉 AI 怎么处理</p></div>';
+}
+
+function patchPhoneRowPreview(remotePath: string, prev: PhoneFilePreview) {
+  const idx = phoneFiles.findIndex((f) => f.remote_path === remotePath);
+  if (idx < 0) return;
+  const f = phoneFiles[idx];
+  const resBox = document.getElementById('phone-results');
+  if (!resBox) return;
+  const zoomBtn = resBox.querySelector<HTMLButtonElement>(`button[data-zoom-idx="${idx}"]`);
+  if (zoomBtn && prev.thumb_uri) {
+    const existingImg = zoomBtn.querySelector('img');
+    if (existingImg) {
+      if (existingImg.getAttribute('src') !== prev.thumb_uri) {
+        existingImg.src = prev.thumb_uri;
+      }
+    } else {
+      const img = document.createElement('img');
+      img.decoding = 'async';
+      img.alt = f.name;
+      img.src = prev.thumb_uri;
+      zoomBtn.replaceChildren(img);
+    }
+  }
+  const subEl = resBox.querySelector<HTMLSpanElement>(`span[data-sub-idx="${idx}"]`);
+  if (subEl) {
+    const nextMeta = buildFileMetaParts(f, prev);
+    if (subEl.textContent !== nextMeta) subEl.textContent = nextMeta;
+  }
+  const tagsEl = resBox.querySelector<HTMLDivElement>(`div[data-tags-idx="${idx}"]`);
+  if (tagsEl) {
+    const nextTags = buildFileExtraTagsHtml(prev);
+    if (tagsEl.innerHTML !== nextTags) tagsEl.innerHTML = nextTags;
+  }
+}
+
+function syncPhoneRowSelection(remotePath: string, selected: boolean) {
+  const idx = phoneFiles.findIndex((f) => f.remote_path === remotePath);
+  if (idx < 0) return;
+  const resBox = document.getElementById('phone-results');
+  if (!resBox) return;
+  const row = resBox.querySelector<HTMLDivElement>(`.list-row[data-row-idx="${idx}"]`);
+  if (row) row.classList.toggle('is-selected', selected);
+  const chk = resBox.querySelector<HTMLInputElement>(`input[data-chk-idx="${idx}"]`);
+  if (chk && chk.checked !== selected) chk.checked = selected;
+  const btn = resBox.querySelector<HTMLButtonElement>(`button[data-sel-idx="${idx}"]`);
+  if (btn) btn.textContent = selected ? '已选' : '选中';
+}
+
+function syncAllVisibleRowSelections() {
+  const selectedSet = new Set(selectedPhoneFiles.map((x) => x.remote_path));
+  phoneFiles.forEach((f, idx) => {
+    const sel = selectedSet.has(f.remote_path);
+    const resBox = document.getElementById('phone-results');
+    if (!resBox) return;
+    const row = resBox.querySelector<HTMLDivElement>(`.list-row[data-row-idx="${idx}"]`);
+    if (row) row.classList.toggle('is-selected', sel);
+    const chk = resBox.querySelector<HTMLInputElement>(`input[data-chk-idx="${idx}"]`);
+    if (chk && chk.checked !== sel) chk.checked = sel;
+    const btn = resBox.querySelector<HTMLButtonElement>(`button[data-sel-idx="${idx}"]`);
+    if (btn) btn.textContent = sel ? '已选' : '选中';
+  });
+}
+
+function renderFolders() {
   const folderBox = $<HTMLDivElement>('folders-list');
   const folders = state.task_folders || [];
+  const sig = JSON.stringify(folders.map((f) => [f.folder_path, f.name, f.status, f.requirement]));
+  if (sig === lastFoldersSig) return;
+  lastFoldersSig = sig;
   if (folders.length === 0) {
     folderBox.innerHTML =
       '<div class="empty-state"><p class="empty-title">还没有处理记录</p><p class="empty-sub">交给 AI 处理的手机文件和结果会自动保存在这里</p></div>';
-  } else {
-    folderBox.innerHTML = folders
-      .map(
-        (f, idx) => `
-      <div class="list-row">
-        <div class="list-main">
-          <div class="row-head">
-            <span class="row-title">${escapeHtml(f.name)}</span>
-            <span class="badge" data-tone="${f.status === 'COMMITTED' ? 'ok' : 'warn'}">${f.status === 'COMMITTED' ? '已保存' : '处理中'}</span>
-          </div>
-          <span class="row-sub">${escapeHtml(f.requirement || f.folder_path)}</span>
-        </div>
-        <div class="row-actions">
-          <button class="btn-ghost btn-sm" data-open-idx="${idx}">打开</button>
-          ${f.status !== 'COMMITTED' ? `<button class="btn-ghost btn-sm" data-commit-idx="${idx}">保留</button>` : ''}
-          <button class="btn-ghost btn-sm btn-danger-text" data-discard-idx="${idx}">删除</button>
-        </div>
-      </div>`
-      )
-      .join('');
-
-    folderBox.querySelectorAll<HTMLButtonElement>('button[data-open-idx]').forEach((btn) => {
-      btn.onclick = async () => {
-        const f = folders[Number(btn.dataset.openIdx)];
-        if (!f) return;
-        try {
-          await app.request({
-            method: 'com.google.antigravity/toggle-aux-pane',
-            params: { tabType: 'fileView', uri: f.file_uri },
-          });
-        } catch {
-          setFeedback(`目录路径：${f.folder_path}`, 'neutral');
-        }
-      };
-    });
-    folderBox.querySelectorAll<HTMLButtonElement>('button[data-commit-idx]').forEach((btn) => {
-      btn.onclick = async () => {
-        const f = folders[Number(btn.dataset.commitIdx)];
-        if (!f) return;
-        await app.callServerTool({
-          name: 'sandbox_finalize_task_folder',
-          arguments: { task_dir: f.folder_path, action: 'commit', workspace_root: state.workspace_root },
-        });
-        setFeedback(`已固化 ${f.name}`, 'ok');
-        await refreshDashboard(false);
-      };
-    });
-    folderBox.querySelectorAll<HTMLButtonElement>('button[data-discard-idx]').forEach((btn) => {
-      btn.onclick = async () => {
-        const f = folders[Number(btn.dataset.discardIdx)];
-        if (!f) return;
-        await app.callServerTool({
-          name: 'sandbox_finalize_task_folder',
-          arguments: { task_dir: f.folder_path, action: 'discard', workspace_root: state.workspace_root },
-        });
-        setFeedback(`已清理 ${f.name}`, 'warn');
-        await refreshDashboard(false);
-      };
-    });
+    return;
   }
+  folderBox.innerHTML = folders
+    .map(
+      (f, idx) => `
+    <div class="list-row">
+      <div class="list-main">
+        <div class="row-head">
+          <span class="row-title">${escapeHtml(f.name)}</span>
+          <span class="badge" data-tone="${f.status === 'COMMITTED' ? 'ok' : 'warn'}">${f.status === 'COMMITTED' ? '已保存' : '处理中'}</span>
+        </div>
+        <span class="row-sub">${escapeHtml(f.requirement || f.folder_path)}</span>
+      </div>
+      <div class="row-actions">
+        <button class="btn-ghost btn-sm" data-open-idx="${idx}">打开</button>
+        ${f.status !== 'COMMITTED' ? `<button class="btn-ghost btn-sm" data-commit-idx="${idx}">保留</button>` : ''}
+        <button class="btn-ghost btn-sm btn-danger-text" data-discard-idx="${idx}">删除</button>
+      </div>
+    </div>`
+    )
+    .join('');
+
+  folderBox.querySelectorAll<HTMLButtonElement>('button[data-open-idx]').forEach((btn) => {
+    btn.onclick = async () => {
+      const f = folders[Number(btn.dataset.openIdx)];
+      if (!f) return;
+      try {
+        await app.request({
+          method: 'com.google.antigravity/toggle-aux-pane',
+          params: { tabType: 'fileView', uri: f.file_uri },
+        });
+      } catch {
+        setFeedback(`目录路径：${f.folder_path}`, 'neutral');
+      }
+    };
+  });
+  folderBox.querySelectorAll<HTMLButtonElement>('button[data-commit-idx]').forEach((btn) => {
+    btn.onclick = async () => {
+      const f = folders[Number(btn.dataset.commitIdx)];
+      if (!f) return;
+      await app.callServerTool({
+        name: 'sandbox_finalize_task_folder',
+        arguments: { task_dir: f.folder_path, action: 'commit', workspace_root: state.workspace_root },
+      });
+      setFeedback(`已保存 ${f.name}`, 'ok');
+      await refreshDashboard(false);
+    };
+  });
+  folderBox.querySelectorAll<HTMLButtonElement>('button[data-discard-idx]').forEach((btn) => {
+    btn.onclick = async () => {
+      const f = folders[Number(btn.dataset.discardIdx)];
+      if (!f) return;
+      await app.callServerTool({
+        name: 'sandbox_finalize_task_folder',
+        arguments: { task_dir: f.folder_path, action: 'discard', workspace_root: state.workspace_root },
+      });
+      setFeedback(`已删除 ${f.name}`, 'warn');
+      await refreshDashboard(false);
+    };
+  });
+}
+
+function renderAll() {
+  renderKeepAwake();
+  renderHeaderCounts();
+  renderDevices();
+  renderPhoneResults();
+  renderAiDock();
+  renderFolders();
 }
 
 async function refreshDashboard(silent = false) {
@@ -1242,7 +1375,7 @@ async function startPhoneLiveStream(mode: 'auto' | 'usb' | 'web_cast' = 'auto') 
       phoneFiles = [];
       phoneApps = [];
       phoneContextText = String(sc.error || '未能启动实时视频流');
-      renderAll();
+      renderPhoneResults();
       return;
     }
     renderLiveStage(sc);
@@ -1327,63 +1460,94 @@ async function stopPhoneLiveStream(sendToChat = false) {
   }
 }
 
+function ensurePhoneChipsDelegation() {
+  if (phoneChipsDelegated) return;
+  const bar = document.getElementById('phone-chip-bar');
+  if (!bar) return;
+  phoneChipsDelegated = true;
+  bar.addEventListener('click', (ev) => {
+    const btn = (ev.target as HTMLElement | null)?.closest('button') as HTMLButtonElement | null;
+    if (!btn || !bar.contains(btn)) return;
+    if (btn.id === 'btn-toggle-more-apps') {
+      showInstalledOnlyChips = !showInstalledOnlyChips;
+      lastChipsSig = '';
+      renderPhoneChips();
+      return;
+    }
+    const id = btn.dataset.dynId;
+    if (!id) return;
+    activeCategory = id;
+    setActiveChipUI(id);
+    const chip = phoneFilters.find((f) => f.id === id);
+    void scanPhoneFiles({
+      category: id,
+      paths: chip?.paths,
+      extensions: chip?.extensions,
+      package_name: chip?.package_name || undefined,
+      bundle_id: chip?.bundle_id || undefined,
+      label: chip?.label,
+    });
+  });
+}
+
+function setActiveChipUI(activeId: string) {
+  const bar = document.getElementById('phone-chip-bar');
+  if (!bar) return;
+  bar.querySelectorAll<HTMLButtonElement>('button[data-dyn-id]').forEach((b) => {
+    const on = b.dataset.dynId === activeId;
+    if (b.classList.contains('active') !== on) {
+      b.classList.toggle('active', on);
+    }
+  });
+}
+
 function renderPhoneChips() {
+  ensurePhoneChipsDelegation();
   const bar = document.getElementById('phone-chip-bar');
   if (!bar) return;
   const readyDev = (state.devices || []).find((d) => d.state === 'ready');
   if (!readyDev) {
     const anyDev = (state.devices || [])[0];
+    const sig = anyDev ? 'locked' : 'none';
+    if (sig === lastChipsSig) return;
+    lastChipsSig = sig;
     bar.innerHTML = anyDev
       ? `<span class="empty-sub">请在手机上解锁并点「传输文件」或「信任」</span>`
       : '<span class="empty-sub">连上手机后自动显示已装应用</span>';
     return;
   }
   if (phoneFiltersLoading && phoneFilters.length === 0) {
+    if (lastChipsSig === 'loading') return;
+    lastChipsSig = 'loading';
     bar.innerHTML = `<span class="empty-sub">正在读取手机应用…</span>`;
     return;
   }
   if (phoneFilters.length === 0) {
+    if (lastChipsSig === 'fallback') return;
+    lastChipsSig = 'fallback';
     bar.innerHTML = '<button class="chip active" data-dyn-id="all">全部</button>';
-  } else {
-    const primary = phoneFilters.filter((f) => f.group !== 'installed_only');
-    const extra = phoneFilters.filter((f) => f.group === 'installed_only');
-    const visible = showInstalledOnlyChips ? [...primary, ...extra] : primary;
-    let html = visible
-      .map((chip) => {
-        const isAct = chip.id === activeCategory;
-        const title = chip.paths.length ? `目录：${chip.paths.join('、')}` : chip.package_name || chip.label;
-        return `<button class="chip${isAct ? ' active' : ''}" data-dyn-id="${escapeHtml(chip.id)}" title="${escapeHtml(title)}">${escapeHtml(chip.label)}</button>`;
-      })
-      .join('');
-    if (extra.length > 0) {
-      html += `<button class="chip" id="btn-toggle-more-apps" title="展开/收起检测到但暂未在公共目录导出文件的已装应用">${showInstalledOnlyChips ? '收起更多应用' : `+ 更多已装应用 (${extra.length})`}</button>`;
-    }
-    bar.innerHTML = html;
+    return;
   }
-
-  bar.querySelectorAll<HTMLButtonElement>('[data-dyn-id]').forEach((btn) => {
-    btn.onclick = () => {
-      const id = btn.dataset.dynId || 'all';
-      activeCategory = id;
-      renderPhoneChips();
-      const chip = phoneFilters.find((f) => f.id === id);
-      void scanPhoneFiles({
-        category: id,
-        paths: chip?.paths,
-        extensions: chip?.extensions,
-        package_name: chip?.package_name || undefined,
-        bundle_id: chip?.bundle_id || undefined,
-        label: chip?.label,
-      });
-    };
-  });
-  const moreBtn = document.getElementById('btn-toggle-more-apps');
-  if (moreBtn) {
-    moreBtn.onclick = () => {
-      showInstalledOnlyChips = !showInstalledOnlyChips;
-      renderPhoneChips();
-    };
+  const primary = phoneFilters.filter((f) => f.group !== 'installed_only');
+  const extra = phoneFilters.filter((f) => f.group === 'installed_only');
+  const visible = showInstalledOnlyChips ? [...primary, ...extra] : primary;
+  const sig = `${showInstalledOnlyChips ? '1' : '0'}|${visible.map((c) => `${c.id}:${c.label}`).join(',')}|${extra.length}`;
+  if (sig === lastChipsSig) {
+    setActiveChipUI(activeCategory);
+    return;
   }
+  lastChipsSig = sig;
+  let html = visible
+    .map((chip) => {
+      const isAct = chip.id === activeCategory;
+      const title = chip.paths.length ? `目录：${chip.paths.join('、')}` : chip.package_name || chip.label;
+      return `<button class="chip${isAct ? ' active' : ''}" data-dyn-id="${escapeHtml(chip.id)}" title="${escapeHtml(title)}">${escapeHtml(chip.label)}</button>`;
+    })
+    .join('');
+  if (extra.length > 0) {
+    html += `<button class="chip" id="btn-toggle-more-apps" title="展开/收起检测到但暂未在公共目录导出文件的已装应用">${showInstalledOnlyChips ? '收起更多应用' : `+ 更多已装应用 (${extra.length})`}</button>`;
+  }
+  bar.innerHTML = html;
 }
 
 async function loadPhoneFilters(serial: string, fresh = false) {
@@ -1419,8 +1583,10 @@ async function scanPhoneFiles(
     bundle_id?: string;
     package_name?: string;
     label?: string;
+    fresh?: boolean;
   } = {}
 ) {
+  const seq = ++scanSeq;
   const category = opts.category || activeCategory;
   const chip = phoneFilters.find((f) => f.id === category);
   const paths = opts.paths !== undefined ? opts.paths : chip?.paths;
@@ -1430,43 +1596,106 @@ async function scanPhoneFiles(
   const label = opts.label || chip?.label || category;
 
   const query = $<HTMLInputElement>('phone-query').value.trim();
-  setFeedback(`正在读取「${label}」…`, 'warn');
+  const serial = (state.devices || []).find((d) => d.state === 'ready')?.serial || '';
+  const cacheKey = `${serial}|${category}|${query}|${(paths || []).join(',')}|${(extensions || []).join(',')}|${bundleId || ''}|${packageName || ''}`;
+
   phoneApps = [];
   phoneTelemetry = null;
+  lastScreenCapturePath = '';
+  lastScreenPreviewUri = '';
+  lastScreenNotice = '';
+  lastScreenIsStale = false;
+
+  // Frame-0 0ms SWR hit: paint cached files + thumbnails immediately!
+  const cached = !opts.fresh ? filesCache.get(cacheKey) : undefined;
+  const nowMs = Date.now();
+  if (cached) {
+    phoneFiles = cached.files;
+    phoneContextText = cached.contextText;
+    renderPhoneResults();
+    setFeedback(`${label} · ${phoneFiles.length} 项`, 'ok');
+    if (phoneFiles.length > 0) {
+      void loadPhoneFilePreviews(phoneFiles, seq, category, label);
+    }
+    // Skip redundant USB re-fetch when cache is fresh (<20s)
+    if (nowMs - cached.ts < 20_000) {
+      return;
+    }
+  } else {
+    setFeedback(`正在打开「${label}」…`, 'neutral');
+    const resBox = document.getElementById('phone-results');
+    if (resBox) resBox.classList.add('is-loading');
+  }
+
   const args: Record<string, unknown> = { category, query, max_results: 30 };
+  if (opts.fresh) args.fresh = true;
   if (paths && paths.length) args.paths = paths;
   if (extensions && extensions.length) args.extensions = extensions;
   if (bundleId) args.bundle_id = bundleId;
   if (packageName && !(paths && paths.length)) args.package_name = packageName;
 
-  const res = await app.callServerTool({ name: 'phone_list_files', arguments: args });
-  const sc = (res.structuredContent || {}) as Record<string, unknown>;
-  if (res.isError || sc.error) {
-    phoneFiles = [];
-    phoneContextText = String(sc.error || '读取失败');
-    setFeedback('读取失败', 'err');
-  } else {
-    phoneFiles = (sc.files as PhoneFile[]) || [];
-    if (phoneFiles.length) {
-      phoneContextText = '';
-    } else if (chip?.group === 'installed_only') {
-      phoneContextText = `「${label}」暂无可读取的文件`;
-    } else {
-      phoneContextText = `「${label}」里暂时没有文件`;
+  try {
+    const res = await app.callServerTool({ name: 'phone_list_files', arguments: args });
+    if (seq !== scanSeq) return; // User clicked another category; drop obsolete response cleanly!
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.error) {
+      if (!cached) {
+        phoneFiles = [];
+        phoneContextText = String(sc.error || '读取失败');
+        renderPhoneResults();
+        setFeedback('读取失败', 'err');
+      }
+      return;
     }
+    const nextFiles = (sc.files as PhoneFile[]) || [];
+    const nextCtx = nextFiles.length
+      ? ''
+      : chip?.group === 'installed_only'
+      ? `「${label}」暂无可读取的文件`
+      : `「${label}」里暂时没有文件`;
+    filesCache.set(cacheKey, { files: nextFiles, contextText: nextCtx, ts: Date.now() });
+
+    const prevSig = phoneFiles.map((f) => `${f.remote_path}:${f.size_bytes}`).join('|');
+    const nextSig = nextFiles.map((f) => `${f.remote_path}:${f.size_bytes}`).join('|');
+    const changed = !cached || prevSig !== nextSig || phoneContextText !== nextCtx;
+    phoneFiles = nextFiles;
+    phoneContextText = nextCtx;
     setFeedback(`${label} · ${phoneFiles.length} 项`, 'ok');
+    if (changed) {
+      renderPhoneResults();
+    } else {
+      document.getElementById('phone-results')?.classList.remove('is-loading');
+    }
+    if (phoneFiles.length > 0) {
+      void loadPhoneFilePreviews(phoneFiles, seq, category, label);
+    }
+  } catch (err) {
+    if (seq !== scanSeq) return;
+    document.getElementById('phone-results')?.classList.remove('is-loading');
+    if (!cached) {
+      setFeedback(`读取失败：${String(err)}`, 'err');
+    }
   }
-  renderAll();
-  if (phoneFiles.length > 0) {
-    void loadPhoneFilePreviews(phoneFiles);
-  }
+}
+
+function updateLightboxMeta(file: PhoneFile) {
+  const meta = document.getElementById('lb-meta');
+  if (!meta) return;
+  const prev = phoneFilePreviews[file.remote_path];
+  const parts = [
+    prev?.origin_label || file.source,
+    prev?.friendly_time || file.modified_hint,
+    formatBytes(file.size_bytes),
+    prev?.chat_group ? `群聊：${prev.chat_group}` : prev?.chat_note || '',
+    prev?.ocr_snippet ? `画面文字：${prev.ocr_snippet}` : '',
+  ].filter(Boolean);
+  meta.textContent = parts.join(' · ');
 }
 
 function openImageLightbox(file: PhoneFile) {
   const lb = document.getElementById('img-lightbox') as HTMLDivElement | null;
   const img = document.getElementById('lb-img') as HTMLImageElement | null;
   const ttl = document.getElementById('lb-title');
-  const meta = document.getElementById('lb-meta');
   if (!lb || !img) return;
   lightboxFile = file;
   const prev = phoneFilePreviews[file.remote_path];
@@ -1478,45 +1707,118 @@ function openImageLightbox(file: PhoneFile) {
   } else {
     img.hidden = true;
   }
-  if (meta) {
-    const parts = [
-      prev?.origin_label || file.source,
-      prev?.friendly_time || file.modified_hint,
-      formatBytes(file.size_bytes),
-      prev?.chat_group ? `群聊：${prev.chat_group}` : prev?.chat_note || '',
-      prev?.ocr_snippet ? `画面文字：${prev.ocr_snippet}` : '',
-    ].filter(Boolean);
-    meta.textContent = parts.join(' · ');
-  }
+  updateLightboxMeta(file);
   lb.hidden = false;
+
+  // On-demand single-image OCR when opening lightbox (runs from server RAM cache with zero USB I/O!)
+  if (!prev?.ocr_done) {
+    void (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: 'app_phone_fetch_previews',
+          arguments: {
+            items: [
+              {
+                remote_path: file.remote_path,
+                name: file.name,
+                modified_hint: file.modified_hint,
+                metadata: file.metadata || {},
+              },
+            ],
+            with_ocr: true,
+          },
+        });
+        const sc = (res.structuredContent || {}) as Record<string, unknown>;
+        const map = (sc.previews || {}) as Record<string, PhoneFilePreview>;
+        const got = map[file.remote_path];
+        if (got) {
+          phoneFilePreviews[file.remote_path] = got;
+          patchPhoneRowPreview(file.remote_path, got);
+          if (lightboxFile?.remote_path === file.remote_path) {
+            if (got.preview_uri || got.thumb_uri) {
+              img.src = got.preview_uri || got.thumb_uri || '';
+              img.hidden = false;
+            }
+            updateLightboxMeta(file);
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+  }
 }
 
-async function loadPhoneFilePreviews(files: PhoneFile[]) {
-  const targets = files.slice(0, 20);
-  if (!targets.length) return;
+async function fetchPreviewChunk(items: PhoneFile[], seq: number, withOcr: boolean): Promise<boolean> {
+  if (!items.length || seq !== scanSeq) return false;
   try {
     const res = await app.callServerTool({
       name: 'app_phone_fetch_previews',
       arguments: {
-        items: targets.map((f) => ({
+        items: items.map((f) => ({
           remote_path: f.remote_path,
           name: f.name,
           modified_hint: f.modified_hint,
           metadata: f.metadata || {},
         })),
-        with_ocr: true,
+        with_ocr: withOcr,
       },
     });
+    if (seq !== scanSeq) return false;
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (!res.isError && sc.ok !== false && sc.previews && typeof sc.previews === 'object') {
-      phoneFilePreviews = {
-        ...phoneFilePreviews,
-        ...(sc.previews as Record<string, PhoneFilePreview>),
-      };
-      renderAll();
+      const incoming = sc.previews as Record<string, PhoneFilePreview>;
+      Object.entries(incoming).forEach(([rp, prev]) => {
+        phoneFilePreviews[rp] = prev;
+        patchPhoneRowPreview(rp, prev);
+      });
+      return true;
     }
   } catch {
     // non-fatal thumbnail enhancement
+  }
+  return false;
+}
+
+async function loadPhoneFilePreviews(files: PhoneFile[], seq: number, category = '', label = '') {
+  const candidates = files.slice(0, 20);
+  if (!candidates.length) return;
+  const uncached = candidates.filter((f) => {
+    const prev = phoneFilePreviews[f.remote_path];
+    if (!prev) return true;
+    const dot = f.name.lastIndexOf('.');
+    const ext = dot >= 0 ? f.name.slice(dot).toLowerCase() : '';
+    return MEDIA_EXTS.has(ext) && !prev.thumb_uri;
+  });
+
+  // Chunk 1: first 8 visible items (~150-220ms, NO OCR blocking!)
+  if (uncached.length > 0) {
+    await fetchPreviewChunk(uncached.slice(0, 8), seq, false);
+    if (seq !== scanSeq) return;
+    // Chunk 2: remaining items 9..20 silently in background
+    if (uncached.length > 8) {
+      await fetchPreviewChunk(uncached.slice(8, 20), seq, false);
+      if (seq !== scanSeq) return;
+    }
+  }
+
+  // Lazy non-blocking RAM-only OCR for top 3 WeChat/Screenshot images so chat-group tags appear
+  // automatically WITHOUT delaying thumbnails or holding the USB lock!
+  const isChatLike =
+    /weixin|wechat|微信|qq|screenshot|截屏/i.test(category) || /微信|QQ|截屏/i.test(label);
+  if (isChatLike && seq === scanSeq) {
+    const needOcr = candidates
+      .filter((f) => {
+        const dot = f.name.lastIndexOf('.');
+        const ext = dot >= 0 ? f.name.slice(dot).toLowerCase() : '';
+        if (!MEDIA_EXTS.has(ext) || ext === '.mp4' || ext === '.mov') return false;
+        const p = phoneFilePreviews[f.remote_path];
+        return Boolean(p?.thumb_uri) && !p?.ocr_done;
+      })
+      .slice(0, 3);
+    if (needOcr.length > 0) {
+      await fetchPreviewChunk(needOcr, seq, true);
+    }
   }
 }
 
@@ -1683,7 +1985,8 @@ function toggleSelectPhoneFile(file: PhoneFile, selected: boolean) {
   } else if (!selected && exists) {
     selectedPhoneFiles = selectedPhoneFiles.filter((x) => x.remote_path !== file.remote_path);
   }
-  renderAll();
+  syncPhoneRowSelection(file.remote_path, selected);
+  renderAiDock();
 }
 
 function renderAiDock() {
@@ -1721,8 +2024,9 @@ function renderAiDock() {
     pillsBox.innerHTML = pills.join('');
     pillsBox.querySelectorAll<HTMLButtonElement>('[data-rm-pfile]').forEach((b) => {
       b.onclick = () => {
-        selectedPhoneFiles.splice(Number(b.dataset.rmPfile), 1);
-        renderAll();
+        const removed = selectedPhoneFiles.splice(Number(b.dataset.rmPfile), 1)[0];
+        if (removed) syncPhoneRowSelection(removed.remote_path, false);
+        renderAiDock();
       };
     });
     pillsBox.querySelectorAll<HTMLButtonElement>('[data-rm-lfile]').forEach((b) => {
@@ -1886,8 +2190,10 @@ async function dispatchAiPhoneCommand(explicitPrompt?: string) {
   }
 }
 
-async function loadLanDropState(action: string, extra: Record<string, unknown> = {}) {
-  setFeedback(action === 'scan' ? '正在扫描局域网设备…' : action === 'send' ? '正在局域网极速传输…' : '同步局域网快传…', 'neutral');
+async function loadLanDropState(action: string, extra: Record<string, unknown> = {}, silent = false) {
+  if (!silent) {
+    setFeedback(action === 'scan' ? '正在查找附近设备…' : action === 'send' ? '正在发送…' : '正在刷新快传状态…', 'neutral');
+  }
   try {
     const res = await app.callServerTool({
       name: 'app_landrop_action',
@@ -1899,21 +2205,24 @@ async function loadLanDropState(action: string, extra: Record<string, unknown> =
     });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.ok === false) {
-      setFeedback(String(sc.error || '局域网快传操作失败'), 'err');
+      if (!silent) setFeedback(String(sc.error || '快传操作失败'), 'err');
       return;
     }
     if (action === 'send') {
-      setFeedback(`已直传 ${String(sc.sent_count || 0)} 项到对方设备`, 'ok');
+      setFeedback(`已发送 ${String(sc.sent_count || 0)} 项`, 'ok');
       const box = document.getElementById('ld-send-box');
       if (box) box.hidden = true;
-      await loadLanDropState('status');
+      await loadLanDropState('status', {}, true);
       return;
     }
     lanDropState = (sc.status as Record<string, unknown>) || sc;
+    lastLanDropFetchTs = Date.now();
     renderLanDrop();
-    setFeedback(action === 'scan' ? `扫描完成 · 发现 ${((lanDropState.peers as unknown[]) || []).length} 台设备` : '局域网快传就绪', 'ok');
+    if (!silent) {
+      setFeedback(action === 'scan' ? `发现 ${((lanDropState.peers as unknown[]) || []).length} 台设备` : '已就绪', 'ok');
+    }
   } catch (err) {
-    setFeedback(`局域网快传异常：${String(err)}`, 'err');
+    if (!silent) setFeedback(`快传异常：${String(err)}`, 'err');
   }
 }
 
@@ -2076,9 +2385,18 @@ function bindUI() {
   });
 
   $<HTMLButtonElement>('btn-refresh').onclick = async () => {
+    filesCache.clear();
+    lastChipsSig = '';
+    lastDevicesSig = '';
+    lastFoldersSig = '';
     await refreshDashboard(false);
     const readyDev = (state.devices || []).find((d) => d.state === 'ready');
-    if (readyDev) void loadPhoneFilters(readyDev.serial, true);
+    if (readyDev) {
+      await loadPhoneFilters(readyDev.serial, true);
+      if (phoneFiles.length > 0) {
+        void scanPhoneFiles({ category: activeCategory, fresh: true });
+      }
+    }
   };
   const btnAwakeToggle = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
   if (btnAwakeToggle) {
@@ -2162,34 +2480,41 @@ function bindUI() {
   const btnInspect = document.getElementById('btn-phone-inspect') as HTMLButtonElement | null;
   if (btnInspect) {
     btnInspect.onclick = async () => {
-      setFeedback('正在读取手机内存、存储、进程与运行数据…', 'warn');
+      const seq = ++scanSeq;
+      setFeedback('正在读取手机状态…', 'neutral');
       phoneFiles = [];
       phoneApps = [];
       phoneContextText = '';
       phoneTelemetry = null;
+      document.getElementById('phone-results')?.classList.add('is-loading');
       const res = await app.callServerTool({ name: 'app_phone_inspect_system', arguments: {} });
+      if (seq !== scanSeq) return;
       const sc = (res.structuredContent || {}) as Record<string, unknown>;
       if (res.isError || sc.ok === false || sc.error) {
-        phoneContextText = String(sc.error || '读取系统数据失败');
-        phoneContextLabel = '系统数据';
+        phoneContextText = String(sc.error || '读取状态失败');
+        phoneContextLabel = '手机状态';
         setFeedback('读取失败', 'err');
       } else {
         phoneTelemetry = sc;
         attachTelemetry = true;
-        phoneContextLabel = '内存与系统数据';
-        setFeedback('已读取手机实时内存与系统数据（已自动附带到底部 AI 指令台）', 'ok');
+        phoneContextLabel = '手机状态';
+        setFeedback('已读取手机状态', 'ok');
       }
-      renderAll();
+      renderPhoneResults();
+      renderAiDock();
     };
   }
 
   $<HTMLButtonElement>('btn-phone-apps').onclick = async () => {
-    setFeedback('读取应用列表', 'warn');
+    const seq = ++scanSeq;
+    setFeedback('正在读取应用…', 'neutral');
     phoneFiles = [];
     phoneTelemetry = null;
     phoneContextText = '';
+    document.getElementById('phone-results')?.classList.add('is-loading');
     const query = $<HTMLInputElement>('phone-query').value.trim();
     const res = await app.callServerTool({ name: 'phone_list_apps', arguments: { query } });
+    if (seq !== scanSeq) return;
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
       phoneContextText = String(sc.error || '读取失败');
@@ -2198,11 +2523,12 @@ function bindUI() {
       phoneApps = (sc.apps as PhoneApp[]) || [];
       setFeedback(`共 ${phoneApps.length} 个应用`, 'ok');
     }
-    renderAll();
+    renderPhoneResults();
   };
 
   $<HTMLButtonElement>('btn-phone-screen').onclick = async () => {
-    setFeedback('正在识别手机画面…', 'warn');
+    const seq = ++scanSeq;
+    setFeedback('正在识别手机画面…', 'neutral');
     phoneFiles = [];
     phoneApps = [];
     phoneTelemetry = null;
@@ -2210,7 +2536,9 @@ function bindUI() {
     lastScreenPreviewUri = '';
     lastScreenNotice = '';
     lastScreenIsStale = false;
+    document.getElementById('phone-results')?.classList.add('is-loading');
     const res = await app.callServerTool({ name: 'phone_read_context', arguments: { mode: 'screen' } });
+    if (seq !== scanSeq) return;
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
       phoneContextText = String(sc.error || '读取失败');
@@ -2226,11 +2554,13 @@ function bindUI() {
       attachContextText = true;
       setFeedback(lastScreenIsStale ? '已识别相册里最近一张截屏（见上方提示）' : `已识别 ${lines.length} 行文字`, lastScreenIsStale ? 'warn' : 'ok');
     }
-    renderAll();
+    renderPhoneResults();
+    renderAiDock();
   };
 
   $<HTMLButtonElement>('btn-phone-notif').onclick = async () => {
-    setFeedback('正在读取手机通知…', 'warn');
+    const seq = ++scanSeq;
+    setFeedback('正在读取手机通知…', 'neutral');
     phoneFiles = [];
     phoneApps = [];
     phoneTelemetry = null;
@@ -2238,11 +2568,13 @@ function bindUI() {
     lastScreenPreviewUri = '';
     lastScreenNotice = '';
     lastScreenIsStale = false;
+    document.getElementById('phone-results')?.classList.add('is-loading');
     const query = $<HTMLInputElement>('phone-query').value.trim();
     const res = await app.callServerTool({
       name: 'phone_read_context',
       arguments: { mode: 'notifications', app_filter: query },
     });
+    if (seq !== scanSeq) return;
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
       phoneContextText = String(sc.error || '读取失败');
@@ -2254,9 +2586,10 @@ function bindUI() {
         : JSON.stringify(sc, null, 2);
       phoneContextLabel = '手机通知';
       attachContextText = true;
-      setFeedback(`已读取 ${notifs.length} 条通知（已附带到底部 AI 指令台）`, 'ok');
+      setFeedback(`已读取 ${notifs.length} 条通知`, 'ok');
     }
-    renderAll();
+    renderPhoneResults();
+    renderAiDock();
   };
 
   const btnAiSend = document.getElementById('btn-ai-send') as HTMLButtonElement | null;
@@ -2277,8 +2610,9 @@ function bindUI() {
       selectedLocalFiles = [];
       attachTelemetry = false;
       attachContextText = false;
-      renderAll();
-      renderLanDrop();
+      syncAllVisibleRowSelections();
+      renderAiDock();
+      if (lanDropState) renderLanDrop();
     };
   }
   const btnAiResClose = document.getElementById('btn-ai-result-close') as HTMLButtonElement | null;
@@ -2317,6 +2651,7 @@ function bindUI() {
       const target = lightboxFile;
       closeLb();
       selectedPhoneFiles = [target];
+      syncAllVisibleRowSelections();
       renderAiDock();
       void dispatchAiPhoneCommand(`请读取我从手机拉取的图片「${target.name}」，识别画面里的全部文字与重点内容并整理给我。`);
     };
@@ -2494,7 +2829,7 @@ async function init() {
     renderPhoneChips();
   }
   if (receivedInitialResult && phoneFiles.length > 0) {
-    renderAll();
+    renderPhoneResults();
   }
   // Only fall back to an explicit dashboard fetch if neither SSR __BOOT nor host tool-result arrived
   if (!receivedInitialResult) {

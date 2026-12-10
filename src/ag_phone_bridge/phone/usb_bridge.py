@@ -216,7 +216,12 @@ class USBPhoneBridge:
             self.adb_path = shutil.which("adb") or "adb"
         self._android_os_cache: Dict[str, str] = {}
         self._ios_info_cache: Dict[str, tuple[PhoneDeviceInfo, float]] = {}
+        self._device_cache: tuple[List[PhoneDeviceInfo], float] = ([], 0.0)
         self.mtp = MTPPhoneBridge()
+
+    def invalidate_device_cache(self) -> None:
+        self._device_cache = ([], 0.0)
+        self.mtp.invalidate_cache()
 
     async def _adb_host_query(self, service: str, timeout: float = 0.08) -> Optional[str]:
         """Query the local ADB server (127.0.0.1:5037) directly over TCP in <1ms without forking a subprocess."""
@@ -274,11 +279,25 @@ class USBPhoneBridge:
     # ------------------------------------------------------------------
     # 1. Live USB Type-C device detection (Android + iOS)
     # ------------------------------------------------------------------
-    async def detect_devices(self) -> List[PhoneDeviceInfo]:
+    async def detect_devices(self, *, use_cache: bool = False) -> List[PhoneDeviceInfo]:
+        now = time.monotonic()
+        # Only serve cached devices when not mocked (tests monkeypatch `_run_adb` / `_detect_ios`)
+        if (
+            use_cache
+            and type(self)._run_adb is USBPhoneBridge._run_adb
+            and self._device_cache[0]
+            and (now - self._device_cache[1]) < 8.0
+        ):
+            return list(self._device_cache[0])
         android_task = asyncio.create_task(self._detect_android())
         ios_task = asyncio.create_task(self._detect_ios())
         android_devs, ios_devs = await asyncio.gather(android_task, ios_task)
-        return android_devs + ios_devs
+        combined = android_devs + ios_devs
+        if combined:
+            self._device_cache = (list(combined), time.monotonic())
+        else:
+            self._device_cache = ([], 0.0)
+        return combined
 
     async def _detect_android(self) -> List[PhoneDeviceInfo]:
         raw_text: Optional[str] = None
@@ -401,6 +420,9 @@ class USBPhoneBridge:
         import platform as _platform
 
         if _platform.system() != "Darwin" or type(self)._run_adb is not USBPhoneBridge._run_adb:
+            return existing
+        # Skip expensive `ioreg` subprocess fork (~60-90ms) when ADB or MTP already identified an Android device!
+        if any(d.platform == "android" for d in existing):
             return existing
         ioreg = shutil.which("ioreg") or "/usr/sbin/ioreg"
         if not Path(ioreg).exists():
@@ -550,7 +572,12 @@ class USBPhoneBridge:
         return devices
 
     async def resolve_device(self, serial: Optional[str] = None, *, allow_mtp_locked: bool = False) -> PhoneDeviceInfo:
-        devices = await self.detect_devices()
+        try:
+            devices = await self.detect_devices(use_cache=True)
+            if not devices:
+                devices = await self.detect_devices(use_cache=False)
+        except TypeError:
+            devices = await self.detect_devices()
         if not devices:
             raise USBPhoneError(
                 "未检测到通过 Type-C 连接的手机。请确认：1) 使用支持数据传输的 Type-C 线连接手机与电脑；"
@@ -2222,10 +2249,10 @@ class USBPhoneBridge:
         items: List[Dict[str, Any]],
         *,
         serial: Optional[str] = None,
-        with_ocr: bool = True,
-        ocr_limit: int = 6,
+        with_ocr: bool = False,
+        ocr_limit: int = 4,
     ) -> Dict[str, Any]:
-        """Fetch real visual thumbnails (MTP OP_GET_THUMB 0x100A), human-readable timestamps, and chat/OCR clues."""
+        """Fetch real visual thumbnails (MTP OP_GET_THUMB 0x100A), human-readable timestamps, and optional parallel OCR clues."""
         import tempfile
         from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
 
@@ -2250,6 +2277,7 @@ class USBPhoneBridge:
                 "chat_group": "",
                 "chat_note": "",
                 "ocr_snippet": "",
+                "ocr_done": False,
             }
             if Path(name).suffix.lower() in img_exts:
                 raw_h = (it.get("metadata") or {}).get("handle")
@@ -2290,18 +2318,17 @@ class USBPhoneBridge:
             img_notifs = [n for n in wx_notifs if any(k in n["text"] for k in ("[图片]", "[视频]", "[文件]", "照片", "图片"))]
             if img_notifs:
                 latest_grp = img_notifs[0]["title"]
-                # Attach recent active WeChat notification group hint to the newest WeChat image
                 for it in target_items[:1]:
                     rp = str(it.get("remote_path") or "")
                     if rp in previews and "微信" in previews[rp]["origin_label"]:
                         previews[rp]["chat_group"] = f"最近通知：{latest_grp}"
                         previews[rp]["chat_note"] = ""
 
-        # 3. Fast offline Apple Vision OCR on up to `ocr_limit` thumbnails to detect chat-screenshot group titles & visual text cues
+        # 3. Optional concurrent Apple Vision OCR (only when explicitly requested, e.g. lightbox / lazy WeChat pass)
         if with_ocr and raw_jpegs:
-            ocr_targets = list(raw_jpegs.items())[: max(0, min(12, ocr_limit))]
+            ocr_targets = list(raw_jpegs.items())[: max(0, min(8, ocr_limit))]
             with tempfile.TemporaryDirectory() as td:
-                for idx, (rp, jbytes) in enumerate(ocr_targets):
+                async def _run_one(idx: int, rp: str, jbytes: bytes) -> None:
                     tmp_jpg = Path(td) / f"th_{idx}.jpg"
                     tmp_jpg.write_bytes(jbytes)
                     try:
@@ -2314,7 +2341,11 @@ class USBPhoneBridge:
                         if snip:
                             previews[rp]["ocr_snippet"] = snip
                     except Exception:
-                        continue
+                        pass
+                    finally:
+                        previews[rp]["ocr_done"] = True
+
+                await asyncio.gather(*(_run_one(i, rp, jb) for i, (rp, jb) in enumerate(ocr_targets)))
 
         return {
             "ok": True,
