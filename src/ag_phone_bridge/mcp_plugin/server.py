@@ -1737,6 +1737,235 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         except (GitWorkflowError, ValueError) as exc:
             return _result(f"Git 工作流失败：{exc}", {"ok": False, "error": str(exc)}, is_error=True)
 
+    # ------------------------------------------------------------------
+    # Native LAN Drop (LocalSend v2.2 Compatible) MCP & Sidecar Tools
+    # ------------------------------------------------------------------
+    async def _landrop_proxy(
+        method: str,
+        endpoint: str,
+        body: Optional[Dict[str, Any]] = None,
+        workspace_root: Optional[str] = None,
+        timeout: float = 20.0,
+    ) -> Optional[Dict[str, Any]]:
+        import httpx
+
+        ws = _resolve_workspace(workspace_root)
+        tok, _ = _read_pairing_config_fast(ws)
+        url = f"http://127.0.0.1:8787/api/remote/landrop/{endpoint.lstrip('/')}"
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as hc:
+                if method.upper() == "GET":
+                    r = await hc.get(url, headers={"X-VH-Token": tok})
+                else:
+                    r = await hc.post(url, headers={"X-VH-Token": tok}, json=body or {})
+                if r.status_code < 500:
+                    data = r.json()
+                    if r.status_code >= 400:
+                        return {"ok": False, "error": data.get("detail") or f"HTTP {r.status_code}"}
+                    return data
+        except Exception:
+            return None
+        return None
+
+    def _local_landrop_fallback(workspace_root: Optional[str] = None) -> Any:
+        from ag_phone_bridge.lan_drop import LanDropService
+
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
+        return LanDropService(workspace_root=ws, sandbox_root=sb)
+
+    @mcp.tool(
+        name="lan_drop_discover",
+        title="发现局域网内附近设备（局域网快传 / LocalSend v2.2 互通）",
+        description=(
+            "Discover nearby phones, tablets, and computers on the same Wi-Fi LAN using zero-config UDP multicast "
+            "(224.0.0.167:53317) or optional /24 subnet scan / direct IP probe. Compatible with all LocalSend v2.2 devices."
+        ),
+    )
+    async def lan_drop_discover(
+        subnet_scan: bool = False,
+        probe_ip: str = "",
+        port: int = 53317,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        if probe_ip.strip():
+            data = await _landrop_proxy(
+                "POST", "probe", {"ip": probe_ip.strip(), "port": port}, workspace_root=workspace_root
+            )
+            if data is None:
+                svc = _local_landrop_fallback(workspace_root)
+                peer = await svc.probe_peer(probe_ip.strip(), port=port, source="manual")
+                data = {"ok": peer is not None, "peer": peer.to_dict() if peer else None, "status": svc.status()}
+            if not data.get("ok"):
+                return _result(f"未在 {probe_ip}:{port} 发现设备：{data.get('error', '')}", data, is_error=True)
+            p = data.get("peer") or {}
+            return _result(f"已发现设备：{p.get('alias')} ({p.get('ip')}:{p.get('port')} · {p.get('device_model')})", data)
+
+        data = await _landrop_proxy(
+            "POST", "scan", {"subnet_scan": subnet_scan, "port": port}, workspace_root=workspace_root, timeout=15.0
+        )
+        if data is None:
+            svc = _local_landrop_fallback(workspace_root)
+            await svc.scan_network(subnet_scan=subnet_scan, port=port)
+            data = svc.status()
+        peers = data.get("peers") or []
+        lines = [f"- {p['alias']} [{p.get('device_type')}] {p['ip']}:{p['port']} ({p.get('protocol')})" for p in peers]
+        txt = (
+            f"局域网快传本机「{data.get('alias')}」（{data.get('lan_ip')}:{data.get('port')}）已发现 {len(peers)} 台附近设备：\n"
+            + ("\n".join(lines) if lines else "暂无其他在线设备（请确认对方已打开万物协同或 LocalSend 且在同一 Wi-Fi）。")
+        )
+        return _result(txt, data)
+
+    @mcp.tool(
+        name="lan_drop_send",
+        title="向局域网内手机/电脑极速直传文件、文件夹或文本",
+        description=(
+            "Beam local files, folders, or text messages straight to any nearby phone or computer over Wi-Fi LAN "
+            "(full LocalSend v2.2 protocol, SHA-256 verified, zero internet/cable needed). "
+            "`target` can be a discovered device alias, fingerprint, or IP[:port]."
+        ),
+    )
+    async def lan_drop_send(
+        target: str,
+        file_paths: Optional[List[str]] = None,
+        text: str = "",
+        pin: str = "",
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        from ag_phone_bridge.lan_drop import LanDropError
+
+        body = {"target": target, "file_paths": file_paths or [], "text": text, "pin": pin}
+        data = await _landrop_proxy("POST", "send", body, workspace_root=workspace_root, timeout=180.0)
+        if data is None:
+            svc = _local_landrop_fallback(workspace_root)
+            try:
+                data = await svc.send_to_peer(target=target, file_paths=file_paths, text=text, pin=pin)
+            except LanDropError as exc:
+                return _result(f"局域网快传发送失败：{exc}", {"ok": False, "error": str(exc)}, is_error=True)
+        if not data.get("ok"):
+            return _result(f"局域网快传发送失败：{data.get('error', '未知错误')}", data, is_error=True)
+        peer = data.get("peer") or {}
+        txt = f"已通过局域网快传发送 {data.get('sent_count', 0)} 项（{data.get('total_bytes', 0)} B）给「{peer.get('alias', target)}」({peer.get('ip', '')})。"
+        return _result(txt, data)
+
+    @mcp.tool(
+        name="lan_drop_inbox",
+        title="查看局域网快传收件箱（已接收文件与文本历史）",
+        description="List recent files, folders, and text messages received over LAN Drop in the isolated sandbox (`局域网快传/`).",
+    )
+    async def lan_drop_inbox(
+        limit: int = 20,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        data = await _landrop_proxy("GET", "status", workspace_root=workspace_root)
+        if data is None:
+            data = _local_landrop_fallback(workspace_root).status()
+        hist = (data.get("history") or [])[: max(1, min(50, limit))]
+        lines = [
+            f"- [{'收' if h.get('direction') == 'receive' else '发'}] {h.get('file_name')} ({h.get('size_bytes')} B) "
+            f"来自/发往 {h.get('peer_alias')} -> `{h.get('local_path')}`"
+            for h in hist
+        ]
+        txt = (
+            f"局域网快传收件箱（保存目录：`{data.get('receive_root')}`，最近 {len(hist)} 条）：\n"
+            + ("\n".join(lines) if lines else "暂无传输记录")
+        )
+        return _result(txt, data)
+
+    @mcp.tool(
+        name="lan_drop_share_link",
+        title="开启/关闭局域网免 App 网页快传分享（浏览器扫码即下）",
+        description="Start or stop a LAN reverse-transfer share session (LocalSend Download API + built-in browser page) so any phone can download files with zero app installed.",
+    )
+    async def lan_drop_share_link(
+        action: str = "start",
+        file_paths: Optional[List[str]] = None,
+        text: str = "",
+        pin: Optional[str] = None,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        body: Dict[str, Any] = {"action": action, "file_paths": file_paths or [], "text": text}
+        if pin is not None:
+            body["pin"] = pin
+        data = await _landrop_proxy("POST", "share", body, workspace_root=workspace_root)
+        if data is None:
+            return _result("请先启动本地远程网关（侧边栏点「一键启动服务」或 `agent-phone remote`）以保持网页分享链接在线。", {"ok": False}, is_error=True)
+        if not data.get("ok"):
+            return _result(f"网页快传操作失败：{data.get('error', '')}", data, is_error=True)
+        sh = data.get("share") or {}
+        if sh.get("active"):
+            lan_ip = get_lan_ip()
+            http_url = f"http://{lan_ip}:8787/landrop"
+            txt = f"已开启局域网免 App 网页快传（{len(sh.get('files') or [])} 个文件）：浏览器打开 `{http_url}` 或 `{sh.get('url')}` 即可直接下载。"
+        else:
+            txt = "已停止局域网网页快传分享。"
+        return _result(txt, data)
+
+    @mcp.tool(name="app_landrop_action", meta=APP_ONLY_META)
+    async def app_landrop_action(
+        action: str = "status",
+        subnet_scan: bool = False,
+        probe_ip: str = "",
+        port: int = 53317,
+        target: str = "",
+        file_paths: Optional[List[str]] = None,
+        text: str = "",
+        alias: Optional[str] = None,
+        quick_save: Optional[bool] = None,
+        pin: Optional[str] = None,
+        session_id: str = "",
+        accept: bool = True,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        act = (action or "status").strip().lower()
+        if act == "scan":
+            res = await _landrop_proxy("POST", "scan", {"subnet_scan": subnet_scan, "port": port}, workspace_root=workspace_root, timeout=15.0)
+        elif act == "probe":
+            res = await _landrop_proxy("POST", "probe", {"ip": probe_ip, "port": port}, workspace_root=workspace_root)
+        elif act == "settings":
+            payload: Dict[str, Any] = {}
+            if alias is not None:
+                payload["alias"] = alias
+            if quick_save is not None:
+                payload["quick_save"] = quick_save
+            if pin is not None:
+                payload["pin"] = pin
+            res = await _landrop_proxy("POST", "settings", payload, workspace_root=workspace_root)
+        elif act == "send":
+            res = await _landrop_proxy(
+                "POST", "send", {"target": target, "file_paths": file_paths or [], "text": text, "pin": pin or ""}, workspace_root=workspace_root, timeout=180.0
+            )
+        elif act == "decide":
+            res = await _landrop_proxy("POST", "decide", {"session_id": session_id, "accept": accept}, workspace_root=workspace_root)
+        elif act in {"share_start", "share_stop"}:
+            res = await _landrop_proxy(
+                "POST",
+                "share",
+                {"action": "start" if act == "share_start" else "stop", "file_paths": file_paths or [], "text": text},
+                workspace_root=workspace_root,
+            )
+        elif act == "open_inbox":
+            import shutil as _shutil
+            import subprocess as _subprocess
+
+            svc = _local_landrop_fallback(workspace_root)
+            svc.receive_root.mkdir(parents=True, exist_ok=True)
+            if _shutil.which("open"):
+                _subprocess.Popen(["open", str(svc.receive_root)], stdout=_subprocess.DEVNULL, stderr=_subprocess.DEVNULL)
+            res = await _landrop_proxy("GET", "status", workspace_root=workspace_root) or svc.status()
+        else:
+            res = await _landrop_proxy("GET", "status", workspace_root=workspace_root)
+
+        if res is None:
+            svc = _local_landrop_fallback(workspace_root)
+            res = svc.status()
+            res["gateway_offline"] = True
+        else:
+            res.setdefault("gateway_offline", False)
+            lan_ip = get_lan_ip()
+            res["http_web_url"] = f"http://{lan_ip}:8787/landrop"
+        return _result("ok", res, is_error=res.get("ok") is False)
+
     return mcp
 
 

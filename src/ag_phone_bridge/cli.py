@@ -111,6 +111,15 @@ def main(argv: list[str] | None = None) -> int:
     p_hoff.add_argument("--wait", action="store_true", help="Wait for target harness to finish and print its reply")
     p_hoff.add_argument("instruction", nargs="?", default="", help="Optional follow-up instruction for the target agent")
 
+    p_drop = sub.add_parser("drop", help="Native LAN Drop (LocalSend v2.2 compatible zero-internet LAN file/text transfer)")
+    p_drop.add_argument("action", nargs="?", default="scan", choices=["scan", "send", "inbox", "serve"])
+    p_drop.add_argument("--to", default="", dest="target", help="Target peer alias or IP[:port] for `send`")
+    p_drop.add_argument("--text", default="", help="Plain text/clipboard message to send")
+    p_drop.add_argument("--pin", default="", help="Optional PIN code")
+    p_drop.add_argument("--subnet", action="store_true", help="Also sweep /24 subnet over HTTP when multicast is blocked")
+    p_drop.add_argument("--port", type=int, default=53317, help="LAN Drop port (default 53317)")
+    p_drop.add_argument("files", nargs="*", help="Files or folders to send")
+
     args = parser.parse_args(argv)
     ws = args.workspace.expanduser().resolve()
 
@@ -287,6 +296,48 @@ def main(argv: list[str] | None = None) -> int:
         )
         console.print_json(json.dumps(rec.to_dict(), ensure_ascii=False))
         return 0 if rec.status != "failed" else 1
+
+    if args.command == "drop":
+        from ag_phone_bridge.lan_drop import LanDropService
+
+        svc = LanDropService(workspace_root=ws, port=args.port)
+        if args.action == "inbox":
+            console.print_json(json.dumps(svc.status(), ensure_ascii=False))
+            return 0
+        if args.action == "scan":
+            async def _do_scan() -> list[dict]:
+                await svc.start()
+                try:
+                    return await svc.scan_network(subnet_scan=bool(args.subnet), port=args.port)
+                finally:
+                    await svc.stop()
+
+            peers = asyncio.run(_do_scan())
+            console.print_json(json.dumps({"ok": True, "peers": peers}, ensure_ascii=False))
+            return 0
+        if args.action == "send":
+            res = asyncio.run(
+                svc.send_to_peer(target=args.target, file_paths=list(args.files or []), text=args.text, pin=args.pin)
+            )
+            console.print_json(json.dumps(res, ensure_ascii=False))
+            return 0
+        if args.action == "serve":
+            async def _serve_forever() -> None:
+                st = await svc.start()
+                console.print(f"[green]⚡ 局域网快传运行中[/green]: {st['alias']} ({st['web_url']}, 指纹 {st['fingerprint_short']})")
+                try:
+                    while True:
+                        await asyncio.sleep(3600)
+                except asyncio.CancelledError:
+                    pass
+                finally:
+                    await svc.stop()
+
+            try:
+                asyncio.run(_serve_forever())
+            except KeyboardInterrupt:
+                pass
+            return 0
 
     return 1
 

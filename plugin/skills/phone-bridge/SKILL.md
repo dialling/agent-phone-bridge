@@ -35,3 +35,11 @@ description: >-
    - 调用 `agent_delegate_task(target_harness="workbuddy", task="<清晰的代码编写与验收规格>", workdir="<目标项目目录>", wait=True)`。
    - `wait=True` 时会等待目标引擎完成并直接返回其完整修改汇报与 `response_file`，主控 Agent 随后立即读取改动并跑测试验收；需要并行多引擎干活时设 `wait=False`，再用 `agent_handoff_status(handoff_id=...)` 查看结果。
 4. **命令行快捷方式**：亦可在终端直接执行 `agent-phone delegate --to workbuddy --dir <目录> "<任务>"` 或 `agent-phone handoff --from <对话ID> --to deepseek-harness --dir <目录> "<指令>"`。
+
+## 4. 内置局域网快传（LAN Drop · 兼容 LocalSend v2.2 协议）
+插件已原生内置局域网免流量加密快传引擎（UDP 组播 `224.0.0.167:53317` + RSA-2048 自签 mTLS HTTPS 直传 + 网关免证书弹窗网页 `/landrop`），收到的文件默认保存至独立沙盘 `~/Antigravity-Phone-Sandbox/局域网快传/`：
+1. **发现同 Wi-Fi 设备**：调用 `lan_drop_discover(subnet_scan=True)`（或指定 `probe_ip="192.168.x.x"`）发现局域网内其他开启快传/LocalSend 的手机与电脑。
+2. **发送文件 / 文件夹 / 纯文本**：调用 `lan_drop_send(target="<ip或fingerprint>", paths=["/abs/path"], text="可选文本", pin="可选PIN")` 加密直传并保留目录结构与 SHA-256 校验。
+3. **查看收件箱与审批待接收请求**：调用 `lan_drop_inbox()` 查看沙盘 `局域网快传/` 中最近收到的文件与待同意传输请求，直接读取文件即可继续处理。
+4. **生成免装 App 浏览器分享链接**：调用 `lan_drop_share_link(paths=["/abs/path"], pin="可选")` 生成局域网下载链接，任意手机/电脑浏览器点开即可免装 App 直接下载。
+

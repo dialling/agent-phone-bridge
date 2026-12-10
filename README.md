@@ -1,7 +1,7 @@
 # 万物协同（Agent Phone Bridge）
 
 > 将你的手机（iPhone / Android）、多台电脑与本机运行的任意 **AgentHarness** 无缝打通的开源协同中枢（原名 `antigravity-phone-bridge`）。  
-> 支持 **离机手机遥控（下拉控制中心一键秒开 + 仿微信聊天界面 + 0ms 秒开/SSE 实时推送 + 线程内即时切换模型/引擎） + 交互式远程命令审批（允许/拒绝） + 内置 Git Worktree 隔离分支 / 手机端语法高亮 Diff / Commit / Push / 一键开 PR + 进行中原会话直发排队/传图 + Type-C 实时连贯视频流与系统内存深度读取 + MacBook 真·硬件深度休眠按需唤醒（~91% 原待机时长 + 多租户云端休眠信箱） + 跨 Agent 一字不差交接与代码委派**。  
+> 支持 **离机手机遥控（下拉控制中心一键秒开 + 仿微信聊天界面 + 0ms 秒开/SSE 实时推送 + 线程内即时切换模型/引擎） + 内置局域网极速快传（LAN Drop · mTLS 加密直传 / 免装 App 浏览器收发 / 自动落盘沙盘一键发给 AI） + 交互式远程命令审批（允许/拒绝） + 内置 Git Worktree 隔离分支 / 手机端语法高亮 Diff / Commit / Push / 一键开 PR + 进行中原会话直发排队/传图 + Type-C 实时连贯视频流与系统内存深度读取 + MacBook 真·硬件深度休眠按需唤醒（~91% 原待机时长 + 多租户云端休眠信箱） + 跨 Agent 一字不差交接与代码委派**。  
 > 原生支持 **Antigravity、DeepSeek Harness (`dsh`)、WorkBuddy AI / CodeBuddy、OpenAI Codex、Claude Code、Gemini CLI、OpenCode、Kiro CLI、Grok Build、Pi、Muse Code、fx、通用 ACP 协议 Agent（JSON-RPC 2.0 stdio）、Cursor、DeepSeek API** 及自定义 CLI / MCP Agent。
 
 ## 核心能力
@@ -21,11 +21,15 @@
      - **空闲进 ~0.25W 真·硬件深度休眠（冻结所有高耗电应用与 GPU）**：电池模式下无任务空闲自动释放全部 `caffeinate`（`caffeinate -w` 绑定网关防僵尸泄漏）与 `SleepDisabled=0` 并调用 `pmset sleepnow`，彻底硬件冻结 Electron / 浏览器 / 游戏 / WindowServer，不再出现「合盖但整机彻夜运行导致一夜掉电关机」的问题；
      - **云端休眠信箱（`agent-phone relay`，零依赖纯 Python 3）+ 定时静默呼吸唤醒（`DarkWake`）**：MacBook 深度休眠期间，手机照常秒开网页并提交任务/传图至云端信箱（零 502 报错）；电脑按设定周期（默认 180 秒，醒来约 2.5 秒检查信箱，无任务立即重新休眠，平均功耗 ~0.28W ≈ **91% 原待机时长**，整晚掉电仅 ~4%–5%）；一旦检测到新任务，立即解除休眠切回全速核心执行，完成后自动回到真休眠；
      - **智能插电切换 & 低电量兜底**：外接电源自动保持 0 秒极速响应（支持合盖 0% 背光黑屏且桌面解锁运行 `computer-use`）；即使手动切到「极速秒醒」，电池电量 ≤25% 或空闲超 1 小时仍自动转真休眠防止掉电关机。
-   - **Antigravity 内置极速三分栏侧边栏面板（`35 KB` 零 I/O 启动）**：支持 **息屏/合盖不关机开关**、**一键启动远程服务**、**保存/复制高清二维码 PNG**、**导出隔空投送**、**安卓 Type-C 一键推送** 与 **一键同步其他 Harness**。
-3. **跨 Agent 无损交接与多引擎编排协作（MCP / 手机端 / CLI 全打通）**
+   - **Antigravity 内置极速四分栏侧边栏面板（`Type-C 手机 | 局域网快传 | 手机配对 | 沙盘任务`）**：支持 **息屏/合盖不关机开关**、**一键启动远程服务**、**保存/复制高清二维码 PNG**、**导出隔空投送**、**安卓 Type-C 一键推送** 与 **一键同步其他 Harness**。
+3. **内置局域网极速快传（LAN Drop · 纯原生内置，兼容开放 LocalSend v2.2 协议）**
+   - **零中转局域网直传（跨平台互通）**：完全内置于网关与插件，无需安装第三方桌面客户端；支持 UDP 组播自动发现（`224.0.0.167:53317`）、`/24` 网段主动扫描与指定 IP 探测，使用 RSA-2048 自签证书（64 位 SHA-256 指纹持久化）进行 HTTPS mTLS 加密点对点传输，可与同一 Wi-Fi 下的手机、平板、Windows/Linux/macOS 设备直接高速互传文件、完整文件夹目录树与纯文本剪贴板（`204` 秒达），流式落盘自动校验 SHA-256。
+   - **安全与效率双模式 + 反向免装浏览器分享**：支持 **自动快存 / 手动同意接收（逐条确认/拒绝）**、**PIN 码保护与防爆破限流**，以及 **反向浏览器链接分享**；同时网关在 `/landrop` 挂载免证书弹窗纯 HTTP 局域网收发页（手机控制台顶栏点 **`快传`** 直达），另一台手机免装 App 扫码或打开浏览器即可向电脑发文件或下载电脑分享的文件。
+   - **深度打通沙盘与 AI 工作流**：收到的文件与文件夹自动落盘独立沙盘 `~/Antigravity-Phone-Sandbox/局域网快传/`（内置路径穿越防护）；桌面「万物协同」侧边栏新增 **「局域网快传」** 分栏，收到的任何文件支持 **一键「发给 AI」** 直接注入当前对话；同时暴露 4 个 MCP 工具（`lan_drop_discover`、`lan_drop_send`、`lan_drop_inbox`、`lan_drop_share_link`）与 CLI `agent-phone drop`，让 AI 能主动把编译产物、报表或代码包直传到你的手机或同事电脑。
+4. **跨 Agent 无损交接与多引擎编排协作（MCP / 手机端 / CLI 全打通）**
    - **一字不差无损交接对话（`agent_handoff_conversation`）**：直接读取完整 `transcript_full.jsonl`（零截断、零改写），导出带 SHA-256 校验的逐字 Markdown 交接包至 `<工作目录>/.agent_handoffs/handoff_*.md`，并无缝交给 `DeepSeek Harness (dsh)`、`WorkBuddy AI`、`Codex`、`Claude Code`、`Antigravity` 等任意本机引擎继续工作（短对话全文直传，超长对话自动采用「完整无损文件 + 最近原文」规避系统 `ARG_MAX` 限制）。
    - **主控 Agent 指挥其他引擎写代码（`agent_delegate_task`）**：任意接入本 MCP 的 Agent（如 Antigravity）都可直接指挥本机另一个 Agent（如 WorkBuddy AI、DeepSeek `dsh`、Codex、Claude Code）在指定项目目录编写代码、审查或排错，支持同步等待返回结果（`wait=True`）后由主控验收测试，或异步并行执行并用 `agent_handoff_status` 跟踪；同时支持手机端 **「进行中对话 → ⇄ 交接引擎」** 一键切换引擎与命令行 `agent-phone delegate` / `agent-phone handoff`。
-4. **自由切换连接模式与服务器**
+5. **自由切换连接模式与服务器**
    - 桌面侧边栏「手机配对」与手机控制台顶部「服务器」支持一键切换 **局域网直连**、**托管中继服务器** 或 **自己的服务器**（自有 HTTPS / 自建 `agent-phone relay` / Tailscale / Cloudflare Tunnel），随机配对 Token 仅存本机 `.harness/remote_bridge.json`（`0600` 权限）。
 
 ---
@@ -43,6 +47,7 @@
   agent-phone remote (FastAPI Gateway, :8787, GZip/ETag/SSE) + KeepAwakeManager (~0.25W 真·硬件深度休眠 + DarkWake 呼吸按需唤醒，~91% 原待机时长)
         ├── 独立沙盘目录 (~/Antigravity-Phone-Sandbox/) 或电脑已有项目目录（白名单校验）
         ├── 手机图片/文件 SHA-256 落盘 inbound/（截图自动离线 Apple Vision OCR）
+        ├── LanDropService（原生内置局域网快传：UDP 224.0.0.167:53317 + RSA-2048 mTLS v2.2 + /landrop 免装浏览器页 -> 沙盘 局域网快传/）
         ├── CrossAgentCoordinator（跨 Agent 协作引擎：100% 逐字无损交接包 + 主控代码委派）
         ├── GitWorktreeManager（每线程独立 `.ag_worktrees/` 隔离分支 + 实时 Diff / Commit / Push / PR）
         ├── RemoteApprovalManager（跨进程原子审批队列 + 手机端实时 允许/拒绝 交互 + ACP 权限桥接）
@@ -62,7 +67,8 @@
   iPhone (usbmux / AFC / HouseArrest / CoreMediaIO+Vision) | Android (ADB) | 本机多 Agent 互调
         ▼
   agent-phone-mcp (标准 stdio MCP Server + Skill)
-        ├── Antigravity 原生「万物协同」侧边栏（Type-C 手机 | 手机配对与二维码 | 沙盘任务 | 息屏不关机）
+        ├── Antigravity 原生「万物协同」侧边栏（Type-C 手机 | 局域网快传 | 手机配对 | 沙盘任务 | 息屏不关机）
+        ├── 局域网快传工具（lan_drop_discover / lan_drop_send / lan_drop_inbox / lan_drop_share_link）
         ├── 跨 Agent 协作工具（agent_list_harnesses / agent_handoff_conversation / agent_delegate_task / agent_handoff_status）
         └── 一键自动接入 Codex / DeepSeek dsh / WorkBuddy AI / Claude Code / Gemini CLI / OpenCode / Cursor
 ```
@@ -102,6 +108,11 @@ chmod +x scripts/install_antigravity_plugin.sh scripts/install_all_harnesses.sh
 # Type-C 实时连贯演示视频（10 秒 MP4 + 连续文字时间线）与手机内存/系统数据深度诊断
 .venv/bin/agent-phone watch --seconds 10 --fps 10
 .venv/bin/agent-phone inspect --sections memory,storage,battery,processes,logs
+
+# 内置局域网快传（LAN Drop）：扫描同 Wi-Fi 设备 / 加密直传文件或文本 / 查看沙盘收件箱
+.venv/bin/agent-phone drop scan --subnet
+.venv/bin/agent-phone drop send --target 192.168.1.25 /path/to/file.pdf --text "刚生成的报告"
+.venv/bin/agent-phone drop inbox
 ```
 
 ### 3. 启动远程服务并扫码配对

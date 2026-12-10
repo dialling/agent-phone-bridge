@@ -288,6 +288,7 @@
     <header>
       <h1>万物协同</h1>
       <div class="hdr-right">
+        <a id="landrop-link" class="link-plain" href="/landrop">快传</a>
         <button id="btn-server-drawer" type="button" class="link-btn" onclick="toggleServerDrawer()">服务器</button>
         <a id="shortcuts-link" class="link-plain" href="/shortcuts">iPhone</a>
         <a id="android-link" class="link-plain" href="/android">Android</a>
@@ -868,6 +869,8 @@
     }
     function syncNavLinks() {
       const q = token ? '?token=' + encodeURIComponent(token) : '';
+      const ld = document.getElementById('landrop-link');
+      if (ld) ld.href = activeBase + '/landrop';
       document.getElementById('shortcuts-link').href = activeBase + '/shortcuts' + q;
       document.getElementById('android-link').href = activeBase + '/android' + q;
       const mf = document.getElementById('pwa-manifest');

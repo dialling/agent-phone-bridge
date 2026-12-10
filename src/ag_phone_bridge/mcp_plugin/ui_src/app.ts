@@ -10,6 +10,7 @@ type DeviceInfo = {
   state: string;
   model: string;
   os_version: string;
+  connection?: string;
   hint: string;
 };
 
@@ -132,9 +133,11 @@ const app = new LiteMcpApp({ name: 'Antigravity Phone Bridge', version: '0.2.2' 
 
 let state: DashboardState = {};
 let pairing: PairingInfo | null = null;
-let activeTab: 'phone' | 'pair' | 'tasks' = 'phone';
+let activeTab: 'phone' | 'landrop' | 'pair' | 'tasks' = 'phone';
 let pairPlatform: 'iphone' | 'android' = 'iphone';
 let selectedServerMode: 'lan' | 'official_relay' | 'custom_server' = 'lan';
+let lanDropState: Record<string, unknown> | null = null;
+let lanDropSendTarget = '';
 let activeCategory = 'wechat';
 let canSendMessage = false;
 let receivedInitialResult = false;
@@ -178,7 +181,7 @@ function setFeedback(text: string, tone: 'neutral' | 'ok' | 'warn' | 'err' = 'ne
   el.dataset.tone = tone;
 }
 
-function switchTab(tab: 'phone' | 'pair' | 'tasks') {
+function switchTab(tab: 'phone' | 'landrop' | 'pair' | 'tasks') {
   activeTab = tab;
   document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
     const selected = btn.dataset.tab === tab;
@@ -194,6 +197,8 @@ function switchTab(tab: 'phone' | 'pair' | 'tasks') {
     } else {
       void loadPairingInfo();
     }
+  } else if (tab === 'landrop') {
+    void loadLanDropState('status');
   }
 }
 
@@ -705,7 +710,7 @@ function renderAll() {
           <span class="device-name">${escapeHtml(d.model || d.serial)}</span>
           <span class="device-os">${escapeHtml(d.os_version)}</span>
         </div>
-        <span class="badge" data-tone="${d.state === 'ready' ? 'ok' : 'warn'}">${d.state === 'ready' ? '已连接' : d.state === 'usb_debug_off' ? '待开 USB 调试' : d.state === 'unauthorized' ? '待手机点允许' : escapeHtml(d.state)}</span>
+        <span class="badge" data-tone="${d.state === 'ready' ? 'ok' : 'warn'}">${d.state === 'ready' ? (d.connection === 'usb_mtp' ? '即插即用(MTP)' : '已连接') : d.state === 'mtp_locked' ? '点手机「传输文件」' : d.state === 'usb_debug_off' ? '待开 USB 调试' : d.state === 'unauthorized' ? '待手机点允许' : escapeHtml(d.state)}</span>
         <p class="device-hint">${escapeHtml(d.hint)}</p>
       </div>`
       )
@@ -1099,10 +1104,220 @@ async function scanPhoneFiles(opts: { category?: string; bundle_id?: string; pac
   renderAll();
 }
 
+function renderLanDrop() {
+  const st = lanDropState;
+  const aliasEl = document.getElementById('ld-alias-label');
+  const badge = document.getElementById('ld-status-badge');
+  const metaEl = document.getElementById('ld-meta-line');
+  const qsBtn = document.getElementById('btn-ld-quicksave') as HTMLButtonElement | null;
+  const pendBox = document.getElementById('ld-pending-box');
+  const peersBox = document.getElementById('ld-peers-list');
+  const histBox = document.getElementById('ld-history-list');
+  const tabCnt = document.getElementById('tab-landrop-count');
+  if (!st || !peersBox || !histBox) return;
+
+  const running = Boolean(st.running);
+  const offline = Boolean(st.gateway_offline);
+  const peers = (st.peers as Array<Record<string, unknown>>) || [];
+  const pending = (st.pending_incoming as Array<Record<string, unknown>>) || [];
+  const history = (st.history as Array<Record<string, unknown>>) || [];
+  if (tabCnt) tabCnt.textContent = peers.length ? String(peers.length) : '';
+  if (aliasEl) aliasEl.textContent = `局域网快传 · ${String(st.alias || '本机')}`;
+  if (badge) {
+    badge.textContent = offline ? '待启动服务' : running ? `在线 :${String(st.port || 53317)}` : '未监听';
+    badge.dataset.tone = offline ? 'warn' : running ? 'ok' : 'neutral';
+  }
+  if (metaEl) {
+    const webUrl = String(st.http_web_url || st.web_url || '');
+    const fp = String(st.fingerprint_short || '');
+    metaEl.textContent = offline
+      ? '请先在「手机配对」点「一键启动服务」以启用 53317 局域网自动发现与免 App 网页快传。'
+      : `局域网 ${String(st.lan_ip || '')}:${String(st.port || 53317)} · 指纹 ${fp} · 网页快传 ${webUrl}`;
+  }
+  if (qsBtn) {
+    const qs = Boolean(st.quick_save);
+    qsBtn.textContent = qs ? '自动接收：开' : '自动接收：关';
+  }
+
+  if (pendBox) {
+    pendBox.hidden = pending.length === 0;
+    pendBox.innerHTML = pending
+      .map((req) => {
+        const sid = String(req.session_id || '');
+        const files = (req.files as Array<Record<string, unknown>>) || [];
+        const names = files.map((f) => String(f.fileName || '')).slice(0, 3).join('、');
+        return `<div class="list-row">
+          <div class="list-main">
+            <span class="row-title">收到来自 ${escapeHtml(String(req.sender_alias || req.sender_ip || '附近设备'))} 的传输请求</span>
+            <span class="row-sub">${escapeHtml(names || `${files.length} 个文件`)}</span>
+          </div>
+          <div class="row-actions">
+            <button class="btn-primary btn-sm" data-ld-accept="${escapeHtml(sid)}">接受</button>
+            <button class="btn-ghost btn-sm btn-danger-text" data-ld-decline="${escapeHtml(sid)}">拒绝</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+    pendBox.querySelectorAll<HTMLButtonElement>('[data-ld-accept]').forEach((b) => {
+      b.onclick = () => void loadLanDropState('decide', { session_id: b.dataset.ldAccept, accept: true });
+    });
+    pendBox.querySelectorAll<HTMLButtonElement>('[data-ld-decline]').forEach((b) => {
+      b.onclick = () => void loadLanDropState('decide', { session_id: b.dataset.ldDecline, accept: false });
+    });
+  }
+
+  if (peers.length === 0) {
+    peersBox.innerHTML =
+      '<div class="empty-state"><p class="empty-sub">暂未发现附近设备。确认手机与电脑在同一 Wi-Fi 并打开万物协同或 LocalSend，再点「扫描附近设备」或输入对方 IP。</p></div>';
+  } else {
+    peersBox.innerHTML = peers
+      .map((p, idx) => {
+        const alias = String(p.alias || p.ip || '未知设备');
+        const sub = `${String(p.ip || '')}:${String(p.port || 53317)} · ${String(p.device_model || p.device_type || 'device')}`;
+        return `<div class="list-row">
+          <div class="list-main">
+            <span class="row-title">${escapeHtml(alias)}</span>
+            <span class="row-sub">${escapeHtml(sub)}</span>
+          </div>
+          <div class="row-actions">
+            <button class="btn-primary btn-sm" data-ld-send-idx="${idx}">发文件/文本</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+    peersBox.querySelectorAll<HTMLButtonElement>('[data-ld-send-idx]').forEach((b) => {
+      b.onclick = () => {
+        const peer = peers[Number(b.dataset.ldSendIdx)];
+        if (!peer) return;
+        lanDropSendTarget = String(peer.fingerprint || peer.ip || '');
+        const box = document.getElementById('ld-send-box');
+        const ttl = document.getElementById('ld-send-title');
+        if (ttl) ttl.textContent = `发送给：${String(peer.alias || peer.ip)}`;
+        if (box) box.hidden = false;
+      };
+    });
+  }
+
+  if (history.length === 0) {
+    histBox.innerHTML = '<div class="empty-state"><p class="empty-sub">暂无局域网传输记录。手机端选择本机发送文件、照片或文本将自动保存在独立沙盘 局域网快传/ 中。</p></div>';
+  } else {
+    histBox.innerHTML = history
+      .slice(0, 15)
+      .map((h, idx) => {
+        const dir = h.direction === 'send' ? '发出' : '收到';
+        const tone = h.direction === 'send' ? 'neutral' : 'ok';
+        const sub = `${dir} · ${String(h.peer_alias || h.peer_ip || '')} · ${formatBytes(Number(h.size_bytes || 0))}`;
+        const canSendAi = Boolean(canSendMessage && h.local_path);
+        return `<div class="list-row">
+          <div class="list-main">
+            <div class="row-head">
+              <span class="row-title">${escapeHtml(String(h.file_name || '文件'))}</span>
+              <span class="badge" data-tone="${tone}">${dir}</span>
+            </div>
+            <span class="row-sub">${escapeHtml(h.is_text && h.text_preview ? String(h.text_preview).slice(0, 80) : sub)}</span>
+          </div>
+          <div class="row-actions">
+            ${canSendAi ? `<button class="btn-ghost btn-sm" data-ld-ai-idx="${idx}">发给 AI</button>` : ''}
+          </div>
+        </div>`;
+      })
+      .join('');
+    histBox.querySelectorAll<HTMLButtonElement>('[data-ld-ai-idx]').forEach((b) => {
+      b.onclick = () => {
+        const item = history[Number(b.dataset.ldAiIdx)];
+        if (!item || !canSendMessage) return;
+        const prompt = item.is_text
+          ? `请查看并处理我通过局域网快传发到电脑的文本（文件：\`${String(item.local_path)}\`）：\n\n${String(item.text_preview || '')}`
+          : `请读取并处理我通过局域网快传收到沙盘的文件：\`${String(item.local_path)}\`（来源：${String(item.peer_alias || '')}，SHA-256: \`${String(item.sha256 || '').slice(0, 16)}\`）。`;
+        void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
+        setFeedback(`已发给 AI：${String(item.file_name || '')}`, 'ok');
+      };
+    });
+  }
+}
+
+async function loadLanDropState(action: string, extra: Record<string, unknown> = {}) {
+  setFeedback(action === 'scan' ? '正在扫描局域网设备…' : action === 'send' ? '正在局域网极速传输…' : '同步局域网快传…', 'neutral');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_landrop_action',
+      arguments: {
+        action,
+        ...extra,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false) {
+      setFeedback(String(sc.error || '局域网快传操作失败'), 'err');
+      return;
+    }
+    if (action === 'send') {
+      setFeedback(`已直传 ${String(sc.sent_count || 0)} 项到对方设备`, 'ok');
+      const box = document.getElementById('ld-send-box');
+      if (box) box.hidden = true;
+      await loadLanDropState('status');
+      return;
+    }
+    lanDropState = (sc.status as Record<string, unknown>) || sc;
+    renderLanDrop();
+    setFeedback(action === 'scan' ? `扫描完成 · 发现 ${((lanDropState.peers as unknown[]) || []).length} 台设备` : '局域网快传就绪', 'ok');
+  } catch (err) {
+    setFeedback(`局域网快传异常：${String(err)}`, 'err');
+  }
+}
+
 function bindUI() {
   document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
-    btn.onclick = () => switchTab(btn.dataset.tab as 'phone' | 'pair' | 'tasks');
+    btn.onclick = () => switchTab(btn.dataset.tab as 'phone' | 'landrop' | 'pair' | 'tasks');
   });
+
+  const btnLdScan = document.getElementById('btn-ld-scan');
+  if (btnLdScan) btnLdScan.onclick = () => void loadLanDropState('scan', { subnet_scan: false });
+  const btnLdSub = document.getElementById('btn-ld-subnet');
+  if (btnLdSub) btnLdSub.onclick = () => void loadLanDropState('scan', { subnet_scan: true });
+  const btnLdQs = document.getElementById('btn-ld-quicksave');
+  if (btnLdQs) {
+    btnLdQs.onclick = () => {
+      const next = !Boolean(lanDropState?.quick_save);
+      void loadLanDropState('settings', { quick_save: next });
+    };
+  }
+  const btnLdInbox = document.getElementById('btn-ld-inbox');
+  if (btnLdInbox) btnLdInbox.onclick = () => void loadLanDropState('open_inbox');
+  const btnLdCopyWeb = document.getElementById('btn-ld-copy-web');
+  if (btnLdCopyWeb) {
+    btnLdCopyWeb.onclick = () => {
+      const url = String(lanDropState?.http_web_url || lanDropState?.web_url || '');
+      if (url) void copyText(url);
+    };
+  }
+  const btnLdProbe = document.getElementById('btn-ld-probe');
+  if (btnLdProbe) {
+    btnLdProbe.onclick = () => {
+      const ip = (document.getElementById('ld-probe-ip') as HTMLInputElement | null)?.value.trim() || '';
+      if (!ip) { setFeedback('请输入对方局域网 IP', 'warn'); return; }
+      void loadLanDropState('probe', { probe_ip: ip });
+    };
+  }
+  const btnLdSendClose = document.getElementById('btn-ld-send-close');
+  if (btnLdSendClose) {
+    btnLdSendClose.onclick = () => {
+      const box = document.getElementById('ld-send-box');
+      if (box) box.hidden = true;
+    };
+  }
+  const btnLdSendGo = document.getElementById('btn-ld-send-go');
+  if (btnLdSendGo) {
+    btnLdSendGo.onclick = () => {
+      const rawPaths = (document.getElementById('ld-send-paths') as HTMLInputElement | null)?.value.trim() || '';
+      const text = (document.getElementById('ld-send-text') as HTMLInputElement | null)?.value.trim() || '';
+      const pin = (document.getElementById('ld-send-pin') as HTMLInputElement | null)?.value.trim() || '';
+      const paths = rawPaths ? rawPaths.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean) : [];
+      if (!paths.length && !text) { setFeedback('请填写要发送的文件路径或文本', 'warn'); return; }
+      void loadLanDropState('send', { target: lanDropSendTarget, file_paths: paths, text, pin });
+    };
+  }
 
   document.querySelectorAll<HTMLButtonElement>('[data-os]').forEach((btn) => {
     btn.onclick = () => {

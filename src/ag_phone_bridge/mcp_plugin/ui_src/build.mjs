@@ -122,7 +122,7 @@ const html = `<!doctype html>
 
     .tabs {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: var(--space-1);
       padding: 3px;
       border-radius: var(--radius-md);
@@ -136,16 +136,17 @@ const html = `<!doctype html>
       background: transparent;
       color: var(--ink-2);
       font-family: var(--font-body);
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 500;
-      padding: 7px var(--space-2);
+      padding: 7px 4px;
       border-radius: calc(var(--radius-md) - 3px);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 4px;
       line-height: 1.2;
+      white-space: nowrap;
       transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     .tab-btn:hover { color: var(--ink-1); }
@@ -462,6 +463,27 @@ const html = `<!doctype html>
       font-weight: 600;
       color: var(--ink-1);
     }
+    .ld-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      background: var(--surface-1);
+    }
+    .ld-sub { font-size: 11.5px; color: var(--ink-2); word-break: break-all; }
+    .ld-send-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-0);
+    }
+    .ld-send-box[hidden] { display: none; }
+    .ld-sec-title { font-size: 11.5px; font-weight: 600; color: var(--ink-2); margin-top: 2px; }
 
     [hidden] { display: none !important; }
     .awake-bar {
@@ -630,6 +652,11 @@ const html = `<!doctype html>
         <span>Type-C 手机</span>
         <span id="tab-phone-count" class="tab-count"></span>
       </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="landrop">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/></svg>
+        <span>局域网快传</span>
+        <span id="tab-landrop-count" class="tab-count"></span>
+      </button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="pair">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2M19 14h1.5M14 17.25h6.5M14 20.5h2M18.5 20.5h2"/></svg>
         <span>手机配对</span>
@@ -715,6 +742,51 @@ const html = `<!doctype html>
       <div id="phone-results" class="flat-list">
         <div class="empty-state"><p class="empty-sub">点上方「看当前手机屏幕」可直接抓取正在查看的微信/小说/视频界面并做中文识别，或点击分类标签按最新时间浏览文件。</p></div>
       </div>
+    </section>
+
+    <!-- Tab 2: Native LAN Drop (LocalSend v2.2 Compatible Zero-Internet File/Text Transfer) -->
+    <section class="panel" data-panel="landrop" hidden>
+      <div class="ld-card">
+        <div class="server-head">
+          <span id="ld-alias-label">局域网快传</span>
+          <span id="ld-status-badge" class="badge" data-tone="neutral">检测中</span>
+        </div>
+        <div id="ld-meta-line" class="ld-sub">同 Wi-Fi 免流量极速直传（兼容 LocalSend v2.2 与免 App 浏览器快传）</div>
+        <div class="toolbar">
+          <button id="btn-ld-scan" class="btn-primary btn-sm">扫描附近设备</button>
+          <button id="btn-ld-subnet" class="btn-ghost btn-sm">深度子网扫描</button>
+          <button id="btn-ld-quicksave" class="btn-ghost btn-sm">自动接收：开</button>
+          <button id="btn-ld-inbox" class="btn-ghost btn-sm">打开收件箱</button>
+          <button id="btn-ld-copy-web" class="btn-ghost btn-sm">复制网页快传</button>
+        </div>
+        <div class="toolbar">
+          <input id="ld-probe-ip" class="search-input" type="text" placeholder="手动添加设备 IP（如 192.168.1.25 或 Tailscale IP）" />
+          <button id="btn-ld-probe" class="btn-ghost btn-sm">连接</button>
+        </div>
+      </div>
+
+      <div id="ld-pending-box" class="flat-list" hidden></div>
+
+      <div id="ld-send-box" class="ld-send-box" hidden>
+        <div class="server-head">
+          <span id="ld-send-title">发送到附近设备</span>
+          <button id="btn-ld-send-close" class="btn-ghost btn-sm">取消</button>
+        </div>
+        <input id="ld-send-paths" class="search-input" type="text" placeholder="本地文件或文件夹路径（多个用逗号隔开，留空则只发文本）" />
+        <input id="ld-send-text" class="search-input" type="text" placeholder="要发送的文本 / 剪贴板内容（可选）" />
+        <div class="toolbar">
+          <input id="ld-send-pin" class="search-input" type="text" placeholder="对方 PIN 码（未开启留空）" />
+          <button id="btn-ld-send-go" class="btn-primary btn-sm">极速直传</button>
+        </div>
+      </div>
+
+      <div class="ld-sec-title">附近在线设备（点击即可发文件或文本）</div>
+      <div id="ld-peers-list" class="flat-list">
+        <div class="empty-state"><p class="empty-sub">点击上方「扫描附近设备」发现同 Wi-Fi 下运行万物协同或 LocalSend 的手机与电脑。</p></div>
+      </div>
+
+      <div class="ld-sec-title">快传收件箱与历史（存入独立沙盘 局域网快传/）</div>
+      <div id="ld-history-list" class="flat-list"></div>
     </section>
 
     <!-- Tab 2: Phone Pairing & Client Downloads (iPhone Shortcuts + Android Plugin + QR) -->

@@ -5,12 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-phone-bridge"
 version = "0.2.0"
-description = "万物协同 (Agent Phone Bridge): Self-hosted iPhone/Android remote control (Control Center 1-tap, WeChat-style chat, 0ms SWR+SSE), Type-C continuous live video & system telemetry, MacBook true hardware Deep Sleep (~91% native standby) + Standby Mailbox Relay, and cross-agent verbatim handoff/delegation."
+description = "万物协同 (Agent Phone Bridge): Self-hosted iPhone/Android remote control, built-in LAN Drop encrypted P2P file/folder/text transfer (LocalSend v2.2 compatible), Type-C live video & telemetry, MacBook true Deep Sleep (~91% standby), and cross-agent handoff/delegation."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
   "av>=12.0.0",
+  "cryptography>=42.0.0",
   "fastapi>=0.115.0",
   "httpx>=0.28.0",
   "libusb-package>=1.0.26",

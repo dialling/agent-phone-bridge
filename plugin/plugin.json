@@ -2,10 +2,11 @@
   "name": "voiceharness",
   "displayName": "万物协同",
   "version": "0.2.0",
-  "description": "万物协同（Agent Phone Bridge）插件：支持 Type-C 有线多应用文件与屏幕 OCR 读取、独立沙盘隔离、离机手机远程调度多电脑与 9 大 AgentHarness，以及跨 Agent 无损对话交接与任务委派。",
+  "description": "万物协同（Agent Phone Bridge）插件：支持 Type-C 有线实时视频与系统读取、内置局域网 mTLS 加密极速快传（LAN Drop）、独立沙盘隔离、离机手机远程调度多电脑与 15+ AgentHarness，以及跨 Agent 无损对话交接与任务委派。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "打开万物协同面板，查看 Type-C 已连接的手机与沙盘任务",
+    "打开万物协同面板，查看 Type-C 已连接的手机与局域网快传设备",
+    "扫描同一 Wi-Fi 下的局域网快传设备，并把当前结果文件直接发给手机",
     "检测 Type-C 连接的手机，查找并拉取指定文件到独立沙盘目录处理",
     "列出当前独立沙盘中的所有任务目录并清理已废弃的临时任务"
   ]

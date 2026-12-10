@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
+from ag_phone_bridge.lan_drop import LanDropError, LanDropService
 from ag_phone_bridge.remote.android_builder import (
     build_android_http_shortcuts_json,
     build_android_termux_helper,
@@ -101,11 +102,16 @@ def create_remote_app(
     bridge: Optional[RemoteAntigravityBridge] = None,
     workspace_root: Optional[Path] = None,
     asr_provider: Optional[Any] = None,
+    lan_drop_service: Optional[LanDropService] = None,
 ) -> FastAPI:
     ws = (workspace_root or Path(os.getenv("AG_PHONE_WORKSPACE_ROOT") or Path.cwd())).expanduser().resolve()
     remote_bridge = bridge or RemoteAntigravityBridge(workspace_root=ws)
     power_mgr = remote_bridge.power_mgr
     asr = asr_provider if asr_provider is not None else OptionalLocalASR()
+    lan_drop = lan_drop_service or LanDropService(
+        workspace_root=remote_bridge.workspace_root,
+        sandbox_root=remote_bridge.sandbox_root,
+    )
     mobile_html_path = Path(__file__).parent / "mobile.html"
 
     app = FastAPI(title="Agent Phone Bridge Remote Gateway", version="0.2.0")
@@ -119,6 +125,7 @@ def create_remote_app(
     )
     app.state.bridge = remote_bridge
     app.state.asr = asr
+    app.state.lan_drop = lan_drop
     app.state.power_watchdog_task = None
     mobile_html_cache: Dict[str, Any] = {"mtime_ns": 0, "html": ""}
     health_cache: Dict[str, Any] = {"ts": 0.0, "payload": None}
@@ -149,6 +156,13 @@ def create_remote_app(
             "lan_ip": get_lan_ip(),
             "keep_awake": power_mgr.status(),
             "server_config": remote_bridge.get_server_config(),
+            "lan_drop": {
+                "running": lan_drop._running,
+                "alias": lan_drop.alias,
+                "port": lan_drop.bound_port,
+                "peer_count": len(lan_drop.peers),
+                "pending_count": len(lan_drop.list_pending_incoming()),
+            },
             "pending_approvals_count": len(remote_bridge.approval_mgr.list_requests(status="pending", limit=50)),
         }
 
@@ -283,6 +297,11 @@ def create_remote_app(
                 return
 
         app.state.power_watchdog_task = asyncio.create_task(_loop())
+        if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("AG_PHONE_DISABLE_LANDROP") != "1":
+            try:
+                await lan_drop.start()
+            except Exception:
+                pass
 
     @app.on_event("shutdown")
     async def _stop_power_watchdog() -> None:
@@ -293,6 +312,10 @@ def create_remote_app(
                 await task
             except asyncio.CancelledError:
                 pass
+        try:
+            await lan_drop.stop()
+        except Exception:
+            pass
 
     def _require_auth(
         token_q: Optional[str] = Query(default=None, alias="token"),
@@ -1167,6 +1190,143 @@ def create_remote_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, GitWorkflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Native LAN Drop (LocalSend v2.2 Compatible) Management & WebSend APIs
+    # ------------------------------------------------------------------
+    @app.get("/landrop", response_class=HTMLResponse)
+    async def serve_landrop_web_page() -> HTMLResponse:
+        return HTMLResponse(lan_drop.render_websend_html(), headers={"Cache-Control": "no-cache"})
+
+    # Also mount LocalSend v2 endpoints directly on the HTTP gateway so zero-app mobile browsers
+    # visiting http://<lan-ip>:8787/landrop can upload/download without self-signed cert warnings!
+    _ld_proto_app = lan_drop.create_protocol_app()
+    for _route in _ld_proto_app.routes:
+        if getattr(_route, "path", "").startswith("/api/localsend/v2/"):
+            app.router.routes.append(_route)
+
+    @app.get("/api/remote/landrop/status")
+    async def get_landrop_status(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        return lan_drop.status()
+
+    @app.post("/api/remote/landrop/scan")
+    async def scan_landrop_peers(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body: Dict[str, Any] = {}
+        try:
+            body = await request.json()
+        except Exception:
+            pass
+        subnet_scan = bool(body.get("subnet_scan", False))
+        port = int(body.get("port") or 53317)
+        await lan_drop.scan_network(subnet_scan=subnet_scan, port=port)
+        return lan_drop.status()
+
+    @app.post("/api/remote/landrop/probe")
+    async def probe_landrop_peer(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        ip = str(body.get("ip") or "").strip()
+        port = int(body.get("port") or 53317)
+        proto = str(body.get("protocol") or "").strip() or None
+        peer = await lan_drop.probe_peer(ip, port=port, protocol=proto, source="manual")
+        if peer is None:
+            raise HTTPException(status_code=404, detail=f"未能在 {ip}:{port} 发现支持局域网快传的设备")
+        return {"ok": True, "peer": peer.to_dict(), "status": lan_drop.status()}
+
+    @app.post("/api/remote/landrop/settings")
+    async def update_landrop_settings(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        return lan_drop.update_settings(
+            alias=body.get("alias") if "alias" in body else None,
+            quick_save=bool(body["quick_save"]) if "quick_save" in body and body["quick_save"] is not None else None,
+            pin=str(body["pin"]) if "pin" in body and body["pin"] is not None else None,
+        )
+
+    @app.post("/api/remote/landrop/send")
+    async def send_landrop_items(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        target = str(body.get("target") or "").strip()
+        raw_paths = body.get("file_paths") or []
+        file_paths = [str(p) for p in raw_paths] if isinstance(raw_paths, list) else []
+        text = str(body.get("text") or "").strip()
+        pin = str(body.get("pin") or "").strip()
+        proto = str(body.get("protocol") or "").strip() or None
+        try:
+            return await lan_drop.send_to_peer(
+                target=target,
+                file_paths=file_paths,
+                text=text,
+                pin=pin,
+                protocol_override=proto,
+            )
+        except LanDropError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/remote/landrop/decide")
+    async def decide_landrop_incoming(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        sid = str(body.get("session_id") or "").strip()
+        accept = bool(body.get("accept", True))
+        try:
+            return lan_drop.decide_incoming_session(sid, accept=accept)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/remote/landrop/share")
+    async def manage_landrop_share(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body = await request.json()
+        act = str(body.get("action") or "start").strip().lower()
+        if act == "stop":
+            return {"ok": True, "share": lan_drop.stop_share_session()}
+        raw_paths = body.get("file_paths") or []
+        file_paths = [str(p) for p in raw_paths] if isinstance(raw_paths, list) else []
+        text = str(body.get("text") or "").strip()
+        pin = str(body["pin"]) if "pin" in body and body["pin"] is not None else None
+        try:
+            share = lan_drop.start_share_session(file_paths=file_paths, text=text, pin=pin)
+            return {"ok": True, "share": share}
+        except LanDropError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
