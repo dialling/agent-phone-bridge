@@ -453,13 +453,76 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         except Exception:
             pass
 
+    async def _desktop_reply_bridge_loop() -> None:
+        """Antigravity-hosted desktop delivery worker: inherits Antigravity.app's macOS Accessibility trust
+        so mobile replies from `:8787` gateway enter ANY original conversation directly without opening any sidebar!
+        """
+        from ag_phone_bridge.remote.desktop_sender import AntigravityDesktopSender
+
+        sender = AntigravityDesktopSender()
+        if not sender.is_available():
+            return
+        try:
+            await sender.ensure_binary()
+        except Exception:
+            return
+
+        br = _get_bridge(None)
+        q_path = br.reply_queue_path
+        last_mt = -1
+        last_hb = 0.0
+        try:
+            br.register_desktop_bridge(available=True, pid=os.getpid())
+            last_hb = time.monotonic()
+            while True:
+                now_m = time.monotonic()
+                if (now_m - last_hb) >= 8.0:
+                    br.register_desktop_bridge(available=True, pid=os.getpid())
+                    last_hb = now_m
+                try:
+                    cur_mt = int(q_path.stat().st_mtime_ns) if q_path.exists() else 0
+                except OSError:
+                    cur_mt = 0
+                if cur_mt != last_mt:
+                    last_mt = cur_mt
+                    while True:
+                        claimed = br.claim_next_desktop_reply(worker_id=f"mcp_{os.getpid()}")
+                        if claimed is None:
+                            break
+                        res = await sender.send_to_conversation(
+                            conv_id=str(claimed.get("conv_id") or ""),
+                            text=str(claimed.get("delivery_text") or claimed.get("user_text") or ""),
+                            title=str(claimed.get("title") or ""),
+                            send_mode=str(claimed.get("send_mode") or "auto"),
+                            action=str(claimed.get("action") or "send"),
+                        )
+                        if res.get("ok"):
+                            br.ack_pending_reply(claimed["reply_id"], ok=True, meta=res)
+                        else:
+                            br.ack_pending_reply(
+                                claimed["reply_id"],
+                                ok=False,
+                                error=str(res.get("error") or "desktop_send_failed"),
+                            )
+                        try:
+                            last_mt = int(q_path.stat().st_mtime_ns) if q_path.exists() else 0
+                        except OSError:
+                            pass
+                await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
     @asynccontextmanager
     async def _lifespan(_server: MCPServer):
         warm_task = asyncio.create_task(_warm_caches_bg())
+        desktop_task = asyncio.create_task(_desktop_reply_bridge_loop())
         try:
             yield {}
         finally:
             warm_task.cancel()
+            desktop_task.cancel()
             c = http_client_holder.get("client")
             if c is not None and not getattr(c, "is_closed", False):
                 try:

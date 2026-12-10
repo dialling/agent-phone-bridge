@@ -181,6 +181,14 @@ def create_remote_app(
     @app.on_event("startup")
     async def _start_power_watchdog() -> None:
         power_mgr.register_gateway_pid(os.getpid())
+        if remote_bridge.desktop_sender.is_available():
+            async def _warm_ax_bin() -> None:
+                try:
+                    await remote_bridge.desktop_sender.ensure_binary()
+                except Exception:
+                    pass
+
+            asyncio.create_task(_warm_ax_bin())
 
         async def _pull_and_replay_relay_mailbox(retries: int = 1) -> int:
             relay_base = remote_bridge.get_active_relay_url()
@@ -810,6 +818,7 @@ def create_remote_app(
         thinking_effort = "medium"
         security_level = "proceed-in-sandbox"
         harness = ""
+        send_mode = "auto"
         force_new = False
         staged_files: List[Tuple[str, bytes]] = []
 
@@ -820,6 +829,7 @@ def create_remote_app(
             thinking_effort = str(body.get("thinking_effort") or "medium").strip()
             security_level = str(body.get("security_level") or "proceed-in-sandbox").strip()
             harness = str(body.get("harness") or "").strip()
+            send_mode = str(body.get("send_mode") or "auto").strip().lower()
             force_new = str(body.get("force_new_conversation") or "").strip().lower() in {"1", "true", "yes"}
         else:
             form = await request.form()
@@ -828,6 +838,7 @@ def create_remote_app(
             thinking_effort = str(form.get("thinking_effort") or "medium").strip()
             security_level = str(form.get("security_level") or "proceed-in-sandbox").strip()
             harness = str(form.get("harness") or "").strip()
+            send_mode = str(form.get("send_mode") or "auto").strip().lower()
             force_new = str(form.get("force_new_conversation") or "").strip().lower() in {"1", "true", "yes"}
             for key in ("files", "file"):
                 for item in form.getlist(key):
@@ -846,11 +857,34 @@ def create_remote_app(
                 uploaded_files=staged_files,
                 force_new_conversation=force_new,
                 harness=harness,
+                send_mode=send_mode,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/remote/conversations/{conv_id}/send-now")
+    async def send_now_remote_conversation(
+        conv_id: str,
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        text_hint = ""
+        try:
+            body = await request.json()
+            text_hint = str(body.get("text") or "").strip()
+        except Exception:
+            pass
+        try:
+            return await remote_bridge.trigger_send_now(conv_id, text_hint=text_hint)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 

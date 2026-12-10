@@ -572,6 +572,7 @@
         <div class="wx-composer">
           <div class="wx-quickbar">
             <select id="wx-model-sel" class="wx-inline-sel" aria-label="中途切换模型" onchange="onWxModelChange()"></select>
+            <button id="btn-wx-sendmode" type="button" class="wx-pill-btn" onclick="toggleWxSendMode()" title="AI 工作中时选择排队还是立刻插队发送">⏳ 排队发送</button>
             <button id="btn-wx-engine-pill" type="button" class="wx-pill-btn" onclick="openInlineEngineSwitch()">⇄ 切换引擎</button>
             <button id="btn-wx-git" type="button" class="wx-pill-btn" onclick="toggleWxGitPanel()">🌿 Diff / PR</button>
           </div>
@@ -1705,7 +1706,7 @@
       if (pBadge) {
         if (d.kind === 'antigravity') {
           pBadge.hidden = false;
-          pBadge.textContent = d.pane_connected ? ' · 直连本会话' : ' · 待侧栏接通';
+          pBadge.textContent = d.pane_connected ? ' · 原对话直连' : ' · 待接通';
         } else {
           pBadge.hidden = true;
         }
@@ -1716,6 +1717,7 @@
       document.getElementById('btn-pin-conv').hidden = !d.can_annotate;
       document.getElementById('btn-arch-conv').hidden = !d.can_annotate;
       syncWxInlineControls(d);
+      syncWxSendModeBtn();
 
       const act = document.getElementById('detail-activity');
       if (d.running && d.latest_activity) {
@@ -1801,6 +1803,9 @@
         const attHtml = (o.attNames || []).length
           ? `<div class="att-tags">${o.attNames.map(n => `<span class="att-tag">${attClipIco}<span>${escAttr(n)}</span></span>`).join('')}</div>`
           : '';
+        const sendNowBtn = o.canSendNow
+          ? `<button type="button" class="wx-mini-btn accent" onclick="triggerConvSendNow('${escAttr(d.id)}','${escAttr(o.local_id)}')">立刻发送</button>`
+          : '';
         parts.push(`<div class="wx-row is-user is-sending is-new">
           <div class="wx-avatar">我</div>
           <div class="wx-col">
@@ -1808,7 +1813,7 @@
               <p>${escAttr(o.user_text).replace(/\n/g, '<br>')}</p>
               ${attHtml}
             </div>
-            <div class="wx-meta-row"><span>${escAttr(o.statusText || '发送中…')}</span></div>
+            <div class="wx-meta-row"><span>${escAttr(o.statusText || '发送中…')}</span>${sendNowBtn}</div>
           </div>
         </div>`);
       }
@@ -2000,6 +2005,58 @@
         setStatusMsg(st, '续聊失败：' + String(err));
       }
     }
+    let wxSendMode = localStorage.getItem('ag_wx_send_mode') || 'queue';
+    function syncWxSendModeBtn() {
+      const btn = document.getElementById('btn-wx-sendmode');
+      if (!btn) return;
+      const isNow = wxSendMode === 'immediate';
+      btn.textContent = isNow ? '⚡ 立刻发送' : '⏳ 排队发送';
+      btn.classList.toggle('is-active', isNow);
+      const sendBtn = document.getElementById('btn-reply-send');
+      if (sendBtn) {
+        sendBtn.textContent = (activeConvDetail?.running && !isNow) ? '排队' : '发送';
+      }
+    }
+    function toggleWxSendMode() {
+      wxSendMode = wxSendMode === 'immediate' ? 'queue' : 'immediate';
+      try { localStorage.setItem('ag_wx_send_mode', wxSendMode); } catch {}
+      syncWxSendModeBtn();
+      const st = document.getElementById('reply-status');
+      setStatusMsg(st, wxSendMode === 'immediate' ? '已切为「立刻发送」：工作中也会立刻发进原对话' : '已切为「排队发送」：工作中自动排队，空闲时直接发送');
+    }
+    syncWxSendModeBtn();
+
+    async function triggerConvSendNow(cid, localId) {
+      if (!cid) return;
+      const st = document.getElementById('reply-status');
+      const opt = (optimisticReplies[cid] || []).find(o => o.local_id === localId);
+      setStatusMsg(st, '正在触发原对话立刻发送…');
+      try {
+        const res = await fetch(
+          activeBase + '/api/remote/conversations/' + encodeURIComponent(cid) + '/send-now?token=' + encodeURIComponent(token),
+          {
+            method: 'POST',
+            headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: opt ? opt.user_text : '' }),
+          }
+        );
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          if (opt) {
+            opt.canSendNow = false;
+            opt.statusText = '已立刻发进原对话';
+          }
+          setStatusMsg(st, '已立刻发送至原对话');
+          if (activeConvDetail && activeConvDetail.id === cid) renderConvDetail(activeConvDetail, true);
+          void loadConvDetail(cid, true, true);
+        } else {
+          setStatusMsg(st, '触发失败：' + (data.detail || `HTTP ${res.status}`));
+        }
+      } catch (err) {
+        setStatusMsg(st, '触发失败：' + String(err));
+      }
+    }
+
     async function sendConvReply() {
       if (!activeConvId) return;
       const cid = activeConvId;
@@ -2041,6 +2098,7 @@
               model: getActiveReplyModel(),
               thinking_effort: document.getElementById('effort-sel').value,
               security_level: document.getElementById('sec-sel').value,
+              send_mode: wxSendMode,
             }),
           });
           status = res.status;
@@ -2054,6 +2112,7 @@
           fd.append('model', getActiveReplyModel());
           fd.append('thinking_effort', document.getElementById('effort-sel').value);
           fd.append('security_level', document.getElementById('sec-sel').value);
+          fd.append('send_mode', wxSendMode);
           for (let i = 0; i < files.length; i++) {
             const item = doCompress ? await compressImageFile(files[i]) : { blob: files[i], name: files[i].name, origSize: files[i].size, newSize: files[i].size };
             fd.append('files', item.blob, item.name);
@@ -2072,8 +2131,14 @@
         if (ok && data.ok) {
           const ms = Math.max(1, Math.round(performance.now() - t0));
           optObj.reply_id = data.reply_id || '';
-          optObj.statusText = data.status === 'delivered' ? `已送达 (${ms}ms)` : `已排队 (${ms}ms)`;
+          optObj.canSendNow = Boolean(data.status === 'delivered' && data.queued_in_running_conv && !data.send_now_triggered);
+          optObj.statusText = data.send_now_triggered
+            ? `已立刻发进原对话 (${ms}ms)`
+            : (data.status === 'delivered'
+              ? (data.queued_in_running_conv ? `已加入原对话队列 (${ms}ms)` : `已发进原对话 (${ms}ms)`)
+              : `已排队 (${ms}ms)`);
           setReplyBar(false, 1, 'ok');
+          setStatusMsg(st, data.message || '');
           // Instantly splice confirmed item into local pending list so UI settles in 0ms without waiting for a second GET
           if (activeConvDetail && activeConvDetail.id === cid) {
             if (data.status !== 'delivered' && data.reply_id) {

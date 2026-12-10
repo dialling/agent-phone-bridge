@@ -325,3 +325,59 @@ def test_remote_gateway_shortcuts_clean_prompt_and_sandbox_isolation(tmp_path: P
         r_can = client.post(f"/api/remote/conversations/conv_live_1/queue/{q2['reply_id']}/cancel", headers=hdrs)
         assert r_can.status_code == 200 and r_can.json()["ok"] is True
         assert bridge.list_pending_replies("conv_live_1") == []
+
+        # Desktop direct sender delivers directly into original conversation WITHOUT any aux_pane!
+        calls = []
+
+        class _FakeDesktopSender:
+            def is_available(self) -> bool:
+                return True
+
+            async def ensure_binary(self):
+                return Path("/tmp/fake")
+
+            async def send_to_conversation(self, **kwargs):
+                calls.append(kwargs)
+                is_imm = kwargs.get("send_mode") == "immediate" or kwargs.get("action") == "send_now"
+                return {
+                    "ok": True,
+                    "method": "ax_paste_btn",
+                    "conv_id": kwargs["conv_id"],
+                    "queued_with_send_now": True,
+                    "send_now_triggered": is_imm,
+                    "elapsed_ms": 120,
+                }
+
+        bridge.desktop_sender = _FakeDesktopSender()  # type: ignore[assignment]
+        r_dir = client.post(
+            "/api/remote/conversations/conv_ext_1/reply",
+            headers=hdrs,
+            json={"text": "直接发进原对话，不开续聊", "send_mode": "queue"},
+        )
+        assert r_dir.status_code == 200
+        djson = r_dir.json()
+        assert djson["ok"] is True
+        assert djson["stayed_in_conversation"] is True
+        assert djson["status"] == "delivered"
+        assert djson["conversation_id"] == "conv_ext_1"
+        assert djson["delivery_via"] == "ax_paste_btn"
+        assert djson["send_now_triggered"] is False
+        assert calls[-1]["conv_id"] == "conv_ext_1" and calls[-1]["send_mode"] == "queue"
+
+        r_imm = client.post(
+            "/api/remote/conversations/conv_ext_1/reply",
+            headers=hdrs,
+            json={"text": "立刻插队执行这条", "send_mode": "immediate"},
+        )
+        assert r_imm.status_code == 200
+        ij = r_imm.json()
+        assert ij["ok"] is True and ij["status"] == "delivered" and ij["send_now_triggered"] is True
+
+        r_sn = client.post(
+            "/api/remote/conversations/conv_ext_1/send-now",
+            headers=hdrs,
+            json={"text": "直接发进原对话"},
+        )
+        assert r_sn.status_code == 200 and r_sn.json()["send_now_triggered"] is True
+        assert calls[-1]["action"] == "send_now"
+

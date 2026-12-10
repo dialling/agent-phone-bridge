@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from ag_phone_bridge.remote.approvals import RemoteApprovalManager
+from ag_phone_bridge.remote.desktop_sender import AntigravityDesktopSender
 from ag_phone_bridge.remote.git_workflow import GitWorkflowError, GitWorktreeManager
 from ag_phone_bridge.remote.harnesses import (
     AgentHarness,
@@ -379,14 +380,17 @@ class RemoteAntigravityBridge:
         sandbox_root: Optional[Path] = None,
         target_project_id: Optional[str] = None,
         default_harness: Optional[str] = None,
+        desktop_sender: Optional[AntigravityDesktopSender] = None,
     ) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
+        self.desktop_sender = desktop_sender if desktop_sender is not None else AntigravityDesktopSender()
         self.state_dir = (self.workspace_root / ".harness").resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.cfg_path = self.state_dir / "remote_bridge.json"
         self.jobs_path = self.state_dir / "remote_jobs.json"
         self.reply_queue_path = self.state_dir / "in_session_replies.json"
         self.aux_panes_path = self.state_dir / "aux_panes.json"
+        self.desktop_bridge_path = self.state_dir / "desktop_bridge.json"
         self.ag_convs_snapshot_path = self.state_dir / "ag_convs_snapshot.json"
         self._ag_reachable: Optional[bool] = None
         self._ag_last_error: str = ""
@@ -1316,6 +1320,30 @@ class RemoteAntigravityBridge:
             return False
         return cid in self.get_connected_pane_convs(max_age_sec=max_age_sec)
 
+    def register_desktop_bridge(self, *, available: bool = True, pid: int = 0) -> Dict[str, Any]:
+        """Record a live heartbeat from an Antigravity-hosted MCP worker that holds macOS Accessibility trust."""
+        entry = {
+            "available": bool(available),
+            "pid": int(pid or os.getpid()),
+            "ts": time.time(),
+        }
+        self._atomic_write_json(self.desktop_bridge_path, entry)
+        return entry
+
+    def is_desktop_bridge_alive(self, max_age_sec: float = 25.0) -> bool:
+        if os.getenv("PYTEST_CURRENT_TEST"):
+            return False
+        data = self._load_json_safe(self.desktop_bridge_path, {})
+        if not isinstance(data, dict) or not data.get("available"):
+            return False
+        return (time.time() - float(data.get("ts") or 0.0)) <= max_age_sec
+
+    def is_desktop_direct_available(self) -> bool:
+        return self.desktop_sender.is_available() or self.is_desktop_bridge_alive()
+
+    def can_direct_deliver(self, conv_id: str) -> bool:
+        return self.is_aux_pane_connected(conv_id) or self.is_desktop_direct_available()
+
     def _load_reply_queue(self) -> List[Dict[str, Any]]:
         raw = self._load_json_safe(self.reply_queue_path, [])
         return raw if isinstance(raw, list) else []
@@ -1351,6 +1379,10 @@ class RemoteAntigravityBridge:
         user_text: str,
         delivery_text: str,
         attachments: Optional[List[Dict[str, Any]]] = None,
+        *,
+        send_mode: str = "auto",
+        title: str = "",
+        action: str = "send",
     ) -> Dict[str, Any]:
         items = self._load_reply_queue()
         item = {
@@ -1359,16 +1391,53 @@ class RemoteAntigravityBridge:
             "user_text": user_text,
             "delivery_text": delivery_text,
             "attachments": attachments or [],
+            "send_mode": (send_mode or "auto").strip().lower(),
+            "title": (title or "").strip(),
+            "action": (action or "send").strip().lower(),
             "status": "queued",
             "created_at": datetime.now(timezone.utc).isoformat(),
             "created_ts": time.time(),
             "claimed_ts": 0.0,
             "delivered_at": "",
+            "delivery_via": "",
+            "queued_with_send_now": False,
+            "send_now_triggered": False,
             "error": "",
         }
         items.append(item)
         self._save_reply_queue(items)
         return item
+
+    def claim_next_desktop_reply(self, worker_id: str = "mcp_desktop") -> Optional[Dict[str, Any]]:
+        """Atomically claim the oldest queued reply eligible for native macOS Accessibility delivery."""
+        items = self._load_reply_queue()
+        now = time.time()
+        connected = self.get_connected_pane_convs()
+        for it in items:
+            if it.get("status") == "delivering" and (now - float(it.get("claimed_ts") or 0)) > 15.0:
+                it["status"] = "queued"
+            if it.get("status") != "queued":
+                continue
+            cid = str(it.get("conv_id") or "")
+            act = str(it.get("action") or "send").lower()
+            sm = str(it.get("send_mode") or "auto").lower()
+            # Give connected aux_pane 0.5s first chance for normal messages; claim immediately otherwise!
+            age = now - float(it.get("created_ts") or now)
+            # Safety guard: NEVER replay old abandoned queue items (>60s) on server restart!
+            if age > 60.0:
+                continue
+            if cid in connected and act != "send_now" and sm != "immediate" and age < 0.5:
+                continue
+            # Do not repeatedly hammer permanently-failed stale items older than 60s
+            if it.get("desktop_attempts", 0) >= 2:
+                continue
+            it["status"] = "delivering"
+            it["claimed_by"] = worker_id
+            it["claimed_ts"] = now
+            it["desktop_attempts"] = int(it.get("desktop_attempts") or 0) + 1
+            self._save_reply_queue(items)
+            return dict(it)
+        return None
 
     def claim_pending_reply(self, pane_id: str, bound_conv_id: str = "") -> Optional[Dict[str, Any]]:
         """Atomically claim the oldest queued mobile reply matching `bound_conv_id` for `app.sendMessage()`."""
@@ -1389,7 +1458,13 @@ class RemoteAntigravityBridge:
                 return dict(it)
         return None
 
-    def ack_pending_reply(self, reply_id: str, ok: bool, error: str = "") -> Optional[Dict[str, Any]]:
+    def ack_pending_reply(
+        self,
+        reply_id: str,
+        ok: bool,
+        error: str = "",
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
         items = self._load_reply_queue()
         for it in items:
             if it.get("reply_id") == reply_id:
@@ -1397,6 +1472,13 @@ class RemoteAntigravityBridge:
                     it["status"] = "delivered"
                     it["delivered_at"] = datetime.now(timezone.utc).isoformat()
                     it["error"] = ""
+                    if isinstance(meta, dict):
+                        if meta.get("method"):
+                            it["delivery_via"] = str(meta["method"])
+                        if "queued_with_send_now" in meta:
+                            it["queued_with_send_now"] = bool(meta["queued_with_send_now"])
+                        if "send_now_triggered" in meta:
+                            it["send_now_triggered"] = bool(meta["send_now_triggered"])
                 else:
                     it["status"] = "queued"
                     it["error"] = str(error or "")[:240]
@@ -1577,7 +1659,8 @@ class RemoteAntigravityBridge:
                         "tags": list(ann.get("tags") or meta.get("tags") or []),
                         "updated_at": updated_at,
                         "can_annotate": True,
-                        "pane_connected": cid in connected_convs,
+                        "pane_connected": (cid in connected_convs) or self.is_desktop_direct_available(),
+                        "desktop_direct": self.is_desktop_direct_available(),
                         "pending_count": pending_by_conv.get(cid, 0),
                     }
                     ag_items.append(ag_entry)
@@ -1794,7 +1877,8 @@ class RemoteAntigravityBridge:
             "tags": list(ann.get("tags") or meta.get("tags") or []),
             "updated_at": str(st.get("updateTime") or meta.get("createTime") or ""),
             "can_annotate": True,
-            "pane_connected": self.is_aux_pane_connected(cid_norm),
+            "pane_connected": self.can_direct_deliver(cid_norm),
+            "desktop_direct": self.is_desktop_direct_available(),
             "pending_replies": self.list_pending_replies(cid_norm),
             "latest_activity": tr["latest_activity"] if run_state == "RUN_STATE_RUNNING" else "",
             "messages": tr["messages"],
@@ -1924,6 +2008,7 @@ class RemoteAntigravityBridge:
         force_new_conversation: bool = False,
         brain_root: Optional[Path] = None,
         harness: str = "",
+        send_mode: str = "auto",
     ) -> Dict[str, Any]:
         """Send or queue a follow-up message (with optional images & files) directly inside the existing conversation."""
         import asyncio as _asyncio
@@ -2051,53 +2136,162 @@ class RemoteAntigravityBridge:
                 "run_state": str(st.get("runState") or "RUN_STATE_RUNNING"),
             }
 
-        # Default behavior: NEVER spawn a new conversation! Enqueue for in-session delivery via official MCP App `app.sendMessage()`.
-        queued_item = self.enqueue_in_session_reply(
-            conv_id=cid,
-            user_text=user_visible,
-            delivery_text=delivery_text,
-            attachments=staged,
-        )
+        # Default behavior: NEVER spawn a new conversation!
+        # Priority 1: Official aux_pane `app.sendMessage()` when open in THIS conversation (and not requesting immediate interrupt).
+        # Priority 2: Native macOS Accessibility direct delivery into THIS exact original conversation (no sidebar needed!).
+        # Priority 3: Graceful queue fallback (`in_session_replies.json`) when desktop window / AX isn't available.
+        norm_send_mode = (send_mode or "auto").strip().lower()
+        if norm_send_mode not in {"auto", "queue", "immediate"}:
+            norm_send_mode = "auto"
+
+        was_running = bool(detail.get("running"))
+        delivered = False
+        delivered_via = ""
+        queued_with_send_now = False
+        send_now_triggered = False
+        desktop_error = ""
+        queued_item: Optional[Dict[str, Any]] = None
+
         self.invalidate_conv_cache()
         try:
             self.power_mgr.notify_work_started(f"ag_{cid}")
         except Exception:
             pass
 
-        # Fast non-blocking wait: ONLY wait (up to 0.7s @ 20ms) when an aux_pane is actually connected!
-        # When no aux_pane is connected, return IMMEDIATELY in <5ms instead of stalling 2.5s.
-        delivered = False
-        if self.is_aux_pane_connected(cid) and wait_delivery_seconds > 0:
-            deadline = time.monotonic() + min(0.8, max(0.0, float(wait_delivery_seconds)))
+        if self.is_aux_pane_connected(cid) and norm_send_mode != "immediate":
+            queued_item = self.enqueue_in_session_reply(
+                conv_id=cid,
+                user_text=user_visible,
+                delivery_text=delivery_text,
+                attachments=staged,
+            )
+            if wait_delivery_seconds > 0:
+                deadline = time.monotonic() + min(0.8, max(0.0, float(wait_delivery_seconds)))
+                while time.monotonic() < deadline:
+                    cur = self.get_reply_status(queued_item["reply_id"])
+                    if cur and cur.get("status") == "delivered":
+                        delivered = True
+                        delivered_via = "aux_pane"
+                        break
+                    await _asyncio.sleep(0.02)
+
+        if not delivered and self.desktop_sender.is_available():
+            res_ax = await self.desktop_sender.send_to_conversation(
+                conv_id=cid,
+                text=delivery_text,
+                title=str(detail.get("title") or ""),
+                send_mode=norm_send_mode,
+            )
+            if res_ax.get("ok"):
+                delivered = True
+                delivered_via = str(res_ax.get("method") or "desktop_direct")
+                queued_with_send_now = bool(res_ax.get("queued_with_send_now"))
+                send_now_triggered = bool(res_ax.get("send_now_triggered"))
+                if queued_item is not None:
+                    self.ack_pending_reply(queued_item["reply_id"], ok=True)
+            else:
+                desktop_error = str(res_ax.get("error") or "")
+
+        if not delivered and queued_item is None:
+            queued_item = self.enqueue_in_session_reply(
+                conv_id=cid,
+                user_text=user_visible,
+                delivery_text=delivery_text,
+                attachments=staged,
+                send_mode=norm_send_mode,
+                title=str(detail.get("title") or ""),
+                action="send",
+            )
+
+        # Priority 2b: Delegate via Antigravity-hosted MCP desktop bridge worker (holds macOS Accessibility trust!)
+        if not delivered and queued_item is not None and self.is_desktop_bridge_alive():
+            deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
                 cur = self.get_reply_status(queued_item["reply_id"])
-                if cur and cur.get("status") == "delivered":
-                    delivered = True
-                    break
-                await _asyncio.sleep(0.02)
+                if cur:
+                    if cur.get("status") == "delivered":
+                        delivered = True
+                        delivered_via = str(cur.get("delivery_via") or "mcp_desktop_direct")
+                        queued_with_send_now = bool(cur.get("queued_with_send_now"))
+                        send_now_triggered = bool(cur.get("send_now_triggered"))
+                        break
+                    if cur.get("error") and int(cur.get("desktop_attempts") or 0) >= 1:
+                        desktop_error = str(cur.get("error") or "")
+                        break
+                await _asyncio.sleep(0.035)
 
-        was_running = bool(detail.get("running"))
-        pane_live = delivered or self.is_aux_pane_connected(cid)
+        pane_live = delivered or self.can_direct_deliver(cid)
         if delivered:
-            msg_hint = "已加入本会话排队消息（当前轮次完成后自动执行）" if was_running else "已直接发布到当前会话"
+            if send_now_triggered:
+                msg_hint = "已立刻发送至原对话"
+            elif queued_with_send_now or (was_running and norm_send_mode != "immediate"):
+                msg_hint = "已加入原对话排队消息（当前轮次完成后自动执行）"
+            else:
+                msg_hint = "已直接发布到原对话"
         else:
-            msg_hint = "已在本会话排队等待送达（若未打开该会话右侧「万物协同」侧栏，可点消息下方「立即续聊」直接执行）"
+            msg_hint = "已在本会话排队等待送达（若电脑端未打开 Antigravity 窗口，可点消息下方「立即续聊」直接执行）"
         return {
             "ok": True,
             "kind": "antigravity",
             "delivery_mode": "in_session" if delivered else "queued_for_pane",
+            "delivery_via": delivered_via,
+            "send_mode": norm_send_mode,
+            "send_now_triggered": send_now_triggered,
+            "desktop_error": desktop_error,
             "status": "delivered" if delivered else "queued",
-            "queued_in_running_conv": bool(delivered and was_running),
+            "queued_in_running_conv": bool(delivered and (queued_with_send_now or (was_running and not send_now_triggered))),
             "stayed_in_conversation": True,
             "pane_connected": pane_live,
             "conversation_id": cid,
             "new_id": cid,
             "original_id": cid,
-            "reply_id": queued_item["reply_id"],
+            "reply_id": queued_item["reply_id"] if queued_item else f"rep_{secrets.token_hex(5)}",
             "attachments": staged,
             "message": msg_hint,
             "run_state": detail.get("run_state") or "RUN_STATE_RUNNING",
         }
+
+    async def trigger_send_now(self, conv_id: str, text_hint: str = "") -> Dict[str, Any]:
+        """Press Antigravity's native `Send now` button for a queued message inside `conv_id`."""
+        import asyncio as _asyncio
+
+        cid = (conv_id or "").strip()
+        if not cid:
+            raise ValueError("缺少对话 ID")
+        if self.desktop_sender.is_available():
+            res = await self.desktop_sender.send_to_conversation(
+                conv_id=cid,
+                text=text_hint,
+                action="send_now",
+                send_mode="immediate",
+            )
+            if not res.get("ok"):
+                raise RuntimeError(f"未能触发立刻发送：{res.get('error') or '未找到排队中的消息'}")
+            self.invalidate_conv_cache()
+            return {"ok": True, "conversation_id": cid, "send_now_triggered": True, **res}
+
+        if self.is_desktop_bridge_alive():
+            item = self.enqueue_in_session_reply(
+                conv_id=cid,
+                user_text=text_hint or "立刻发送",
+                delivery_text=text_hint or "",
+                send_mode="immediate",
+                action="send_now",
+            )
+            deadline = time.monotonic() + 4.5
+            while time.monotonic() < deadline:
+                cur = self.get_reply_status(item["reply_id"])
+                if cur and cur.get("status") == "delivered":
+                    self.invalidate_conv_cache()
+                    return {"ok": True, "conversation_id": cid, "send_now_triggered": True, "method": cur.get("delivery_via") or "mcp_desktop_send_now"}
+                if cur and cur.get("error"):
+                    self.cancel_pending_reply(cid, item["reply_id"])
+                    raise RuntimeError(f"未能触发立刻发送：{cur['error']}")
+                await _asyncio.sleep(0.035)
+            self.cancel_pending_reply(cid, item["reply_id"])
+            raise RuntimeError("触发立刻发送超时，请重试")
+
+        raise RuntimeError("当前环境不支持原生桌面立刻发送")
 
     async def promote_queued_reply(
         self,
