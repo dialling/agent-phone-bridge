@@ -558,18 +558,74 @@ const html = `<!doctype html>
     .live-viewport {
       display: flex;
       justify-content: center;
+      align-items: center;
       background: #090b0e;
       border-radius: 8px;
       overflow: hidden;
       border: 1px solid var(--line);
       min-height: 160px;
       max-height: 360px;
+      padding: 8px;
     }
     .live-viewport img {
       display: block;
       max-width: 100%;
-      max-height: 360px;
+      max-height: 344px;
       object-fit: contain;
+    }
+    .live-viewport img[hidden] { display: none; }
+    .live-placeholder {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 6px;
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .live-placeholder[hidden] { display: none; }
+    .live-cast-qr {
+      width: 124px;
+      height: 124px;
+      flex-shrink: 0;
+      padding: 5px;
+      border-radius: 8px;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .live-cast-qr svg { width: 100%; height: 100%; display: block; }
+    .live-cast-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .live-cast-title { font-size: 13px; font-weight: 600; color: var(--ink-1); }
+    .live-cast-desc { font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
+    .live-cast-err { color: var(--err); font-size: 12px; line-height: 1.5; }
+    .adb-wifi-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface-0);
+    }
+    .adb-wifi-box[hidden] { display: none; }
+    .adb-wifi-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .adb-wifi-row input {
+      flex: 1;
+      min-width: 115px;
+      padding: 5px 8px;
+      font-size: 11.5px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--surface-1);
+      color: var(--ink-1);
     }
     .live-tl {
       font-size: 11px;
@@ -713,14 +769,26 @@ const html = `<!doctype html>
         <div class="live-head">
           <div class="live-meta">
             <span id="live-rec-dot" class="rec-dot" data-live="true"></span>
-            <span id="live-meta-text">正在连接 Type-C 实时视频流…</span>
+            <span id="live-meta-text">正在连接实时视频流…</span>
           </div>
           <div class="row-actions">
             <button id="btn-live-send" class="btn-primary btn-sm">停止并交给我看视频</button>
             <button id="btn-live-stop" class="btn-ghost btn-sm">停止</button>
           </div>
         </div>
-        <div class="live-viewport"><img id="live-img" alt="Type-C 手机实时画面" /></div>
+        <div class="live-viewport">
+          <img id="live-img" alt="手机实时画面" hidden />
+          <div id="live-placeholder" class="live-placeholder"></div>
+        </div>
+        <div id="adb-wifi-box" class="adb-wifi-box" hidden>
+          <div class="live-cast-desc">全速 60fps 录屏：小米/红米在「开发者选项」开启「USB 调试」重插线，或打开「无线调试」输入下方 IP:端口一键配对连接：</div>
+          <div class="adb-wifi-row">
+            <input id="adb-connect-addr" type="text" placeholder="无线调试 IP:端口（如 192.168.1.25:38421）" />
+            <input id="adb-pair-addr" type="text" placeholder="配对 IP:端口（首次配对填）" />
+            <input id="adb-pair-code" type="text" placeholder="6位配对码（可选）" />
+            <button id="btn-adb-wifi-go" class="btn-primary btn-sm" type="button">连接无线 ADB</button>
+          </div>
+        </div>
         <div id="live-timeline" class="live-tl"></div>
       </div>
 

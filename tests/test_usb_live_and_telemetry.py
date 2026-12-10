@@ -190,3 +190,133 @@ def test_macos_swift_streamer_helper_compiles() -> None:
         pytest.skip("macOS only")
     helper = ensure_vision_helper()
     assert helper is not None and helper.exists()
+
+
+@pytest.mark.asyncio
+async def test_mtp_device_rejects_raw_adb_stream_and_web_cast_ingests_frames_and_video(tmp_path: Path) -> None:
+    from ag_phone_bridge.phone.usb_bridge import USBPhoneError
+
+    class _FakeMtpOnlyBridge(USBPhoneBridge):
+        async def resolve_device(self, serial: Optional[str] = None, *, allow_mtp_locked: bool = False) -> PhoneDeviceInfo:
+            return PhoneDeviceInfo(
+                serial="MTP_REDMI_01",
+                platform="android",
+                state="ready",
+                model="Xiaomi REDMI K90 Max",
+                os_version="Android · 即插即用(MTP)",
+                connection="usb_mtp",
+            )
+
+    mgr = PhoneLiveStreamManager(_FakeMtpOnlyBridge(), base_dir=tmp_path / "mtp_streams")
+    with pytest.raises(USBPhoneError) as exc_info:
+        await mgr.start_stream(mode="usb", ocr_timeline=False)
+    assert "MTP" in str(exc_info.value)
+
+    # Zero-ADB web_cast session accepts live JPEG frames AND uploaded screen-recording MP4
+    cast_sess = await mgr.start_web_cast_session(fps=8.0, max_width=360, record_video=True, ocr_timeline=False)
+    assert cast_sess.source == "web_cast"
+    assert len(cast_sess.cast_key) >= 12
+
+    buf1 = io.BytesIO()
+    _make_frame((15, 20, 35), (250, 240, 230), box_x=20).save(buf1, format="JPEG")
+    ev1 = await mgr.ingest_frame_bytes(buf1.getvalue(), session_id=cast_sess.session_id)
+    assert ev1["seq"] == 1
+
+    # Also build a real 3-frame MP4 and import it via ingest_video_file
+    src_rec = FrameStreamRecorder(tmp_path / "src_vid", fps=6.0, max_width=320, record_video=True)
+    for x in (10, 60, 110):
+        src_rec.push_image(_make_frame((30, 40, 50), (220, 180, 90), box_x=x))
+    src_mp4 = src_rec.close()
+    assert src_mp4 is not None
+    imp = await mgr.ingest_video_file(src_mp4.read_bytes(), filename="screen_rec.mp4", session_id=cast_sess.session_id)
+    assert imp["frames_imported"] >= 1
+
+    st = mgr.get_status(cast_sess.session_id, include_preview_b64=True)
+    assert st["active"] is True
+    assert st["preview_data_uri"].startswith("data:image/jpeg;base64,")
+    assert st["session"]["frame_count"] >= 2
+
+    stopped = await mgr.stop_stream()
+    assert stopped is not None
+    assert stopped.status == "stopped"
+    assert Path(stopped.video_path).exists() and Path(stopped.video_path).stat().st_size > 400
+
+
+@pytest.mark.asyncio
+async def test_gateway_cast_fallback_and_wireless_adb_pair(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
+    from ag_phone_bridge.remote.server import create_remote_app
+
+    # 1. Verify wireless ADB pairing invokes `adb pair` and `adb connect`
+    calls: List[List[str]] = []
+
+    class _FakeWifiAdbBridge(USBPhoneBridge):
+        async def _run_adb(self, args: List[str], serial: Optional[str] = None, timeout: float = 15.0):
+            calls.append(args)
+            if args[:1] == ["pair"]:
+                return 0, b"Successfully paired to 192.168.1.25:41234", b""
+            if args[:1] == ["connect"]:
+                return 0, b"connected to 192.168.1.25:38421", b""
+            return 0, b"List of devices attached\n192.168.1.25:38421\tdevice model:REDMI_K90_Max\n", b""
+
+        async def _detect_ios(self):
+            return []
+
+    wb = _FakeWifiAdbBridge()
+    res = await wb.pair_wireless_adb(
+        connect_addr="192.168.1.25:38421",
+        pair_addr="192.168.1.25:41234",
+        pair_code="123456",
+    )
+    assert res["ok"] is True
+    assert any(c[:1] == ["pair"] for c in calls)
+    assert any(c[:1] == ["connect"] for c in calls)
+
+    # 2. Verify gateway `/api/usb/stream` web_cast + `/api/usb/stream/frame` + `/cast` HTML
+    bridge = RemoteAntigravityBridge(workspace_root=tmp_path, sandbox_root=tmp_path / "sb")
+    app = create_remote_app(bridge=bridge)
+    tok = bridge.pairing_token
+    with TestClient(app) as client:
+        r_start = client.post(
+            "/api/usb/stream",
+            headers={"X-VH-Token": tok},
+            json={"action": "start", "mode": "web_cast", "include_preview": True},
+        )
+        assert r_start.status_code == 200
+        d = r_start.json()
+        assert d["ok"] is True
+        assert d["active"] is True
+        assert "/cast?" in d["cast_url"]
+        assert "<svg" in d["cast_qr_svg"]
+        sid = d["session"]["session_id"]
+        ckey = d["session"]["cast_key"]
+
+        # GET /cast returns the mobile caster page
+        r_cast = client.get(f"/cast?session={sid}&key={ckey}")
+        assert r_cast.status_code == 200
+        assert "手机实时画面推流" in r_cast.text
+
+        # POST /api/usb/stream/frame with cast_key ingests frame cleanly
+        jbuf = io.BytesIO()
+        _make_frame((40, 90, 140), (255, 255, 255), box_x=30).save(jbuf, format="JPEG")
+        r_frame = client.post(
+            f"/api/usb/stream/frame?session_id={sid}&key={ckey}",
+            content=jbuf.getvalue(),
+            headers={"Content-Type": "image/jpeg"},
+        )
+        assert r_frame.status_code == 200 and r_frame.json()["seq"] == 1
+
+        r_st = client.post(
+            "/api/usb/stream",
+            headers={"X-VH-Token": tok},
+            json={"action": "status", "include_preview": True},
+        )
+        assert r_st.status_code == 200
+        assert r_st.json()["preview_data_uri"].startswith("data:image/jpeg;base64,")
+        assert r_st.json()["session"]["frame_count"] == 1
+
+        r_stop = client.post("/api/usb/stream", headers={"X-VH-Token": tok}, json={"action": "stop"})
+        assert r_stop.status_code == 200
+        assert r_stop.json()["session"]["status"] == "stopped"

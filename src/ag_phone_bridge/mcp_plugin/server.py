@@ -777,19 +777,83 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         except USBPhoneError as exc:
             return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
 
+    async def _live_stream_proxy(
+        body: Dict[str, Any],
+        workspace_root: Optional[str] = None,
+        timeout: float = 20.0,
+    ) -> Optional[Dict[str, Any]]:
+        import httpx
+
+        ws = _resolve_workspace(workspace_root)
+        tok, _ = _read_pairing_config_fast(ws)
+        url = "http://127.0.0.1:8787/api/usb/stream"
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as hc:
+                r = await hc.post(url, headers={"X-VH-Token": tok}, json=body)
+                if r.status_code < 500:
+                    data = r.json()
+                    if r.status_code >= 400:
+                        return {"ok": False, "error": data.get("detail") or f"HTTP {r.status_code}"}
+                    return data
+        except Exception:
+            return None
+        return None
+
     @mcp.tool(name="app_phone_stream_action", meta=APP_ONLY_META)
     async def app_phone_stream_action(
         action: str = "status",
+        mode: str = "auto",
         fps: float = 10.0,
         max_width: int = 640,
         include_preview: bool = True,
         serial: Optional[str] = None,
+        connect_addr: str = "",
+        pair_addr: str = "",
+        pair_code: str = "",
+        workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
-        mgr = _get_stream_mgr()
         act = (action or "status").strip().lower()
+        body: Dict[str, Any] = {
+            "action": act,
+            "mode": mode,
+            "fps": fps,
+            "max_width": max_width,
+            "include_preview": include_preview,
+            "serial": serial,
+            "connect_addr": connect_addr,
+            "pair_addr": pair_addr,
+            "pair_code": pair_code,
+        }
+        proxied = await _live_stream_proxy(body, workspace_root=workspace_root)
+        if proxied is not None:
+            if not proxied.get("ok"):
+                return _result(str(proxied.get("error") or "实时视频操作失败"), proxied, is_error=True)
+            if act == "adb_wireless":
+                device_cache["ts"] = 0.0
+                return _result("无线调试已连接", proxied)
+            msg = "实时视频流已停止" if act == "stop" else ("实时视频流已启动" if act == "start" else "ok")
+            return _result(msg, proxied)
+
+        # Fallback to in-process stream manager when :8787 gateway is offline
+        mgr = _get_stream_mgr()
         try:
+            if act == "adb_wireless":
+                res = await phone.pair_wireless_adb(
+                    connect_addr=connect_addr,
+                    pair_addr=pair_addr,
+                    pair_code=pair_code,
+                )
+                device_cache["ts"] = 0.0
+                return _result("无线调试已连接", res)
             if act == "start":
-                sess = await mgr.start_stream(serial=serial, fps=fps, max_width=max_width, record_video=True, ocr_timeline=True)
+                sess = await mgr.start_stream(
+                    serial=serial,
+                    fps=fps,
+                    max_width=max_width,
+                    record_video=True,
+                    ocr_timeline=True,
+                    mode=mode,
+                )
                 data = mgr.get_status(sess.session_id, include_preview_b64=include_preview, max_timeline=12)
                 return _result("实时视频流已启动", {"ok": True, **data})
             if act == "stop":

@@ -309,15 +309,20 @@ class USBPhoneBridge:
                     _, ver_b, _ = await self._run_adb(["shell", "getprop", "ro.build.version.release"], serial=serial, timeout=2.5)
                     os_ver = f"Android {ver_b.decode('utf-8', errors='replace').strip()}" if ver_b.strip() else "Android"
                     self._android_os_cache[serial] = os_ver
+                is_wifi = (":" in serial) or ("_adb-tls-connect" in serial)
                 devices.append(
                     PhoneDeviceInfo(
                         serial=serial,
                         platform="android",
                         state="ready",
                         model=model or serial,
-                        os_version=os_ver,
-                        connection="usb",
-                        hint="已通过 Type-C USB 授权就绪，支持微信/文档/B站/抖音/游戏/小说目录读取与拉取。",
+                        os_version=f"{os_ver} · 无线调试" if is_wifi else os_ver,
+                        connection="wifi_adb" if is_wifi else "usb",
+                        hint=(
+                            "已通过无线调试 (ADB) 连接就绪，支持 60fps 实时演示视频、内存与进程读取及文件拉取。"
+                            if is_wifi
+                            else "已通过 Type-C USB 授权就绪，支持实时演示视频、内存与进程读取及微信/文档/B站/抖音/游戏/小说目录拉取。"
+                        ),
                     )
                 )
             elif raw_state == "unauthorized":
@@ -565,8 +570,18 @@ class USBPhoneBridge:
         if not ready:
             first = devices[0]
             raise USBPhoneError(f"检测到设备 {first.model} ({first.state})：{first.hint}")
-        # Prefer fully ready ADB/MTP over mtp_locked
-        ready.sort(key=lambda d: (0 if d.state == "ready" else 1, 0 if d.connection == "usb" else 1))
+        # Prefer fully ready ADB (USB / Wi-Fi) over MTP over mtp_locked
+        def _rank(d: PhoneDeviceInfo) -> tuple[int, int]:
+            st_rank = 0 if d.state == "ready" else 1
+            if d.connection == "usb":
+                conn_rank = 0
+            elif d.connection == "wifi_adb":
+                conn_rank = 1
+            else:
+                conn_rank = 2
+            return (st_rank, conn_rank)
+
+        ready.sort(key=_rank)
         return ready[0]
 
     # ------------------------------------------------------------------
@@ -1896,4 +1911,42 @@ class USBPhoneBridge:
             "bundle_id": bundle_id or "",
             "count": len(items),
             "entries": items[:cap],
+        }
+
+    async def pair_wireless_adb(
+        self,
+        *,
+        connect_addr: str = "",
+        pair_addr: str = "",
+        pair_code: str = "",
+    ) -> Dict[str, Any]:
+        """Pair and/or connect an Android 11+ device over Wireless Debugging (ADB over Wi-Fi)."""
+        connect_clean = (connect_addr or "").strip()
+        pair_clean = (pair_addr or "").strip()
+        code_clean = re.sub(r"\s+", "", pair_code or "")
+        if not connect_clean and not pair_clean:
+            raise USBPhoneError("请填写手机「无线调试」页面显示的 IP:端口（如 192.168.1.25:38421）。")
+
+        logs: List[str] = []
+        if pair_clean and code_clean:
+            rc, out, err = await self._run_adb(["pair", pair_clean, code_clean], timeout=12.0)
+            msg = (out + b"\n" + err).decode("utf-8", errors="replace").strip()
+            logs.append(f"pair: {msg}")
+            if rc != 0 and "successfully paired" not in msg.lower():
+                raise USBPhoneError(f"无线调试配对失败：{msg or '请核对配对 IP:端口 与 6 位配对码'}")
+
+        if connect_clean:
+            rc, out, err = await self._run_adb(["connect", connect_clean], timeout=10.0)
+            msg = (out + b"\n" + err).decode("utf-8", errors="replace").strip()
+            logs.append(f"connect: {msg}")
+            if rc != 0 or ("failed" in msg.lower() and "connected to" not in msg.lower()):
+                raise USBPhoneError(f"无线调试连接失败：{msg or '请确认手机与电脑在同一 Wi-Fi 且无线调试处于开启状态'}")
+
+        devices = await self.detect_devices()
+        adb_ready = [d.to_dict() for d in devices if d.platform == "android" and d.connection in {"usb", "wifi_adb"} and d.state == "ready"]
+        return {
+            "ok": True,
+            "logs": logs,
+            "adb_ready_count": len(adb_ready),
+            "devices": [d.to_dict() for d in devices],
         }

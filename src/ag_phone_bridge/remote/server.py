@@ -1406,6 +1406,45 @@ def create_remote_app(
             usb_holder["stream"] = PhoneLiveStreamManager(ub)
         return usb_holder["bridge"], usb_holder["stream"]
 
+    def _cast_meta_for_session(sess_dict: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        if not sess_dict:
+            return {}
+        sid = str(sess_dict.get("session_id") or "")
+        ckey = str(sess_dict.get("cast_key") or "")
+        if not sid or not ckey:
+            return {}
+        cfg = remote_bridge.get_server_config()
+        lan_base = f"http://{get_lan_ip()}:8787"
+        active_base = str(cfg.get("active_base_url") or lan_base).rstrip("/")
+        qs = f"?session={urllib.parse.quote(sid)}&key={urllib.parse.quote(ckey)}"
+        cast_url = f"{active_base}/cast{qs}"
+        lan_cast_url = f"{lan_base}/cast{qs}"
+        qr_svg = ""
+        try:
+            from ag_phone_bridge.remote.android_builder import make_qr_svg
+
+            qr_svg = make_qr_svg(cast_url)
+        except Exception:
+            pass
+        return {
+            "cast_url": cast_url,
+            "lan_cast_url": lan_cast_url,
+            "cast_qr_svg": qr_svg,
+        }
+
+    def _require_stream_ingest_auth(
+        session_id: Optional[str],
+        key: Optional[str],
+        token: Optional[str],
+        authorization: Optional[str],
+        x_vh_token: Optional[str],
+    ) -> None:
+        _, smgr = _usb_services()
+        sess = smgr._sessions.get(session_id) if session_id else smgr.active_session
+        if key and sess is not None and sess.cast_key and key == sess.cast_key:
+            return
+        _require_auth(token, authorization, x_vh_token)
+
     @app.post("/api/usb/stream")
     async def usb_stream_control(
         request: Request,
@@ -1414,25 +1453,303 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
-        _, smgr = _usb_services()
+        ub, smgr = _usb_services()
         body = await request.json()
         action = str(body.get("action") or "status").strip().lower()
+        include_preview = bool(body.get("include_preview", False))
         try:
-            if action == "start":
-                sess = await smgr.start_stream(
-                    serial=body.get("serial"),
-                    fps=float(body.get("fps") or 10.0),
-                    max_width=int(body.get("max_width") or 720),
-                    record_video=bool(body.get("record_video", True)),
-                    ocr_timeline=bool(body.get("ocr_timeline", True)),
+            if action == "adb_wireless":
+                return await ub.pair_wireless_adb(
+                    connect_addr=str(body.get("connect_addr") or ""),
+                    pair_addr=str(body.get("pair_addr") or ""),
+                    pair_code=str(body.get("pair_code") or ""),
                 )
-                return {"ok": True, **smgr.get_status(sess.session_id, include_preview_b64=False)}
+            if action == "start":
+                mode = str(body.get("mode") or "auto").strip().lower()
+                fps = float(body.get("fps") or 10.0)
+                max_width = int(body.get("max_width") or 720)
+                record_video = bool(body.get("record_video", True))
+                ocr_timeline = bool(body.get("ocr_timeline", True))
+                fallback_to_web_cast = False
+                usb_hint = ""
+                if mode == "web_cast":
+                    sess = await smgr.start_web_cast_session(
+                        fps=min(12.0, fps),
+                        max_width=max_width,
+                        record_video=record_video,
+                        ocr_timeline=ocr_timeline,
+                    )
+                else:
+                    try:
+                        sess = await smgr.start_stream(
+                            serial=body.get("serial"),
+                            fps=fps,
+                            max_width=max_width,
+                            record_video=record_video,
+                            ocr_timeline=ocr_timeline,
+                            mode="usb",
+                        )
+                    except Exception as exc:
+                        if mode == "usb":
+                            raise
+                        # Auto-fallback to zero-ADB wireless web cast so the user immediately gets live video!
+                        fallback_to_web_cast = True
+                        usb_hint = str(exc)
+                        sess = await smgr.start_web_cast_session(
+                            fps=min(12.0, fps),
+                            max_width=max_width,
+                            record_video=record_video,
+                            ocr_timeline=ocr_timeline,
+                        )
+                st = smgr.get_status(sess.session_id, include_preview_b64=include_preview, max_timeline=16)
+                return {
+                    "ok": True,
+                    "fallback_to_web_cast": fallback_to_web_cast,
+                    "usb_hint": usb_hint,
+                    **st,
+                    **_cast_meta_for_session(st.get("session")),
+                }
             if action == "stop":
                 sess = await smgr.stop_stream()
-                return {"ok": True, **smgr.get_status(sess.session_id if sess else None, include_preview_b64=False)}
-            return {"ok": True, **smgr.get_status(body.get("session_id"), include_preview_b64=False)}
+                st = smgr.get_status(sess.session_id if sess else None, include_preview_b64=include_preview, max_timeline=24)
+                return {"ok": True, **st}
+            st = smgr.get_status(body.get("session_id"), include_preview_b64=include_preview, max_timeline=16)
+            return {"ok": True, **st, **_cast_meta_for_session(st.get("session"))}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/usb/stream/frame")
+    async def usb_stream_ingest_frame(
+        request: Request,
+        session_id: Optional[str] = Query(default=None),
+        key: Optional[str] = Query(default=None),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_stream_ingest_auth(session_id, key, token, authorization, x_vh_token)
+        _, smgr = _usb_services()
+        raw = await request.body()
+        if not raw or len(raw) > 8 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="帧图片为空或超过 8MB 限制")
+        try:
+            ev = await smgr.ingest_frame_bytes(raw, session_id=session_id)
+            return {"ok": True, **ev}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/usb/stream/video")
+    async def usb_stream_ingest_video(
+        file: UploadFile = File(...),
+        session_id: Optional[str] = Query(default=None),
+        key: Optional[str] = Query(default=None),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_stream_ingest_auth(session_id, key, token, authorization, x_vh_token)
+        _, smgr = _usb_services()
+        raw = await file.read()
+        if not raw or len(raw) > 120 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="文件为空或超过 120MB 限制")
+        fname = file.filename or "recording.mp4"
+        ctype = (file.content_type or "").lower()
+        try:
+            if ctype.startswith("image/") or Path(fname).suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
+                ev = await smgr.ingest_frame_bytes(raw, session_id=session_id)
+                return {"ok": True, "frames_imported": 1, "frame_count": ev.get("seq", 1), "keyframe_count": ev.get("kf_index", 1)}
+            res = await smgr.ingest_video_file(raw, filename=fname, session_id=session_id)
+            return {"ok": True, **res}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/cast", response_class=HTMLResponse)
+    async def mobile_live_cast_page(
+        request: Request,
+        session: str = Query(default=""),
+        key: str = Query(default=""),
+        token: str = Query(default=""),
+    ) -> HTMLResponse:
+        prefix = (request.headers.get("x-forwarded-prefix") or "").rstrip("/")
+        _, smgr = _usb_services()
+        sid = session.strip()
+        ckey = key.strip()
+        if not sid and token:
+            try:
+                _require_auth(token, None, None)
+                active = smgr.active_session
+                if active is None or active.status not in {"starting", "streaming"} or active.source != "web_cast":
+                    active = await smgr.start_web_cast_session()
+                sid = active.session_id
+                ckey = active.cast_key
+            except HTTPException:
+                pass
+        esc_prefix = json.dumps(prefix)
+        esc_sid = json.dumps(sid)
+        esc_key = json.dumps(ckey)
+        esc_tok = json.dumps(token)
+        page = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
+  <title>万物协同 · 手机实时画面推流</title>
+  <style>
+    :root {{ color-scheme: dark; --bg:#0c0d10; --card:#151820; --line:#262b36; --ink:#f3f5f8; --sub:#9aa3b2; --acc:#4c8dff; --ok:#3fb950; --err:#f85149; }}
+    * {{ box-sizing:border-box; }}
+    body {{ margin:0; padding:14px; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; background:var(--bg); color:var(--ink); }}
+    .wrap {{ max-width:560px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }}
+    .hdr {{ display:flex; align-items:center; justify-content:space-between; }}
+    h1 {{ margin:0; font-size:17px; }}
+    .pill {{ font-size:12px; padding:3px 9px; border-radius:999px; background:#1c212c; color:var(--sub); }}
+    .pill.live {{ background:rgba(63,185,80,.18); color:var(--ok); }}
+    .pill.err {{ background:rgba(248,81,73,.18); color:var(--err); }}
+    .card {{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }}
+    video {{ width:100%; max-height:320px; border-radius:10px; background:#050608; object-fit:contain; }}
+    .row {{ display:flex; gap:8px; flex-wrap:wrap; }}
+    button, label.btn {{ flex:1; min-width:110px; padding:11px 12px; border-radius:10px; border:1px solid var(--line); background:#1d222e; color:var(--ink); font-size:13.5px; font-weight:600; text-align:center; cursor:pointer; }}
+    button.primary, label.btn.primary {{ background:var(--acc); border-color:var(--acc); color:#fff; }}
+    button.danger {{ background:#3a1d20; border-color:#6e2d34; color:#ffb4b0; }}
+    button:disabled {{ opacity:.45; }}
+    .hint {{ font-size:12.5px; color:var(--sub); line-height:1.5; margin:0; }}
+    input[type=file] {{ display:none; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <h1>手机实时画面推流</h1>
+      <span id="pill" class="pill">就绪</span>
+    </div>
+    <div class="card">
+      <video id="vid" autoplay playsinline muted></video>
+      <div class="row">
+        <button id="btn-screen" class="primary" type="button">共享屏幕</button>
+        <button id="btn-cam" type="button">后置镜头演示</button>
+        <button id="btn-front" type="button">前置镜头</button>
+        <button id="btn-stop" class="danger" type="button" hidden>停止推流</button>
+      </div>
+      <p id="stat" class="hint">免开发者模式、免 USB 调试：点「共享屏幕」或「镜头演示」即可把连续画面实时同步到电脑「万物协同」侧边栏并生成 MP4 + OCR 时间线。</p>
+    </div>
+    <div class="card">
+      <div class="row">
+        <label class="btn primary" for="file-rec">上传手机录屏 / 画面（全手机通用）</label>
+        <input id="file-rec" type="file" accept="video/*,image/*" />
+      </div>
+      <p class="hint">若手机浏览器限制网页录屏，可直接在手机下拉控制中心录一段屏幕视频，点上方按钮选中即可瞬间解析为连贯关键帧与文字时间线。</p>
+    </div>
+  </div>
+  <canvas id="cvs" hidden></canvas>
+  <script>
+    const PREFIX = {esc_prefix};
+    const SESSION = {esc_sid};
+    const KEY = {esc_key};
+    const TOKEN = {esc_tok};
+    const vid = document.getElementById('vid');
+    const cvs = document.getElementById('cvs');
+    const pill = document.getElementById('pill');
+    const stat = document.getElementById('stat');
+    const btnStop = document.getElementById('btn-stop');
+    let stream = null, timer = null, sending = false, sent = 0;
+
+    function qs() {{
+      const p = new URLSearchParams();
+      if (SESSION) p.set('session_id', SESSION);
+      if (KEY) p.set('key', KEY);
+      if (TOKEN) p.set('token', TOKEN);
+      return p.toString() ? ('?' + p.toString()) : '';
+    }}
+    function setState(text, cls) {{
+      pill.textContent = text;
+      pill.className = 'pill' + (cls ? (' ' + cls) : '');
+    }}
+    function stopCast() {{
+      if (timer) {{ clearInterval(timer); timer = null; }}
+      if (stream) {{ stream.getTracks().forEach(t => t.stop()); stream = null; }}
+      vid.srcObject = null;
+      btnStop.hidden = true;
+      setState('已停止', '');
+    }}
+    async function startStream(kind, facing) {{
+      stopCast();
+      if (!navigator.mediaDevices) {{
+        setState('需 HTTPS', 'err');
+        stat.textContent = '当前为非 HTTPS 地址，浏览器限制调用摄像头/录屏；可直接用下方「上传手机录屏」或通过 HTTPS 地址打开本页。';
+        return;
+      }}
+      try {{
+        if (kind === 'screen') {{
+          if (!navigator.mediaDevices.getDisplayMedia) throw new Error('当前手机浏览器不支持网页共享屏幕，请改用「后置镜头演示」或下方「上传手机录屏」。');
+          stream = await navigator.mediaDevices.getDisplayMedia({{ video: {{ frameRate: 10 }}, audio: false }});
+        }} else {{
+          stream = await navigator.mediaDevices.getUserMedia({{ video: {{ facingMode: facing || 'environment', width: {{ ideal: 720 }} }}, audio: false }});
+        }}
+        vid.srcObject = stream;
+        await vid.play();
+        btnStop.hidden = false;
+        sent = 0;
+        setState('推流中', 'live');
+        stream.getVideoTracks()[0].onended = () => stopCast();
+        timer = setInterval(pushFrame, 180);
+      }} catch (err) {{
+        setState('启动失败', 'err');
+        stat.textContent = String(err && err.message || err);
+      }}
+    }}
+    async function pushFrame() {{
+      if (sending || !stream || !vid.videoWidth) return;
+      sending = true;
+      try {{
+        const maxW = 640;
+        const scale = vid.videoWidth > maxW ? (maxW / vid.videoWidth) : 1;
+        cvs.width = Math.max(2, Math.round(vid.videoWidth * scale) & ~1);
+        cvs.height = Math.max(2, Math.round(vid.videoHeight * scale) & ~1);
+        cvs.getContext('2d').drawImage(vid, 0, 0, cvs.width, cvs.height);
+        const blob = await new Promise(r => cvs.toBlob(r, 'image/jpeg', 0.72));
+        if (blob) {{
+          const resp = await fetch(PREFIX + '/api/usb/stream/frame' + qs(), {{ method: 'POST', headers: {{ 'Content-Type': 'image/jpeg' }}, body: blob }});
+          if (resp.ok) {{
+            sent += 1;
+            stat.textContent = '已实时推送 ' + sent + ' 帧 (' + cvs.width + '×' + cvs.height + ') 到电脑侧边栏，同步录制 MP4 与 OCR 时间线…';
+          }} else {{
+            const t = await resp.text();
+            setState('推流拒绝', 'err');
+            stat.textContent = '推流失败：' + t.slice(0, 120);
+          }}
+        }}
+      }} catch (e) {{
+        stat.textContent = '网络波动：' + String(e);
+      }} finally {{
+        sending = false;
+      }}
+    }}
+    document.getElementById('btn-screen').onclick = () => startStream('screen');
+    document.getElementById('btn-cam').onclick = () => startStream('cam', 'environment');
+    document.getElementById('btn-front').onclick = () => startStream('cam', 'user');
+    btnStop.onclick = () => stopCast();
+    document.getElementById('file-rec').onchange = async (ev) => {{
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      setState('解析导入中…', 'live');
+      stat.textContent = '正在上传并提取关键帧与 OCR 时间线：' + f.name;
+      const fd = new FormData();
+      fd.append('file', f, f.name);
+      try {{
+        const resp = await fetch(PREFIX + '/api/usb/stream/video' + qs(), {{ method: 'POST', body: fd }});
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.detail || '导入失败');
+        setState('已同步至电脑', 'live');
+        stat.textContent = '导入成功！已提取 ' + data.frames_imported + ' 帧（累计 ' + data.keyframe_count + ' 个画面变化节点），请在电脑侧边栏查看并点击「停止并交给我看视频」。';
+      }} catch (err) {{
+        setState('导入失败', 'err');
+        stat.textContent = String(err && err.message || err);
+      }}
+      ev.target.value = '';
+    }};
+  </script>
+</body>
+</html>"""
+        return HTMLResponse(page)
 
     @app.get("/api/usb/stream.mjpeg")
     async def usb_stream_mjpeg(

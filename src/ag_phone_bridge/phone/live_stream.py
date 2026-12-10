@@ -212,6 +212,8 @@ class LiveStreamSession:
     latest_frame_path: str
     timeline_jsonl_path: str
     timeline_md_path: str
+    source: str = "usb"  # "usb_ios" | "usb_android" | "wifi_adb" | "web_cast"
+    cast_key: str = ""
     stopped_at: str = ""
     elapsed_seconds: float = 0.0
     frame_count: int = 0
@@ -252,6 +254,8 @@ class PhoneLiveStreamManager:
         self._ocr_task: Optional[asyncio.Task[Any]] = None
         self._ocr_queue: Optional[asyncio.Queue[Optional[Dict[str, Any]]]] = None
         self._stop_event: Optional[asyncio.Event] = None
+        self._web_recorder: Optional[FrameStreamRecorder] = None
+        self._web_ingest_lock: asyncio.Lock = asyncio.Lock()
 
     @property
     def active_session(self) -> Optional[LiveStreamSession]:
@@ -346,12 +350,31 @@ class PhoneLiveStreamManager:
         ocr_timeline: bool = True,
         duration_seconds: float = 0.0,
         out_dir: Optional[Path] = None,
+        mode: str = "auto",
     ) -> LiveStreamSession:
         # Stop any existing live session cleanly before starting a new one
         if self.active_session and self.active_session.status in {"starting", "streaming"}:
             await self.stop_stream()
 
+        mode_clean = (mode or "auto").strip().lower()
+        if mode_clean == "web_cast":
+            return await self.start_web_cast_session(
+                fps=fps,
+                max_width=max_width,
+                record_video=record_video,
+                ocr_timeline=ocr_timeline,
+                out_dir=out_dir,
+            )
+
         dev = await self.usb_bridge.resolve_device(serial)
+        if dev.platform == "android" and dev.connection == "usb_mtp":
+            raise USBPhoneError(
+                f"当前 {dev.model} 处于免开发者模式（USB MTP），仅支持读取文件与存储，无法直接抓取屏幕帧。"
+                "如需实时演示视频，可任选其一："
+                "1) 在手机「开发者选项」开启「USB 调试」（或使用「无线调试」配对），即可 60fps 全速录屏；"
+                "2) 直接使用免 USB 调试的「手机无线推流 / 录屏导入」。"
+            )
+
         sid = f"live_{secrets.token_hex(4)}"
         ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
         sess_dir = (
@@ -362,6 +385,11 @@ class PhoneLiveStreamManager:
         sess_dir.mkdir(parents=True, exist_ok=True)
         (sess_dir / "keyframes").mkdir(exist_ok=True)
 
+        src_kind = (
+            "usb_ios"
+            if dev.platform == "ios"
+            else ("wifi_adb" if dev.connection == "wifi_adb" else "usb_android")
+        )
         session = LiveStreamSession(
             session_id=sid,
             device=dev.to_dict(),
@@ -377,6 +405,7 @@ class PhoneLiveStreamManager:
             latest_frame_path=str(sess_dir / "latest.jpg"),
             timeline_jsonl_path=str(sess_dir / "timeline.jsonl"),
             timeline_md_path=str(sess_dir / "TIMELINE.md"),
+            source=src_kind,
         )
         self._sessions[sid] = session
         self._active_id = sid
@@ -403,6 +432,171 @@ class PhoneLiveStreamManager:
         if session.status == "error":
             raise USBPhoneError(session.error or "启动 Type-C 实时视频流失败。")
         return session
+
+    async def start_web_cast_session(
+        self,
+        *,
+        fps: float = 8.0,
+        max_width: int = 720,
+        record_video: bool = True,
+        ocr_timeline: bool = True,
+        label: str = "手机无线实时推流",
+        out_dir: Optional[Path] = None,
+    ) -> LiveStreamSession:
+        """Start a zero-ADB wireless live stream session accepting pushed JPEG frames or screen-recording video."""
+        if self.active_session and self.active_session.status in {"starting", "streaming"}:
+            await self.stop_stream()
+
+        sid = f"cast_{secrets.token_hex(4)}"
+        ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+        sess_dir = (
+            out_dir.expanduser().resolve()
+            if out_dir is not None
+            else (self.base_dir / f"{ts_tag}_{sid}").resolve()
+        )
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        (sess_dir / "keyframes").mkdir(exist_ok=True)
+
+        session = LiveStreamSession(
+            session_id=sid,
+            device={
+                "serial": sid,
+                "platform": "web",
+                "state": "ready",
+                "model": label,
+                "os_version": "免 USB 调试 · 无线实时推流",
+                "connection": "web_cast",
+                "hint": "用手机扫码打开 /cast 实时推送画面或导入系统录屏。",
+            },
+            status="streaming",
+            started_at=datetime.now(timezone.utc).isoformat(),
+            started_mono=time.monotonic(),
+            fps=max(1.0, min(20.0, float(fps))),
+            max_width=max(320, min(1440, int(max_width))),
+            record_video=bool(record_video),
+            ocr_timeline=bool(ocr_timeline),
+            session_dir=str(sess_dir),
+            video_path=str(sess_dir / "live.mp4") if record_video else "",
+            latest_frame_path=str(sess_dir / "latest.jpg"),
+            timeline_jsonl_path=str(sess_dir / "timeline.jsonl"),
+            timeline_md_path=str(sess_dir / "TIMELINE.md"),
+            source="web_cast",
+            cast_key=secrets.token_urlsafe(12),
+        )
+        self._web_recorder = FrameStreamRecorder(
+            sess_dir,
+            fps=session.fps,
+            max_width=session.max_width,
+            record_video=session.record_video,
+        )
+        self._sessions[sid] = session
+        self._active_id = sid
+        self._stop_event = asyncio.Event()
+        self._ocr_queue = asyncio.Queue(maxsize=64) if ocr_timeline else None
+        if self._ocr_queue is not None:
+            self._ocr_task = asyncio.create_task(self._ocr_worker(session, self._ocr_queue))
+        self._rewrite_timeline_md(session)
+        return session
+
+    async def ingest_frame_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        session_id: Optional[str] = None,
+        foreground: str = "",
+    ) -> Dict[str, Any]:
+        """Push a single JPEG/PNG/WebP frame from phone browser `/cast` into the active live stream recorder."""
+        if not raw_bytes:
+            raise USBPhoneError("空帧数据")
+        sess = self._sessions.get(session_id) if session_id else self.active_session
+        if sess is None or sess.status not in {"starting", "streaming"} or self._web_recorder is None:
+            sess = await self.start_web_cast_session()
+        assert self._web_recorder is not None
+
+        def _decode_and_push() -> Dict[str, Any]:
+            from PIL import Image
+
+            img = Image.open(io.BytesIO(raw_bytes))
+            return self._web_recorder.push_image(img)  # type: ignore[union-attr]
+
+        async with self._web_ingest_lock:
+            ev = await asyncio.to_thread(_decode_and_push)
+            sess.frame_count = ev["seq"]
+            sess.keyframe_count = ev["kf_index"]
+            sess.width = ev["width"]
+            sess.height = ev["height"]
+            if foreground:
+                ev["foreground"] = foreground
+            if ev["keyframe"] and ev["kf_path"] and self._ocr_queue is not None:
+                try:
+                    self._ocr_queue.put_nowait(ev)
+                except asyncio.QueueFull:
+                    pass
+        return ev
+
+    async def ingest_video_file(
+        self,
+        raw_bytes: bytes,
+        *,
+        filename: str = "recording.mp4",
+        session_id: Optional[str] = None,
+        max_frames: int = 180,
+    ) -> Dict[str, Any]:
+        """Decode an uploaded phone screen-recording MP4/MOV directly into live keyframes, MP4, and OCR timeline."""
+        if not raw_bytes:
+            raise USBPhoneError("空视频文件")
+        sess = self._sessions.get(session_id) if session_id else self.active_session
+        if sess is None or sess.status not in {"starting", "streaming"} or self._web_recorder is None:
+            sess = await self.start_web_cast_session(label=f"手机录屏 · {Path(filename).name[:24]}")
+        assert self._web_recorder is not None
+
+        tmp_vid = Path(sess.session_dir) / f"upload_{secrets.token_hex(4)}{Path(filename).suffix or '.mp4'}"
+        tmp_vid.write_bytes(raw_bytes)
+
+        def _extract_frames() -> List[Dict[str, Any]]:
+            import av
+
+            events: List[Dict[str, Any]] = []
+            container = av.open(str(tmp_vid))
+            try:
+                vstream = container.streams.video[0]
+                fps_est = float(vstream.average_rate or 30)
+                step = max(1, int(round(fps_est / max(1.0, min(6.0, sess.fps)))))
+                idx = 0
+                pushed = 0
+                for frame in container.decode(video=0):
+                    if idx % step == 0:
+                        ev = self._web_recorder.push_image(frame.to_image())  # type: ignore[union-attr]
+                        events.append(ev)
+                        pushed += 1
+                        if pushed >= max_frames:
+                            break
+                    idx += 1
+            finally:
+                container.close()
+            return events
+
+        async with self._web_ingest_lock:
+            try:
+                events = await asyncio.to_thread(_extract_frames)
+            except Exception as exc:
+                raise USBPhoneError(f"解析手机录屏失败：{exc}") from exc
+            for ev in events:
+                sess.frame_count = ev["seq"]
+                sess.keyframe_count = ev["kf_index"]
+                sess.width = ev["width"]
+                sess.height = ev["height"]
+                if ev["keyframe"] and ev["kf_path"] and self._ocr_queue is not None:
+                    try:
+                        self._ocr_queue.put_nowait(ev)
+                    except asyncio.QueueFull:
+                        pass
+        return {
+            "session_id": sess.session_id,
+            "frames_imported": len(events),
+            "frame_count": sess.frame_count,
+            "keyframe_count": sess.keyframe_count,
+        }
 
     async def _run_ios_stream(
         self,
@@ -487,6 +681,47 @@ class PhoneLiveStreamManager:
                 session.elapsed_seconds = round(max(0.0, time.monotonic() - session.started_mono), 2)
             self._rewrite_timeline_md(session)
 
+    async def _push_pil_frame(
+        self,
+        session: LiveStreamSession,
+        recorder: FrameStreamRecorder,
+        pil_img: Any,
+    ) -> Dict[str, Any]:
+        ev = await asyncio.to_thread(recorder.push_image, pil_img)
+        session.frame_count = ev["seq"]
+        session.keyframe_count = ev["kf_index"]
+        session.width = ev["width"]
+        session.height = ev["height"]
+        if ev["keyframe"] and ev["kf_path"] and self._ocr_queue is not None:
+            try:
+                self._ocr_queue.put_nowait(ev)
+            except asyncio.QueueFull:
+                pass
+        return ev
+
+    async def _probe_android_scaled_size(self, dev: PhoneDeviceInfo, max_width: int) -> str:
+        """Return an even `WxH` string capped at `max_width` so Xiaomi/HyperOS 1.5K/2K screens don't reject screenrecord."""
+        rc, out, _ = await self.usb_bridge._run_adb(["shell", "wm", "size"], serial=dev.serial, timeout=2.5)
+        if rc != 0:
+            return ""
+        text = out.decode("utf-8", errors="replace")
+        import re as _re
+
+        matches = _re.findall(r"(\d{3,4})x(\d{3,4})", text)
+        if not matches:
+            return ""
+        w, h = int(matches[-1][0]), int(matches[-1][1])
+        if w <= 0 or h <= 0:
+            return ""
+        if w > max_width:
+            scale = max_width / float(w)
+            w = max(240, int(round(w * scale)) & ~1)
+            h = max(240, int(round(h * scale)) & ~1)
+        else:
+            w = max(240, w & ~1)
+            h = max(240, h & ~1)
+        return f"{w}x{h}"
+
     async def _run_android_stream(
         self,
         session: LiveStreamSession,
@@ -502,50 +737,64 @@ class PhoneLiveStreamManager:
             record_video=session.record_video,
         )
         stop_evt = self._stop_event or asyncio.Event()
-        session.status = "streaming"
-        ready_evt.set()
-
         started = time.monotonic()
         min_period = 1.0 / max(1.0, session.fps)
 
-        # Primary high-FPS path: `adb exec-out screenrecord --output-format=h264 -` decoded via PyAV;
-        # gracefully falls back to continuous `screencap -p` loop when device doesn't support stdout H.264.
-        used_h264 = await self._try_android_h264_pipe(session, dev, recorder, stop_evt, duration_seconds, started)
-        if not used_h264:
-            while not stop_evt.is_set():
-                if duration_seconds > 0 and (time.monotonic() - started) >= duration_seconds:
-                    break
-                t0 = time.monotonic()
-                rc, png_bytes, err = await self.usb_bridge._run_adb(
-                    ["exec-out", "screencap", "-p"], serial=dev.serial, timeout=6.0
-                )
-                if rc == 0 and png_bytes.startswith(b"\x89PNG"):
-                    try:
-                        from PIL import Image
+        # Grab frame #1 immediately via `screencap -p` BEFORE signaling ready_evt:
+        # 1) Fails fast with a real error if ADB is offline/unauthorized instead of returning fake 0-frame success;
+        # 2) Guarantees instant preview frame even when the phone screen is static (screenrecord only emits on change).
+        rc0, png0, err0 = await self.usb_bridge._run_adb(
+            ["exec-out", "screencap", "-p"], serial=dev.serial, timeout=5.0
+        )
+        if rc0 == 0 and png0.startswith(b"\x89PNG"):
+            try:
+                from PIL import Image
 
-                        img = Image.open(io.BytesIO(png_bytes))
-                        ev = await asyncio.to_thread(recorder.push_image, img)
-                        session.frame_count = ev["seq"]
-                        session.keyframe_count = ev["kf_index"]
-                        session.width = ev["width"]
-                        session.height = ev["height"]
-                        if ev["keyframe"] and ev["kf_path"] and self._ocr_queue is not None:
-                            try:
-                                self._ocr_queue.put_nowait(ev)
-                            except asyncio.QueueFull:
-                                pass
-                    except Exception:
-                        pass
-                elif session.frame_count == 0:
-                    session.status = "error"
-                    session.error = f"Android 连续屏幕采集失败：{err.decode('utf-8', errors='replace').strip()[:160]}"
-                    break
-                wait_left = min_period - (time.monotonic() - t0)
-                if wait_left > 0.01:
-                    try:
-                        await asyncio.wait_for(stop_evt.wait(), timeout=wait_left)
-                    except asyncio.TimeoutError:
-                        pass
+                await self._push_pil_frame(session, recorder, Image.open(io.BytesIO(png0)))
+                session.status = "streaming"
+                ready_evt.set()
+            except Exception as exc:
+                session.status = "error"
+                session.error = f"Android 首帧图像解析失败：{exc}"
+                ready_evt.set()
+        else:
+            err_msg = err0.decode("utf-8", errors="replace").strip()[:180]
+            session.status = "error"
+            session.error = f"Android 屏幕采集失败：{err_msg or '请确认手机已开启「USB 调试」并点击「允许」'}"
+            ready_evt.set()
+
+        if session.status == "streaming" and not stop_evt.is_set():
+            # Primary high-FPS path: `adb exec-out screenrecord --output-format=h264 --size WxH -` decoded via PyAV;
+            # gracefully falls back to continuous `screencap -p` loop when device doesn't support stdout H.264.
+            scaled_size = await self._probe_android_scaled_size(dev, session.max_width)
+            used_h264 = await self._try_android_h264_pipe(
+                session, dev, recorder, stop_evt, duration_seconds, started, scaled_size=scaled_size
+            )
+            if not used_h264:
+                while not stop_evt.is_set():
+                    if duration_seconds > 0 and (time.monotonic() - started) >= duration_seconds:
+                        break
+                    t0 = time.monotonic()
+                    rc, png_bytes, err = await self.usb_bridge._run_adb(
+                        ["exec-out", "screencap", "-p"], serial=dev.serial, timeout=6.0
+                    )
+                    if rc == 0 and png_bytes.startswith(b"\x89PNG"):
+                        try:
+                            from PIL import Image
+
+                            await self._push_pil_frame(session, recorder, Image.open(io.BytesIO(png_bytes)))
+                        except Exception:
+                            pass
+                    elif session.frame_count == 0:
+                        session.status = "error"
+                        session.error = f"Android 连续屏幕采集失败：{err.decode('utf-8', errors='replace').strip()[:160]}"
+                        break
+                    wait_left = min_period - (time.monotonic() - t0)
+                    if wait_left > 0.01:
+                        try:
+                            await asyncio.wait_for(stop_evt.wait(), timeout=wait_left)
+                        except asyncio.TimeoutError:
+                            pass
 
         final_mp4 = await asyncio.to_thread(recorder.close)
         if final_mp4:
@@ -564,6 +813,8 @@ class PhoneLiveStreamManager:
         stop_evt: asyncio.Event,
         duration_seconds: float,
         started: float,
+        *,
+        scaled_size: str = "",
     ) -> bool:
         try:
             import av
@@ -579,65 +830,69 @@ class PhoneLiveStreamManager:
             "--output-format=h264",
             "--bit-rate",
             "3000000",
-            "-",
         ]
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except Exception:
-            return False
-        self._proc = proc
-        assert proc.stdout is not None
-        codec = av.CodecContext.create("h264", "r")
+        if scaled_size:
+            cmd.extend(["--size", scaled_size])
+        cmd.append("-")
+
         got_any_frame = False
         min_period = 1.0 / max(1.0, session.fps)
         last_push = 0.0
 
-        try:
-            while not stop_evt.is_set():
-                if duration_seconds > 0 and (time.monotonic() - started) >= duration_seconds:
-                    break
-                try:
-                    chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=2.5 if not got_any_frame else 1.0)
-                except asyncio.TimeoutError:
-                    if not got_any_frame:
-                        break
-                    continue
-                if not chunk:
-                    break
-                for packet in codec.parse(chunk):
-                    for vframe in codec.decode(packet):
-                        now = time.monotonic()
-                        if last_push and (now - last_push) < min_period:
-                            continue
-                        last_push = now
-                        got_any_frame = True
-                        pil_img = vframe.to_image()
-                        ev = await asyncio.to_thread(recorder.push_image, pil_img)
-                        session.frame_count = ev["seq"]
-                        session.keyframe_count = ev["kf_index"]
-                        session.width = ev["width"]
-                        session.height = ev["height"]
-                        if ev["keyframe"] and ev["kf_path"] and self._ocr_queue is not None:
-                            try:
-                                self._ocr_queue.put_nowait(ev)
-                            except asyncio.QueueFull:
-                                pass
-        except Exception:
-            pass
-        finally:
+        # Android screenrecord has a 180s cap; auto-restart seamlessly if stream is still active.
+        while not stop_evt.is_set():
+            if duration_seconds > 0 and (time.monotonic() - started) >= duration_seconds:
+                break
             try:
-                proc.terminate()
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
             except Exception:
+                return got_any_frame
+            self._proc = proc
+            assert proc.stdout is not None
+            codec = av.CodecContext.create("h264", "r")
+            seg_got_frame = False
+            seg_start = time.monotonic()
+
+            try:
+                while not stop_evt.is_set():
+                    if duration_seconds > 0 and (time.monotonic() - started) >= duration_seconds:
+                        break
+                    try:
+                        chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=3.5 if not seg_got_frame else 1.2)
+                    except asyncio.TimeoutError:
+                        if not seg_got_frame and (proc.returncode is not None or (time.monotonic() - seg_start) > 4.0):
+                            break
+                        continue
+                    if not chunk:
+                        break
+                    for packet in codec.parse(chunk):
+                        for vframe in codec.decode(packet):
+                            now = time.monotonic()
+                            if last_push and (now - last_push) < min_period:
+                                continue
+                            last_push = now
+                            got_any_frame = True
+                            seg_got_frame = True
+                            await self._push_pil_frame(session, recorder, vframe.to_image())
+            except Exception:
+                pass
+            finally:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
                 except Exception:
-                    pass
-            self._proc = None
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                self._proc = None
+
+            if not seg_got_frame:
+                break
         return got_any_frame
 
     async def stop_stream(self) -> Optional[LiveStreamSession]:
@@ -668,6 +923,17 @@ class PhoneLiveStreamManager:
                 await asyncio.wait_for(self._ocr_task, timeout=8.0)
             except Exception:
                 self._ocr_task.cancel()
+        if self._web_recorder is not None:
+            final_mp4 = await asyncio.to_thread(self._web_recorder.close)
+            if sess is not None:
+                if final_mp4:
+                    sess.video_path = str(final_mp4)
+                if sess.status != "error":
+                    sess.status = "stopped"
+                    sess.stopped_at = datetime.now(timezone.utc).isoformat()
+                    sess.elapsed_seconds = round(max(0.0, time.monotonic() - sess.started_mono), 2)
+                self._rewrite_timeline_md(sess)
+            self._web_recorder = None
         self._runner_task = None
         self._ocr_task = None
         self._ocr_queue = None

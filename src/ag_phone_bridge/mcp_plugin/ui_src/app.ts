@@ -961,10 +961,18 @@ async function refreshDashboard(silent = false) {
   }
 }
 
+let lastCastUrl = '';
+let lastCastQrSvg = '';
+let lastUsbHint = '';
+
 function renderLiveStage(data: Record<string, unknown>) {
   const stage = document.getElementById('live-stage') as HTMLDivElement | null;
   if (!stage) return;
   const sess = (data.session || null) as Record<string, unknown> | null;
+  if (typeof data.cast_url === 'string' && data.cast_url) lastCastUrl = data.cast_url;
+  if (typeof data.cast_qr_svg === 'string' && data.cast_qr_svg) lastCastQrSvg = data.cast_qr_svg;
+  if (typeof data.usb_hint === 'string' && data.usb_hint) lastUsbHint = data.usb_hint;
+
   liveActive = Boolean(data.active);
   liveSessionInfo = sess;
   stage.hidden = !sess;
@@ -974,21 +982,84 @@ function renderLiveStage(data: Record<string, unknown>) {
     if (sp) sp.textContent = liveActive ? '实时视频进行中' : '实时演示视频';
   }
   if (!sess) return;
+  const isError = String(sess.status || '') === 'error';
+  const frameCount = Number(sess.frame_count || 0);
+  const srcKind = String(sess.source || '');
   const dot = document.getElementById('live-rec-dot');
   if (dot) dot.setAttribute('data-live', liveActive ? 'true' : 'false');
   const meta = document.getElementById('live-meta-text');
   if (meta) {
-    const stText = liveActive ? '实时录制中' : '已结束录制';
-    meta.textContent = `${stText} · ${Number(sess.elapsed_seconds || 0).toFixed(1)}s · ${Number(sess.frame_count || 0)} 帧 · ${Number(sess.keyframe_count || 0)} 画面变化`;
+    const stText = isError
+      ? '录制失败'
+      : liveActive
+      ? srcKind === 'web_cast' && frameCount === 0
+        ? '等待手机扫码推流'
+        : '实时录制中'
+      : '已结束录制';
+    meta.textContent = `${stText} · ${Number(sess.elapsed_seconds || 0).toFixed(1)}s · ${frameCount} 帧 · ${Number(sess.keyframe_count || 0)} 画面变化`;
   }
+
   const img = document.getElementById('live-img') as HTMLImageElement | null;
+  const ph = document.getElementById('live-placeholder') as HTMLDivElement | null;
+  const wifiBox = document.getElementById('adb-wifi-box') as HTMLDivElement | null;
   const uri = String(data.preview_data_uri || '');
-  if (img && uri) img.src = uri;
+  const hasRealFrame = uri.startsWith('data:image/') && frameCount > 0;
+
+  if (img) {
+    if (hasRealFrame) {
+      img.src = uri;
+      img.hidden = false;
+    } else {
+      img.hidden = true;
+      img.removeAttribute('src');
+    }
+  }
+  if (ph) {
+    if (hasRealFrame) {
+      ph.hidden = true;
+      if (wifiBox) wifiBox.hidden = true;
+    } else if (isError) {
+      ph.hidden = false;
+      ph.innerHTML = `<div class="live-cast-info"><div class="live-cast-err">${escapeHtml(String(sess.error || '实时视频流采集失败'))}</div></div>`;
+    } else if (srcKind === 'web_cast') {
+      ph.hidden = false;
+      const qrHtml = lastCastQrSvg ? `<div class="live-cast-qr">${lastCastQrSvg}</div>` : '';
+      const usbNote = lastUsbHint
+        ? `<div class="live-cast-desc">当前 USB 仅连上 MTP（未开 USB 调试），已自动启用免开发者模式无线推流。</div>`
+        : `<div class="live-cast-desc">免开发者模式：手机扫码打开推流页，支持镜头演示、屏幕共享或一键导入手机系统录屏。</div>`;
+      ph.innerHTML = `${qrHtml}
+        <div class="live-cast-info">
+          <div class="live-cast-title">手机扫码开始实时视频推流</div>
+          ${usbNote}
+          <div class="row-actions" style="flex-wrap:wrap">
+            ${lastCastUrl ? `<button id="btn-copy-cast-url" class="btn-primary btn-sm" type="button">复制推流链接</button>` : ''}
+            <button id="btn-toggle-adb-wifi" class="btn-ghost btn-sm" type="button">无线调试 / USB 60fps</button>
+          </div>
+        </div>`;
+      const copyBtn = document.getElementById('btn-copy-cast-url');
+      if (copyBtn) copyBtn.onclick = () => void copyText(lastCastUrl);
+      const toggleWifi = document.getElementById('btn-toggle-adb-wifi');
+      if (toggleWifi && wifiBox) {
+        toggleWifi.onclick = () => {
+          wifiBox.hidden = !wifiBox.hidden;
+        };
+      }
+    } else {
+      ph.hidden = false;
+      ph.innerHTML = `<div class="live-cast-info"><div class="live-cast-desc">正在等待手机首帧画面…</div></div>`;
+    }
+  }
+
   const tlBox = document.getElementById('live-timeline');
   if (tlBox) {
     const tl = (sess.timeline || []) as Array<Record<string, unknown>>;
-    if (!tl.length) {
-      tlBox.innerHTML = '<span>正在持续监听画面变化与文字时间线…</span>';
+    if (isError) {
+      tlBox.innerHTML = `<span class="live-cast-err">${escapeHtml(String(sess.error || '未能获取手机画面'))}</span>`;
+    } else if (!tl.length) {
+      tlBox.innerHTML =
+        srcKind === 'web_cast' && frameCount === 0
+          ? '<span>手机扫码开始推流或上传录屏后，这里会实时显示画面变化与 OCR 文字时间线…</span>'
+          : '<span>正在持续监听画面变化与文字时间线…</span>';
     } else {
       tlBox.innerHTML = tl
         .slice(-5)
@@ -1017,7 +1088,11 @@ function startLivePollLoop() {
     try {
       const res = await app.callServerTool({
         name: 'app_phone_stream_action',
-        arguments: { action: 'status', include_preview: true },
+        arguments: {
+          action: 'status',
+          include_preview: true,
+          ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+        },
       });
       const sc = (res.structuredContent || {}) as Record<string, unknown>;
       renderLiveStage(sc);
@@ -1027,15 +1102,25 @@ function startLivePollLoop() {
     } finally {
       busy = false;
     }
-  }, 180);
+  }, 220);
 }
 
-async function startPhoneLiveStream() {
-  setFeedback('正在启动 Type-C 实时连贯视频流…', 'warn');
+async function startPhoneLiveStream(mode: 'auto' | 'usb' | 'web_cast' = 'auto') {
+  lastCastUrl = '';
+  lastCastQrSvg = '';
+  lastUsbHint = '';
+  setFeedback('正在启动实时演示视频…', 'warn');
   try {
     const res = await app.callServerTool({
       name: 'app_phone_stream_action',
-      arguments: { action: 'start', fps: 10, max_width: 640, include_preview: true },
+      arguments: {
+        action: 'start',
+        mode,
+        fps: 10,
+        max_width: 640,
+        include_preview: true,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
     });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.ok === false) {
@@ -1048,10 +1133,47 @@ async function startPhoneLiveStream() {
       return;
     }
     renderLiveStage(sc);
-    startLivePollLoop();
-    setFeedback('已开启实时演示视频（后台同步录制连贯 MP4 与文字时间线）', 'ok');
+    if (sc.active) startLivePollLoop();
+    if (sc.fallback_to_web_cast) {
+      setFeedback('USB 尚未开调试，已自动就绪「手机扫码无线推流」', 'warn');
+    } else {
+      setFeedback('已开启实时演示视频（后台同步录制连贯 MP4 与文字时间线）', 'ok');
+    }
   } catch (err) {
     setFeedback(`启动实时视频失败：${String(err)}`, 'err');
+  }
+}
+
+async function connectWirelessAdb() {
+  const connectAddr = (document.getElementById('adb-connect-addr') as HTMLInputElement | null)?.value.trim() || '';
+  const pairAddr = (document.getElementById('adb-pair-addr') as HTMLInputElement | null)?.value.trim() || '';
+  const pairCode = (document.getElementById('adb-pair-code') as HTMLInputElement | null)?.value.trim() || '';
+  if (!connectAddr && !pairAddr) {
+    setFeedback('请先填写手机「无线调试」的 IP:端口', 'warn');
+    return;
+  }
+  setFeedback('正在连接手机无线调试 (ADB)…', 'warn');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_stream_action',
+      arguments: {
+        action: 'adb_wireless',
+        connect_addr: connectAddr,
+        pair_addr: pairAddr,
+        pair_code: pairCode,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false) {
+      setFeedback(String(sc.error || '无线调试连接失败'), 'err');
+      return;
+    }
+    setFeedback('无线调试已连上！正在自动启动 60fps 实时视频…', 'ok');
+    await refreshDashboard(true);
+    await startPhoneLiveStream('usb');
+  } catch (err) {
+    setFeedback(`无线调试连接异常：${String(err)}`, 'err');
   }
 }
 
@@ -1061,19 +1183,25 @@ async function stopPhoneLiveStream(sendToChat = false) {
   try {
     const res = await app.callServerTool({
       name: 'app_phone_stream_action',
-      arguments: { action: 'stop', include_preview: true },
+      arguments: {
+        action: 'stop',
+        include_preview: true,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
     });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     renderLiveStage(sc);
     const sess = (sc.session || liveSessionInfo || {}) as Record<string, unknown>;
     setFeedback('实时演示视频已保存', 'ok');
-    if (sendToChat && canSendMessage && sess.video_path) {
+    if (sendToChat && canSendMessage && sess.video_path && Number(sess.frame_count || 0) > 0) {
       const prompt =
-        `请直接观看我刚才通过 Type-C 录制的手机实时连贯演示视频并分析完整操作过程与画面内容：\n` +
+        `请直接观看我刚才录制的手机实时连贯演示视频并分析完整操作过程与画面内容：\n` +
         `- 连贯演示视频：\`${String(sess.video_path)}\`（请用 read_file 直接观看视频）\n` +
         `- 连续文字时间线：\`${String(sess.timeline_md_path || '')}\``;
       void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
       setFeedback('已将连贯演示视频发送给 Antigravity 观看', 'ok');
+    } else if (sendToChat && Number(sess.frame_count || 0) === 0) {
+      setFeedback('尚未收到任何画面帧，请先在手机扫码推流或开启 USB 调试', 'warn');
     }
   } catch (err) {
     setFeedback(`停止失败：${String(err)}`, 'err');
@@ -1485,6 +1613,8 @@ function bindUI() {
   if (btnLiveStop) btnLiveStop.onclick = () => void stopPhoneLiveStream(false);
   const btnLiveSend = document.getElementById('btn-live-send') as HTMLButtonElement | null;
   if (btnLiveSend) btnLiveSend.onclick = () => void stopPhoneLiveStream(true);
+  const btnAdbWifiGo = document.getElementById('btn-adb-wifi-go') as HTMLButtonElement | null;
+  if (btnAdbWifiGo) btnAdbWifiGo.onclick = () => void connectWirelessAdb();
 
   const btnInspect = document.getElementById('btn-phone-inspect') as HTMLButtonElement | null;
   if (btnInspect) {
