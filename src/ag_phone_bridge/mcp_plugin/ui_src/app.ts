@@ -181,6 +181,9 @@ let phoneApps: PhoneApp[] = [];
 let phoneContextText = '';
 let phoneContextLabel = '';
 let lastScreenCapturePath = '';
+let lastScreenPreviewUri = '';
+let lastScreenNotice = '';
+let lastScreenIsStale = false;
 let phoneTelemetry: Record<string, unknown> | null = null;
 let selectedPhoneFiles: PhoneFile[] = [];
 let selectedLocalFiles: Array<{ local_path: string; name: string }> = [];
@@ -953,7 +956,16 @@ function renderAll() {
     }
   } else if (phoneContextText) {
     const sendScreenBtn = `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 AI 帮我整理</button></div>`;
-    resBox.innerHTML = `${sendScreenBtn}<pre class="context-pre">${escapeHtml(phoneContextText)}</pre>`;
+    const previewCard =
+      lastScreenPreviewUri || lastScreenNotice
+        ? `<div class="screen-preview-card" data-stale="${lastScreenIsStale ? 'true' : 'false'}">
+            ${lastScreenPreviewUri ? `<img src="${lastScreenPreviewUri}" alt="识别的截屏" />` : ''}
+            <div class="screen-preview-info">
+              <span>${escapeHtml(lastScreenNotice || '已识别这张截屏')}</span>
+            </div>
+          </div>`
+        : '';
+    resBox.innerHTML = `${sendScreenBtn}${previewCard}<pre class="context-pre">${escapeHtml(phoneContextText)}</pre>`;
     const sbtn = document.getElementById('btn-send-screen') as HTMLButtonElement | null;
     if (sbtn) {
       sbtn.onclick = () => {
@@ -2190,32 +2202,42 @@ function bindUI() {
   };
 
   $<HTMLButtonElement>('btn-phone-screen').onclick = async () => {
-    setFeedback('正在抓取手机屏幕并做中文 OCR', 'warn');
+    setFeedback('正在识别手机画面…', 'warn');
     phoneFiles = [];
     phoneApps = [];
     phoneTelemetry = null;
     lastScreenCapturePath = '';
+    lastScreenPreviewUri = '';
+    lastScreenNotice = '';
+    lastScreenIsStale = false;
     const res = await app.callServerTool({ name: 'phone_read_context', arguments: { mode: 'screen' } });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
       phoneContextText = String(sc.error || '读取失败');
-      setFeedback('未捕获到屏幕', 'err');
+      setFeedback('未获取到截屏', 'err');
     } else {
       lastScreenCapturePath = String(sc.local_path || '');
+      lastScreenPreviewUri = String(sc.preview_uri || '');
+      lastScreenNotice = String(sc.notice || '');
+      lastScreenIsStale = Boolean(sc.is_stale);
       const lines = (sc.visible_texts as string[]) || [];
       phoneContextText = lines.length ? lines.join('\n') : (String(sc.ocr_text || '') || JSON.stringify(sc, null, 2));
-      phoneContextLabel = '截屏+OCR';
+      phoneContextLabel = lastScreenIsStale ? '最近旧截屏' : '截屏识别';
       attachContextText = true;
-      setFeedback(`已提取 ${lines.length} 行屏幕文字（已附带到底部 AI 指令台）`, 'ok');
+      setFeedback(lastScreenIsStale ? '已识别相册里最近一张截屏（见上方提示）' : `已识别 ${lines.length} 行文字`, lastScreenIsStale ? 'warn' : 'ok');
     }
     renderAll();
   };
 
   $<HTMLButtonElement>('btn-phone-notif').onclick = async () => {
-    setFeedback('读取手机通知', 'warn');
+    setFeedback('正在读取手机通知…', 'warn');
     phoneFiles = [];
     phoneApps = [];
     phoneTelemetry = null;
+    lastScreenCapturePath = '';
+    lastScreenPreviewUri = '';
+    lastScreenNotice = '';
+    lastScreenIsStale = false;
     const query = $<HTMLInputElement>('phone-query').value.trim();
     const res = await app.callServerTool({
       name: 'phone_read_context',

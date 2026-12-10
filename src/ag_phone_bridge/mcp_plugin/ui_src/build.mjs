@@ -934,6 +934,35 @@ const html = `<!doctype html>
       border-radius: 8px;
       background: #080a0e;
     }
+    .screen-preview-card {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-1);
+      margin-bottom: 8px;
+    }
+    .screen-preview-card[data-stale="true"] { border-color: var(--warn); }
+    .screen-preview-card img {
+      width: 72px;
+      max-height: 120px;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      flex-shrink: 0;
+    }
+    .screen-preview-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--ink-2);
+      line-height: 1.45;
+    }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }

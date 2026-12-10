@@ -27,6 +27,7 @@ OP_GET_THUMB = 0x100A
 OP_SEND_OBJECT_INFO = 0x100C
 OP_SEND_OBJECT = 0x100D
 OP_GET_DEVICE_PROP_VALUE = 0x1015
+OP_GET_OBJECT_PROP_LIST = 0x9805
 
 # Standard MTP Response Codes
 RESP_OK = 0x2001
@@ -37,6 +38,7 @@ FMT_ASSOCIATION = 0x3001  # Directory / Folder
 FMT_UNDEFINED = 0x3000
 PROP_BATTERY_LEVEL = 0x5001
 PROP_DEVICE_FRIENDLY_NAME = 0xD402
+PROP_DATE_MODIFIED = 0xDC09
 
 MTP_CATEGORY_FOLDERS: Dict[str, List[str]] = {
     "wechat": [
@@ -563,11 +565,56 @@ class _LowLevelMTPClient:
                 items.append(info)
         return items
 
+    def _list_newest_handles_by_date(self, parent_handle: int, limit: int) -> Optional[List[int]]:
+        """Use MTP Enhanced OP_GET_OBJECT_PROP_LIST(DateModified) to fetch all timestamps in ONE bulk transfer (~70ms)."""
+        if parent_handle == 0xFFFFFFFF:
+            return None
+        try:
+            code, data, _ = self.transaction(
+                OP_GET_OBJECT_PROP_LIST,
+                (parent_handle, 0, PROP_DATE_MODIFIED, 0, 1),
+                timeout_ms=10000,
+            )
+            if code != RESP_OK or len(data) < 4:
+                return None
+            cnt = struct.unpack_from("<I", data, 0)[0]
+            off = 4
+            pairs: List[Tuple[str, int]] = []
+            for _ in range(cnt):
+                if off + 8 > len(data):
+                    break
+                h, _pcode, dtype = struct.unpack_from("<IHH", data, off)
+                off += 8
+                if dtype != 0xFFFF:
+                    return None
+                if off >= len(data):
+                    break
+                slen = data[off]
+                off += 1
+                if slen > 0:
+                    end = off + slen * 2
+                    val = data[off:end].decode("utf-16-le", errors="replace").rstrip("\x00")
+                    off = end
+                else:
+                    val = ""
+                if h != parent_handle:
+                    pairs.append((val, h))
+            if not pairs:
+                return None
+            pairs.sort(key=lambda x: x[0], reverse=True)
+            return [h for _, h in pairs[:limit]]
+        except Exception:
+            return None
+
     def list_children(self, storage_id: int, parent_handle: int = 0xFFFFFFFF, parent_path: str = "", limit: int = 250) -> List[MTPObjectInfo]:
         handles = self.get_object_handles(storage_id, parent_handle)
         items: List[MTPObjectInfo] = []
-        # Take newest handles first when directory is huge (MTP handles increment roughly chronologically)
-        selected = handles[-limit:] if len(handles) > limit else handles
+        if len(handles) > limit:
+            # Android MTP handles are NOT chronologically ordered; query DateModified in one batch (~70ms) so newest files always win!
+            sorted_handles = self._list_newest_handles_by_date(parent_handle, limit)
+            selected = sorted_handles if sorted_handles else handles[-limit:]
+        else:
+            selected = handles
         for h in selected:
             info = self.get_object_info(h)
             if info and info.filename:

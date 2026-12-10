@@ -1147,10 +1147,15 @@ class USBPhoneBridge:
         ocr = await ocr_image_async(out_png)
         raw = out_png.read_bytes()
         lines = list(ocr.get("lines") or [])
+        preview_uri = self._encode_image_preview_uri(out_png)
         return {
             "device": dev.to_dict(),
             "mode": "screen_ocr",
             "local_path": str(out_png.resolve()),
+            "preview_uri": preview_uri,
+            "captured_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "is_live_capture": True,
+            "notice": "已实时截取当前手机画面并完成识别",
             "width": cap.get("width"),
             "height": cap.get("height"),
             "size_bytes": len(raw),
@@ -1160,34 +1165,42 @@ class USBPhoneBridge:
             "ocr_text": str(ocr.get("text") or ""),
         }
 
+    @staticmethod
+    def _encode_image_preview_uri(path: Path, max_dim: int = 380) -> str:
+        import base64
+        import io
+        from PIL import Image
+
+        try:
+            with Image.open(path) as im:
+                rgb = im.convert("RGB")
+                rgb.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=76)
+                return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            return ""
+
     async def _android_mtp_latest_screenshot_ocr(
         self,
         dev: PhoneDeviceInfo,
         screenshot_dest: Optional[Path] = None,
     ) -> Dict[str, Any]:
-        """In zero-config MTP mode, pull the most recent phone screenshot and run offline Apple Vision OCR."""
+        """In zero-config MTP mode, pull the TRUE newest saved screenshot across all screenshot folders and run OCR."""
         from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
 
         try:
             shots = await self.mtp.list_category_files(
                 serial=dev.serial,
                 category="media",
-                custom_path="Pictures/Screenshots",
-                max_results=5,
+                custom_paths=["DCIM/Screenshots", "Pictures/Screenshots", "Pictures/ScreenCapture"],
+                max_results=8,
                 extensions={".png", ".jpg", ".jpeg", ".webp"},
             )
-            if not shots:
-                shots = await self.mtp.list_category_files(
-                    serial=dev.serial,
-                    category="media",
-                    custom_path="DCIM/Screenshots",
-                    max_results=5,
-                    extensions={".png", ".jpg", ".jpeg", ".webp"},
-                )
         except MTPProtocolError as exc:
             raise USBPhoneError(str(exc)) from exc
         if not shots:
-            raise USBPhoneError("免开发者模式（MTP）下未在手机 `Pictures/Screenshots` 找到截屏；在手机随手截一张屏即可立刻自动识别文字。")
+            raise USBPhoneError("手机截屏相册里暂无截屏；请先在手机上随手截一张屏，再点「截屏识别」。")
 
         newest = shots[0]
         out_dir = screenshot_dest.parent if screenshot_dest else (Path.home() / ".cache" / "antigravity-phone-bridge" / "screens")
@@ -1196,10 +1209,38 @@ class USBPhoneBridge:
         local_p = Path(pulled["local_path"])
         ocr = await ocr_image_async(local_p)
         lines = list(ocr.get("lines") or [])
+        preview_uri = self._encode_image_preview_uri(local_p)
+
+        captured_at = str(newest.get("modified_hint") or "").strip()
+        is_stale = False
+        if captured_at:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    dt = datetime.strptime(captured_at[:19], fmt)
+                    age_sec = abs((datetime.now() - dt).total_seconds())
+                    is_stale = age_sec > 300
+                    captured_at = dt.strftime("%Y-%m-%d %H:%M")
+                    break
+                except Exception:
+                    pass
+        else:
+            is_stale = True
+
+        notice = (
+            f"当前连接方式无法主动触发手机截屏，以下识别的是相册里最近一张旧截屏（{captured_at or '较早时间'}）。"
+            "想识别此刻的手机画面：在手机上先截一下屏再点「截屏识别」，或在手机设置里开启「USB 调试」即可电脑直接截屏。"
+            if is_stale
+            else f"已识别刚刚截取的手机画面（{captured_at}）"
+        )
         return {
             "device": dev.to_dict(),
             "mode": "mtp_latest_screenshot_ocr",
             "local_path": str(local_p.resolve()),
+            "preview_uri": preview_uri,
+            "captured_at": captured_at,
+            "is_live_capture": False,
+            "is_stale": is_stale,
+            "notice": notice,
             "source_file": newest["name"],
             "size_bytes": pulled["size_bytes"],
             "sha256": pulled["sha256"],
