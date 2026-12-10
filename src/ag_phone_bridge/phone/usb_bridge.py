@@ -2072,3 +2072,211 @@ class USBPhoneBridge:
             "adb_ready_count": len(adb_ready),
             "devices": [d.to_dict() for d in devices],
         }
+
+    @staticmethod
+    def infer_image_origin_and_time(name: str, remote_path: str, modified_hint: str = "") -> Dict[str, str]:
+        """Derive human-readable photo origin and local timestamp from filename patterns (e.g. wx_camera_1770526360568.jpg)."""
+        low_n = (name or "").lower()
+        low_p = (remote_path or "").lower()
+
+        friendly_time = (modified_hint or "").strip()
+        ts_sec: Optional[float] = None
+        if friendly_time:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    dt = datetime.strptime(friendly_time[:19], fmt)
+                    ts_sec = dt.timestamp()
+                    friendly_time = dt.strftime("%Y-%m-%d %H:%M")
+                    break
+                except Exception:
+                    pass
+        if ts_sec is None:
+            m_ms = re.search(r"(1[678]\d{11})", name or "")
+            if m_ms:
+                try:
+                    ms = int(m_ms.group(1))
+                    dt = datetime.fromtimestamp(ms / 1000.0)
+                    ts_sec = ms / 1000.0
+                    friendly_time = dt.strftime("%Y-%m-%d %H:%M")
+                except Exception:
+                    pass
+
+        origin = ""
+        is_wechat = ("weixin" in low_p) or ("wechat" in low_p) or ("tencent.mm" in low_p) or low_n.startswith(("wx_camera_", "mmexport"))
+        if is_wechat:
+            if low_n.startswith("wx_camera_"):
+                origin = "微信聊天保存/拍摄"
+            elif low_n.startswith("mmexport"):
+                origin = "微信聊天保存原图"
+            elif "download/weixin" in low_p:
+                origin = "微信群/好友下载文件"
+            else:
+                origin = "微信图片/文件"
+        elif "douyin" in low_p:
+            origin = "抖音评论保存" if low_n.startswith("comment_") else "抖音保存"
+        elif "/bili" in low_p or "bilibili" in low_p:
+            origin = "哔哩哔哩保存"
+        elif "sgame" in low_p:
+            origin = "王者荣耀分享"
+        elif "/qq" in low_p or "mobileqq" in low_p:
+            origin = "QQ 聊天保存"
+        elif "screenshot" in low_p or "screencapture" in low_p:
+            origin = "手机截屏"
+        elif "dcim/camera" in low_p:
+            origin = "相机原图"
+
+        return {
+            "friendly_time": friendly_time,
+            "origin_label": origin,
+            "is_wechat": "1" if is_wechat else "",
+            "ts_sec": str(int(ts_sec)) if ts_sec is not None else "",
+        }
+
+    @staticmethod
+    def _extract_chat_header_from_ocr(lines: List[str]) -> tuple[str, str]:
+        """Extract probable WeChat/QQ group chat title (e.g. `项目讨论群 (18)`) and concise visual snippet from OCR lines."""
+        cleaned = [ln.strip() for ln in lines if ln and ln.strip()]
+        if not cleaned:
+            return "", ""
+        group_name = ""
+        # Top few lines in a chat screenshot often contain `<Group Name>(12)` or `<Group Name> (48)`
+        for ln in cleaned[:5]:
+            if re.match(r"^\d{1,2}:\d{2}$", ln) or re.match(r"^\d{1,3}%$", ln):
+                continue
+            m_grp = re.match(r"^(.{2,24}?)\s*[（(]\s*(\d{2,4})\s*[)）]$", ln)
+            if m_grp:
+                group_name = f"{m_grp.group(1).strip()} ({m_grp.group(2)})"
+                break
+        # Pick the first meaningful non-clock/non-battery text line as a concise visual cue
+        meaningful = [
+            ln
+            for ln in cleaned
+            if len(ln) >= 2
+            and not re.match(r"^[\d:.\-/%+]+$", ln)
+            and ln.lower() not in {"4g", "5g", "wifi", "hd", "volte"}
+        ]
+        snippet = " · ".join(meaningful[:2])[:56]
+        return group_name, snippet
+
+    async def _get_recent_wechat_notifications(self, dev: PhoneDeviceInfo) -> List[Dict[str, Any]]:
+        """Read active WeChat notification group/sender titles when connected over ADB."""
+        if dev.platform != "android" or dev.connection not in {"usb", "wifi_adb"}:
+            return []
+        try:
+            data = await self._android_read_notifications(dev.serial, app_filter="com.tencent.mm")
+            notifs = data.get("notifications") or []
+            out: List[Dict[str, Any]] = []
+            for n in notifs:
+                title = str(n.get("title") or "").strip()
+                text = str(n.get("text") or "").strip()
+                if title and title not in {"微信", "WeChat"}:
+                    out.append({"title": title, "text": text})
+            return out
+        except Exception:
+            return []
+
+    async def fetch_file_previews(
+        self,
+        items: List[Dict[str, Any]],
+        *,
+        serial: Optional[str] = None,
+        with_ocr: bool = True,
+        ocr_limit: int = 6,
+    ) -> Dict[str, Any]:
+        """Fetch real visual thumbnails (MTP OP_GET_THUMB 0x100A), human-readable timestamps, and chat/OCR clues."""
+        import tempfile
+        from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
+
+        dev = await self.resolve_device(serial)
+        target_items = list(items or [])[:24]
+        img_exts = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif", ".bmp", ".mp4", ".mov"}
+
+        previews: Dict[str, Dict[str, Any]] = {}
+        handle_to_rpath: Dict[int, str] = {}
+
+        for it in target_items:
+            rpath = str(it.get("remote_path") or "")
+            name = str(it.get("name") or Path(rpath).name)
+            mtime = str(it.get("modified_hint") or "")
+            meta = self.infer_image_origin_and_time(name, rpath, mtime)
+            previews[rpath] = {
+                "remote_path": rpath,
+                "thumb_uri": "",
+                "preview_uri": "",
+                "friendly_time": meta["friendly_time"],
+                "origin_label": meta["origin_label"],
+                "chat_group": "",
+                "chat_note": "群聊名受微信本地加密保护（可看左侧缩略图）" if meta["is_wechat"] else "",
+                "ocr_snippet": "",
+            }
+            if Path(name).suffix.lower() in img_exts:
+                raw_h = (it.get("metadata") or {}).get("handle")
+                if raw_h is None and rpath.startswith("mtp://"):
+                    head = rpath[len("mtp://") :].split("/", 1)[0]
+                    if head.isdigit():
+                        raw_h = int(head)
+                if raw_h is not None:
+                    try:
+                        handle_to_rpath[int(raw_h)] = rpath
+                    except ValueError:
+                        pass
+
+        # 1. Batch fetch real JPEG thumbnails over MTP (single fast session!)
+        raw_jpegs: Dict[str, bytes] = {}
+        if dev.platform == "android" and dev.connection == "usb_mtp" and handle_to_rpath:
+            try:
+                th_map = await self.mtp.fetch_thumbnails_batch(
+                    serial=dev.serial,
+                    handles=list(handle_to_rpath.keys()),
+                )
+                for h, tinfo in th_map.items():
+                    rp = handle_to_rpath.get(h)
+                    if not rp or rp not in previews:
+                        continue
+                    previews[rp]["thumb_uri"] = tinfo["thumb_uri"]
+                    previews[rp]["preview_uri"] = tinfo["preview_uri"]
+                    previews[rp]["width"] = tinfo["width"]
+                    previews[rp]["height"] = tinfo["height"]
+                    if tinfo.get("raw_jpeg"):
+                        raw_jpegs[rp] = tinfo["raw_jpeg"]
+            except Exception:
+                pass
+
+        # 2. If ADB is active, check live WeChat notifications for group chat hints
+        wx_notifs = await self._get_recent_wechat_notifications(dev)
+        if wx_notifs:
+            img_notifs = [n for n in wx_notifs if any(k in n["text"] for k in ("[图片]", "[视频]", "[文件]", "照片", "图片"))]
+            if img_notifs:
+                latest_grp = img_notifs[0]["title"]
+                # Attach recent active WeChat notification group hint to the newest WeChat image
+                for it in target_items[:1]:
+                    rp = str(it.get("remote_path") or "")
+                    if rp in previews and "微信" in previews[rp]["origin_label"]:
+                        previews[rp]["chat_group"] = f"最近通知：{latest_grp}"
+                        previews[rp]["chat_note"] = ""
+
+        # 3. Fast offline Apple Vision OCR on up to `ocr_limit` thumbnails to detect chat-screenshot group titles & visual text cues
+        if with_ocr and raw_jpegs:
+            ocr_targets = list(raw_jpegs.items())[: max(0, min(12, ocr_limit))]
+            with tempfile.TemporaryDirectory() as td:
+                for idx, (rp, jbytes) in enumerate(ocr_targets):
+                    tmp_jpg = Path(td) / f"th_{idx}.jpg"
+                    tmp_jpg.write_bytes(jbytes)
+                    try:
+                        ocr = await asyncio.wait_for(ocr_image_async(tmp_jpg), timeout=2.5)
+                        lines = [str(x).strip() for x in (ocr.get("lines") or []) if str(x).strip()]
+                        grp, snip = self._extract_chat_header_from_ocr(lines)
+                        if grp and not previews[rp]["chat_group"]:
+                            previews[rp]["chat_group"] = grp
+                            previews[rp]["chat_note"] = ""
+                        if snip:
+                            previews[rp]["ocr_snippet"] = snip
+                    except Exception:
+                        continue
+
+        return {
+            "ok": True,
+            "device": dev.to_dict(),
+            "count": len(previews),
+            "previews": previews,
+        }

@@ -23,6 +23,7 @@ OP_GET_STORAGE_INFO = 0x1005
 OP_GET_OBJECT_HANDLES = 0x1007
 OP_GET_OBJECT_INFO = 0x1008
 OP_GET_OBJECT = 0x1009
+OP_GET_THUMB = 0x100A
 OP_SEND_OBJECT_INFO = 0x100C
 OP_SEND_OBJECT = 0x100D
 OP_GET_DEVICE_PROP_VALUE = 0x1015
@@ -538,6 +539,16 @@ class _LowLevelMTPClient:
         except Exception:
             return None
 
+    def get_thumbnail(self, handle: int) -> bytes:
+        """Fetch Android MediaStore pre-generated JPEG thumbnail via ISO 15740 OP_GET_THUMB (0x100A)."""
+        try:
+            code, data, _ = self.transaction(OP_GET_THUMB, (int(handle),), timeout_ms=4000)
+            if code == RESP_OK and data:
+                return data
+        except Exception:
+            pass
+        return b""
+
     def list_subdirs(self, storage_id: int, parent_handle: int = 0xFFFFFFFF, parent_path: str = "", limit: int = 350) -> List[MTPObjectInfo]:
         """List only child directories via ISO 15740 FMT_ASSOCIATION (0x3001) so large Download/Pictures dirs never miss old app folders."""
         handles = self.get_object_handles(storage_id, parent_handle, format_code=FMT_ASSOCIATION)
@@ -982,6 +993,74 @@ class MTPPhoneBridge:
                 custom_path,
                 extensions,
                 custom_paths,
+            )
+
+    def _fetch_thumbnails_batch_sync(
+        self,
+        serial: Optional[str],
+        handles: List[int],
+        *,
+        thumb_max_dim: int = 120,
+        preview_max_dim: int = 420,
+    ) -> Dict[int, Dict[str, Any]]:
+        import base64
+        import io
+        from PIL import Image
+
+        clean_handles = [int(h) for h in handles if int(h) > 0][:24]
+        if not clean_handles:
+            return {}
+        client = self._open_client_sync(serial)
+        out: Dict[int, Dict[str, Any]] = {}
+        with client:
+            client.open_session(1)
+            sids = client.get_storage_ids()
+            if not sids:
+                return {}
+            for h in clean_handles:
+                raw = client.get_thumbnail(h)
+                if not raw:
+                    continue
+                try:
+                    im = Image.open(io.BytesIO(raw)).convert("RGB")
+                    orig_w, orig_h = im.size
+                    # Preview JPEG (for click-to-zoom & Vision OCR)
+                    prev_im = im.copy()
+                    prev_im.thumbnail((preview_max_dim, preview_max_dim), Image.Resampling.BILINEAR)
+                    pbuf = io.BytesIO()
+                    prev_im.save(pbuf, format="JPEG", quality=78)
+                    prev_bytes = pbuf.getvalue()
+                    # Compact row thumbnail JPEG (~3-6 KB)
+                    th_im = im.copy()
+                    th_im.thumbnail((thumb_max_dim, thumb_max_dim), Image.Resampling.BILINEAR)
+                    tbuf = io.BytesIO()
+                    th_im.save(tbuf, format="JPEG", quality=70)
+                    out[h] = {
+                        "thumb_uri": "data:image/jpeg;base64," + base64.b64encode(tbuf.getvalue()).decode("ascii"),
+                        "preview_uri": "data:image/jpeg;base64," + base64.b64encode(prev_bytes).decode("ascii"),
+                        "raw_jpeg": prev_bytes,
+                        "width": orig_w,
+                        "height": orig_h,
+                    }
+                except Exception:
+                    continue
+        return out
+
+    async def fetch_thumbnails_batch(
+        self,
+        *,
+        serial: Optional[str] = None,
+        handles: List[int],
+        thumb_max_dim: int = 120,
+        preview_max_dim: int = 420,
+    ) -> Dict[int, Dict[str, Any]]:
+        async with self._lock:
+            return await asyncio.to_thread(
+                self._fetch_thumbnails_batch_sync,
+                serial,
+                handles,
+                thumb_max_dim=thumb_max_dim,
+                preview_max_dim=preview_max_dim,
             )
 
     def _pull_file_sync(self, serial: Optional[str], remote_path: str, dest_dir: Path) -> Dict[str, Any]:

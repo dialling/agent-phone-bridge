@@ -859,6 +859,81 @@ const html = `<!doctype html>
       cursor: pointer;
       flex-shrink: 0;
     }
+    .file-thumb-btn {
+      width: 48px;
+      height: 48px;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      overflow: hidden;
+      background: var(--surface-2);
+      flex-shrink: 0;
+      cursor: zoom-in;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .file-thumb-btn img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .file-thumb-skel {
+      font-size: 10px;
+      color: var(--ink-3);
+    }
+    .row-ocr {
+      font-size: 11px;
+      color: var(--ink-2);
+      background: var(--surface-1);
+      border-left: 2px solid var(--accent);
+      padding: 1px 6px;
+      margin-top: 2px;
+      border-radius: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .row-group-tag {
+      display: inline-block;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(76, 141, 255, 0.14);
+      color: #8ab4ff;
+      margin-right: 4px;
+    }
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(6, 8, 12, 0.84);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .lightbox[hidden] { display: none; }
+    .lightbox-card {
+      width: min(460px, 100%);
+      max-height: 92vh;
+      overflow-y: auto;
+      background: var(--surface-1);
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .lightbox-card img {
+      width: 100%;
+      max-height: 58vh;
+      object-fit: contain;
+      border-radius: 8px;
+      background: #080a0e;
+    }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -1135,6 +1210,21 @@ const html = `<!doctype html>
       </div>
     </section>
   </main>
+
+  <div id="img-lightbox" class="lightbox" hidden>
+    <div class="lightbox-card">
+      <div class="server-head">
+        <span id="lb-title">图片预览</span>
+        <button id="btn-lb-close" class="btn-ghost btn-sm" type="button">关闭</button>
+      </div>
+      <img id="lb-img" alt="手机图片预览" />
+      <div id="lb-meta" class="ld-sub"></div>
+      <div class="row-actions">
+        <button id="btn-lb-select" class="btn-ghost btn-sm" type="button">选给 AI</button>
+        <button id="btn-lb-run" class="btn-primary btn-sm" type="button">立即拉取并处理</button>
+      </div>
+    </div>
+  </div>
 
   <script>window.__BOOT=/*__BOOT__*/null;</script>
   <script>${jsCode}</script>

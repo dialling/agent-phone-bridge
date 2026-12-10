@@ -38,7 +38,22 @@ type PhoneFile = {
     title?: string;
     owner_name?: string;
     bvid?: string;
+    handle?: number;
+    display_path?: string;
   };
+};
+
+type PhoneFilePreview = {
+  remote_path: string;
+  thumb_uri?: string;
+  preview_uri?: string;
+  friendly_time?: string;
+  origin_label?: string;
+  chat_group?: string;
+  chat_note?: string;
+  ocr_snippet?: string;
+  width?: number;
+  height?: number;
 };
 
 type PhoneApp = {
@@ -160,6 +175,8 @@ let canSendMessage = false;
 let receivedInitialResult = false;
 let bgRefreshInFlight = false;
 let phoneFiles: PhoneFile[] = [];
+let phoneFilePreviews: Record<string, PhoneFilePreview> = {};
+let lightboxFile: PhoneFile | null = null;
 let phoneApps: PhoneApp[] = [];
 let phoneContextText = '';
 let phoneContextLabel = '';
@@ -783,22 +800,48 @@ function renderAll() {
       };
     });
   } else if (phoneFiles.length > 0) {
+    const imgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.mp4', '.mov']);
     resBox.innerHTML = phoneFiles
       .map((f, i) => {
         const extra = f.metadata?.title ? `《${f.metadata.title}》` : '';
-        const metaParts = [f.source, f.modified_hint, formatBytes(f.size_bytes)].filter(Boolean).join('  ');
+        const prev = phoneFilePreviews[f.remote_path];
+        const dotIdx = f.name.lastIndexOf('.');
+        const ext = dotIdx >= 0 ? f.name.slice(dotIdx).toLowerCase() : '';
+        const isMedia = imgExts.has(ext);
+        const timeStr = prev?.friendly_time || f.modified_hint || '';
+        const originStr = prev?.origin_label || f.source || '';
+        const metaParts = [originStr, timeStr, formatBytes(f.size_bytes)].filter(Boolean).join(' · ');
+        const groupHtml = prev?.chat_group
+          ? `<span class="row-group-tag">群聊：${escapeHtml(prev.chat_group)}</span>`
+          : prev?.chat_note
+          ? `<span class="row-sub" style="opacity:.78">${escapeHtml(prev.chat_note)}</span>`
+          : '';
+        const ocrHtml = prev?.ocr_snippet ? `<div class="row-ocr">画面文字：${escapeHtml(prev.ocr_snippet)}</div>` : '';
+        const thumbHtml = isMedia
+          ? `<button class="file-thumb-btn" type="button" data-zoom-idx="${i}" title="点击放大预览">
+              ${
+                prev?.thumb_uri
+                  ? `<img src="${prev.thumb_uri}" alt="${escapeHtml(f.name)}" />`
+                  : '<span class="file-thumb-skel">载图…</span>'
+              }
+            </button>`
+          : '';
         const checked = selectedPhoneFiles.some((x) => x.remote_path === f.remote_path);
         return `
       <div class="list-row">
         <input class="file-chk" type="checkbox" data-chk-idx="${i}" ${checked ? 'checked' : ''} aria-label="选中 ${escapeHtml(f.name)}" />
+        ${thumbHtml}
         <div class="list-main">
           <div class="row-head">
             <span class="row-title">${escapeHtml(extra ? `${extra} ${f.name}` : f.name)}</span>
           </div>
           <span class="row-sub">${escapeHtml(metaParts)}</span>
+          ${groupHtml ? `<div>${groupHtml}</div>` : ''}
+          ${ocrHtml}
         </div>
         <div class="row-actions">
-          <button class="btn-ghost btn-sm" data-pull-idx="${i}">${checked ? '已选给 AI' : '选给 AI'}</button>
+          <button class="btn-ghost btn-sm" data-sel-idx="${i}">${checked ? '已选' : '选给 AI'}</button>
+          <button class="btn-primary btn-sm" data-pull-idx="${i}">拉取并处理</button>
         </div>
       </div>`;
       })
@@ -810,19 +853,39 @@ function renderAll() {
         toggleSelectPhoneFile(file, chk.checked);
       };
     });
-    resBox.querySelectorAll<HTMLButtonElement>('button[data-pull-idx]').forEach((btn) => {
+    resBox.querySelectorAll<HTMLButtonElement>('button[data-zoom-idx]').forEach((btn) => {
       btn.onclick = () => {
-        const file = phoneFiles[Number(btn.dataset.pullIdx)];
+        const file = phoneFiles[Number(btn.dataset.zoomIdx)];
+        if (file) openImageLightbox(file);
+      };
+    });
+    resBox.querySelectorAll<HTMLButtonElement>('button[data-sel-idx]').forEach((btn) => {
+      btn.onclick = () => {
+        const file = phoneFiles[Number(btn.dataset.selIdx)];
         if (!file) return;
         toggleSelectPhoneFile(file, true);
         const inp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
         if (inp) {
           inp.focus();
           if (!inp.value.trim()) {
-            inp.placeholder = `告诉 AI 如何处理「${file.name}」（如：总结要点 / 提取表格 / 翻译 / 改写）…`;
+            inp.placeholder = `告诉 AI 如何处理「${file.name}」（如：识别图片文字 / 总结要点 / 翻译）…`;
           }
         }
-        setFeedback(`已选中「${file.name}」，在下方输入指令即可让 AI 处理`, 'ok');
+        setFeedback(`已选中「${file.name}」，可在底部输入具体指令`, 'ok');
+      };
+    });
+    resBox.querySelectorAll<HTMLButtonElement>('button[data-pull-idx]').forEach((btn) => {
+      btn.onclick = () => {
+        const file = phoneFiles[Number(btn.dataset.pullIdx)];
+        if (!file) return;
+        if (!selectedPhoneFiles.some((x) => x.remote_path === file.remote_path)) {
+          selectedPhoneFiles = [file];
+        }
+        renderAiDock();
+        const customText = (document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null)?.value.trim();
+        void dispatchAiPhoneCommand(
+          customText || `请读取我从手机拉取到沙盘的文件「${file.name}」，如果是图片请识别画面内容与文字，如果是文档请提炼核心要点并整理输出。`
+        );
       };
     });
   } else if (phoneTelemetry) {
@@ -1387,6 +1450,67 @@ async function scanPhoneFiles(
     setFeedback(`「${label}」共 ${phoneFiles.length} 个文件`, 'ok');
   }
   renderAll();
+  if (phoneFiles.length > 0) {
+    void loadPhoneFilePreviews(phoneFiles);
+  }
+}
+
+function openImageLightbox(file: PhoneFile) {
+  const lb = document.getElementById('img-lightbox') as HTMLDivElement | null;
+  const img = document.getElementById('lb-img') as HTMLImageElement | null;
+  const ttl = document.getElementById('lb-title');
+  const meta = document.getElementById('lb-meta');
+  if (!lb || !img) return;
+  lightboxFile = file;
+  const prev = phoneFilePreviews[file.remote_path];
+  if (ttl) ttl.textContent = file.name;
+  const src = prev?.preview_uri || prev?.thumb_uri || '';
+  if (src) {
+    img.src = src;
+    img.hidden = false;
+  } else {
+    img.hidden = true;
+  }
+  if (meta) {
+    const parts = [
+      prev?.origin_label || file.source,
+      prev?.friendly_time || file.modified_hint,
+      formatBytes(file.size_bytes),
+      prev?.chat_group ? `群聊：${prev.chat_group}` : prev?.chat_note || '',
+      prev?.ocr_snippet ? `画面文字：${prev.ocr_snippet}` : '',
+    ].filter(Boolean);
+    meta.textContent = parts.join(' · ');
+  }
+  lb.hidden = false;
+}
+
+async function loadPhoneFilePreviews(files: PhoneFile[]) {
+  const targets = files.slice(0, 20);
+  if (!targets.length) return;
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_fetch_previews',
+      arguments: {
+        items: targets.map((f) => ({
+          remote_path: f.remote_path,
+          name: f.name,
+          modified_hint: f.modified_hint,
+          metadata: f.metadata || {},
+        })),
+        with_ocr: true,
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (!res.isError && sc.ok !== false && sc.previews && typeof sc.previews === 'object') {
+      phoneFilePreviews = {
+        ...phoneFilePreviews,
+        ...(sc.previews as Record<string, PhoneFilePreview>),
+      };
+      renderAll();
+    }
+  } catch {
+    // non-fatal thumbnail enhancement
+  }
 }
 
 function renderLanDrop() {
@@ -2146,6 +2270,39 @@ function bindUI() {
     btnAiResClose.onclick = () => {
       const card = document.getElementById('ai-cmd-result') as HTMLDivElement | null;
       if (card) card.hidden = true;
+    };
+  }
+  const lb = document.getElementById('img-lightbox') as HTMLDivElement | null;
+  const btnLbClose = document.getElementById('btn-lb-close') as HTMLButtonElement | null;
+  const closeLb = () => {
+    if (lb) lb.hidden = true;
+    lightboxFile = null;
+  };
+  if (btnLbClose) btnLbClose.onclick = closeLb;
+  if (lb) {
+    lb.onclick = (e) => {
+      if (e.target === lb) closeLb();
+    };
+  }
+  const btnLbSel = document.getElementById('btn-lb-select') as HTMLButtonElement | null;
+  if (btnLbSel) {
+    btnLbSel.onclick = () => {
+      if (!lightboxFile) return;
+      toggleSelectPhoneFile(lightboxFile, true);
+      closeLb();
+      const inp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
+      if (inp) inp.focus();
+    };
+  }
+  const btnLbRun = document.getElementById('btn-lb-run') as HTMLButtonElement | null;
+  if (btnLbRun) {
+    btnLbRun.onclick = () => {
+      if (!lightboxFile) return;
+      const target = lightboxFile;
+      closeLb();
+      selectedPhoneFiles = [target];
+      renderAiDock();
+      void dispatchAiPhoneCommand(`请读取我从手机拉取的图片「${target.name}」，识别画面里的全部文字与重点内容并整理给我。`);
     };
   }
   document.querySelectorAll<HTMLButtonElement>('[data-quick-prompt]').forEach((btn) => {

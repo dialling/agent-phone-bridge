@@ -313,5 +313,15 @@ async def test_dynamic_app_filter_discovery_and_strict_category_isolation() -> N
     panel_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/mcp_plugin/panel.html").read_text(encoding="utf-8")
     assert "phone-chip-bar" in panel_html
     assert "app_phone_detect_filters" in panel_html
+    assert "app_phone_fetch_previews" in panel_html
+
+    # 4. Verify WeChat image timestamp/origin inference and chat-screenshot group header extraction
+    meta = USBPhoneBridge.infer_image_origin_and_time("wx_camera_1770526360568.jpg", "mtp://10/Pictures/WeiXin/wx_camera_1770526360568.jpg")
+    assert meta["origin_label"] == "微信聊天保存/拍摄"
+    assert meta["friendly_time"].startswith("2026-02-08")
+    grp, snip = USBPhoneBridge._extract_chat_header_from_ocr(["12:30", "项目核心研发群 (42)", "请大家今天下午看下这个需求文档"])
+    assert grp == "项目核心研发群 (42)"
+    assert "需求文档" in snip or "项目核心研发群" in snip
+
 
 

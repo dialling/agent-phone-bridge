@@ -587,6 +587,39 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         except USBPhoneError as exc:
             return _result(str(exc), {"ok": False, "error": str(exc), "filters": []}, is_error=True)
 
+    preview_cache: Dict[str, Dict[str, Any]] = {}
+
+    @mcp.tool(name="app_phone_fetch_previews", meta=APP_ONLY_META)
+    async def app_phone_fetch_previews(
+        items: List[Dict[str, Any]],
+        serial: Optional[str] = None,
+        with_ocr: bool = True,
+    ) -> types.CallToolResult:
+        """Fetch real MTP/USB image thumbnails, readable timestamps, and chat-group/OCR clues with in-memory caching."""
+        hit: Dict[str, Dict[str, Any]] = {}
+        missing: List[Dict[str, Any]] = []
+        for it in (items or [])[:24]:
+            rp = str(it.get("remote_path") or "")
+            if not rp:
+                continue
+            if rp in preview_cache:
+                hit[rp] = preview_cache[rp]
+            else:
+                missing.append(it)
+        if missing:
+            try:
+                res = await phone.fetch_file_previews(missing, serial=serial, with_ocr=with_ocr, ocr_limit=6)
+                fetched = res.get("previews") or {}
+                for rp, info in fetched.items():
+                    if len(preview_cache) > 240:
+                        preview_cache.clear()
+                    preview_cache[rp] = info
+                    hit[rp] = info
+            except USBPhoneError as exc:
+                if not hit:
+                    return _result(str(exc), {"ok": False, "error": str(exc), "previews": {}}, is_error=True)
+        return _result("ok", {"ok": True, "count": len(hit), "previews": hit})
+
     @mcp.tool(
         name="phone_read_context",
         title="读取手机屏幕/通知/截屏或 iOS 信息",
