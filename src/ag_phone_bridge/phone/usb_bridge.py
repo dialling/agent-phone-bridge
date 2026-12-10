@@ -366,19 +366,20 @@ class USBPhoneBridge:
             if m.serial in seen:
                 continue
             seen.add(m.serial)
-            batt_tag = f" · 电量 {m.battery_percent}%" if m.battery_percent is not None else ""
+            batt_tag = f"电量 {m.battery_percent}%" if m.battery_percent is not None else ""
             if m.storage_ids:
                 sto = m.storages[0] if m.storages else {}
-                cap_tag = f" · 剩余 {sto.get('available_gb', '?')}/{sto.get('total_gb', '?')}GB" if sto.get("total_gb") else ""
+                cap_tag = f"剩余 {sto.get('available_gb', '?')} GB" if sto.get("total_gb") else ""
+                meta_txt = " · ".join(x for x in (batt_tag, cap_tag) if x) or "Android"
                 out.append(
                     PhoneDeviceInfo(
                         serial=m.serial,
                         platform="android",
                         state="ready",
                         model=m.model,
-                        os_version=f"Android · 即插即用(MTP){batt_tag}{cap_tag}",
+                        os_version=meta_txt,
                         connection="usb_mtp",
-                        hint="已免配置即插即用连接（无需开开发者模式/USB 调试）！可直接浏览与拉取微信/文档/相册/截图/下载/小说，并查看存储与电量。",
+                        hint="",
                     )
                 )
             else:
@@ -388,9 +389,9 @@ class USBPhoneBridge:
                         platform="android",
                         state="mtp_locked",
                         model=m.model,
-                        os_version=f"Android · 免开发者模式{batt_tag}",
+                        os_version=batt_tag or "Android",
                         connection="usb_mtp",
-                        hint="已通过 USB 自动连上手机（无需开开发者模式或 USB 调试）！只需解锁手机，在系统弹窗点一下「传输文件」即可立刻读取全部文件。",
+                        hint="请在手机上解锁，并在弹窗中点一下「传输文件」",
                     )
                 )
         return out
@@ -2206,7 +2207,7 @@ class USBPhoneBridge:
                 "friendly_time": meta["friendly_time"],
                 "origin_label": meta["origin_label"],
                 "chat_group": "",
-                "chat_note": "群聊名受微信本地加密保护（可看左侧缩略图）" if meta["is_wechat"] else "",
+                "chat_note": "",
                 "ocr_snippet": "",
             }
             if Path(name).suffix.lower() in img_exts:

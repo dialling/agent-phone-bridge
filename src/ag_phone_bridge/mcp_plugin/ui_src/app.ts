@@ -262,7 +262,7 @@ function renderPairing() {
   }
 
   const gwPill = $<HTMLSpanElement>('gw-status');
-  gwPill.textContent = pairing.gateway_running ? '远程服务运行中' : '远程服务未启动';
+  gwPill.textContent = pairing.gateway_running ? '已启动' : '未启动';
   gwPill.dataset.tone = pairing.gateway_running ? 'ok' : 'warn';
   const startGwBtn = document.getElementById('btn-start-gw') as HTMLButtonElement | null;
   if (startGwBtn) startGwBtn.hidden = pairing.gateway_running;
@@ -274,13 +274,13 @@ function renderPairing() {
   if (pairPlatform === 'iphone') {
     box.innerHTML = `
       <div class="pair-grid">
-        <div class="qr-frame" aria-label="手机网页控制台二维码">${pairing.mobile_qr_svg}</div>
+        <div class="qr-frame" aria-label="扫码使用二维码">${pairing.mobile_qr_svg}</div>
         <div class="pair-info">
-          <p class="pair-title">扫码直达手机网页控制台（顶部可切 iPhone 快捷指令）</p>
-          <p class="pair-desc">用手机相机或微信扫码即开控制台；点页面顶部「iPhone」可一键安装 4 个 Apple 官方签名快捷指令（轻点背面截屏 OCR、Siri 语音、微信分享、查进度）。</p>
+          <p class="pair-title">手机扫码远程使用</p>
+          <p class="pair-desc">微信或相机扫码即用，支持添加到下拉控制中心一键打开。</p>
           <code class="pair-url">${escapeHtml(pairing.mobile_url)}</code>
           <div class="pair-actions">
-            <button id="btn-export-iphone" class="btn-primary btn-sm">导出 .shortcut 并在访达打开（隔空投送）</button>
+            <button id="btn-export-iphone" class="btn-primary btn-sm">导出快捷指令</button>
             <button id="btn-save-qr" class="btn-ghost btn-sm">保存二维码</button>
             <button id="btn-copy-qr" class="btn-ghost btn-sm">复制二维码</button>
             <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
@@ -301,14 +301,14 @@ function renderPairing() {
   } else {
     box.innerHTML = `
       <div class="pair-grid">
-        <div class="qr-frame" aria-label="手机网页控制台二维码">${pairing.mobile_qr_svg}</div>
+        <div class="qr-frame" aria-label="扫码使用二维码">${pairing.mobile_qr_svg}</div>
         <div class="pair-info">
-          <p class="pair-title">扫码直达手机网页控制台（顶部可切 Android 插件与命令行）</p>
-          <p class="pair-desc">用安卓手机扫码直达控制台；点页面顶部「Android」可获取 HTTP Shortcuts 配置包、Termux 命令行脚本与免 App 桌面 PWA。</p>
+          <p class="pair-title">手机扫码远程使用</p>
+          <p class="pair-desc">微信或浏览器扫码即用，也可添加到桌面像 App 一样打开。</p>
           <code class="pair-url">${escapeHtml(pairing.mobile_url)}</code>
           <div class="pair-actions">
-            <button id="btn-push-android" class="btn-primary btn-sm">经 Type-C 一键推送到已连安卓手机</button>
-            <button id="btn-export-android" class="btn-ghost btn-sm">导出配置包并在访达打开</button>
+            <button id="btn-push-android" class="btn-primary btn-sm">推送到手机</button>
+            <button id="btn-export-android" class="btn-ghost btn-sm">导出安装包</button>
             <button id="btn-save-qr" class="btn-ghost btn-sm">保存二维码</button>
             <button id="btn-copy-qr" class="btn-ghost btn-sm">复制二维码</button>
             <button id="btn-copy-url" class="btn-ghost btn-sm">复制链接</button>
@@ -351,13 +351,13 @@ function syncServerModeUI(cfg?: ServerConfigInfo | null, preserveInput = false) 
   const badge = document.getElementById('srv-mode-badge');
   if (badge) {
     if (mode === 'lan') {
-      badge.textContent = '局域网直连 · 零中转';
+      badge.textContent = '局域网直连';
       badge.dataset.tone = 'ok';
     } else if (mode === 'official_relay') {
-      badge.textContent = '托管服务器 · 零留存';
+      badge.textContent = '托管服务器';
       badge.dataset.tone = 'neutral';
     } else {
-      badge.textContent = '自有服务器 · 100% 自托管';
+      badge.textContent = '自有服务器';
       badge.dataset.tone = 'ok';
     }
   }
@@ -639,39 +639,31 @@ function renderKeepAwake() {
   const dirtySysLpm = Boolean(ka.legacy_system_lpm_dirty);
   const pctTxt = typeof ka.estimated_standby_ratio === 'number' ? `~${Math.round(ka.estimated_standby_ratio * 100)}%原续航` : '~91%原续航';
   bar.dataset.active = active ? 'true' : 'false';
-  badge.textContent =
-    ka.label ||
-    (active
-      ? isDeep
-        ? `深度休眠 · ${pctTxt}`
-        : guiOn
-        ? '合盖黑屏 · GUI'
-        : '极速秒醒'
-      : '未开启');
+  badge.textContent = active
+    ? isDeep
+      ? '省电待机'
+      : '随时秒醒'
+    : '未开启';
   badge.dataset.tone = ka.screen_locked && guiOn ? 'warn' : active ? 'ok' : 'neutral';
-  const strats = Array.isArray(ka.energy_strategies) && ka.energy_strategies.length ? `\n生效策略：${ka.energy_strategies.join(' · ')}` : '';
-  const hogs = Array.isArray(ka.energy_hogs) && ka.energy_hogs.length
-    ? `\n检测到防休眠应用：${ka.energy_hogs.slice(0, 4).map((h) => `${h.name || ''}(${h.duration || ''})`).join('、')}（进入深度休眠时将一并硬件冻结）`
-    : '';
-  bar.title = (ka.detail || '空闲自动进 ~0.25W 真·硬件深度休眠（≥85%原续航），有手机任务自动全速唤醒') + strats + hogs;
+  bar.title = active
+    ? isDeep
+      ? '空闲自动省电休眠，有手机任务时自动唤醒处理'
+      : '保持随时在线，合盖也可继续后台运行'
+    : '开启后合盖或息屏时仍可接收并处理手机发来的任务';
   btn.textContent = active ? '关闭' : '开启';
   btn.className = active ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
   if (lpmFixBtn) {
     lpmFixBtn.hidden = !dirtySysLpm;
-    lpmFixBtn.title = '关闭此前旧版开启的 macOS 系统低电量模式（恢复正常电池颜色）';
+    lpmFixBtn.title = '恢复系统正常电量模式';
   }
   if (scrBtn) {
     scrBtn.hidden = !active;
     scrBtn.textContent = dimmed ? '恢复亮屏' : isDeep ? '立即休眠' : '立即息屏';
-    scrBtn.title = dimmed
-      ? '恢复屏幕亮度'
-      : isDeep
-      ? '立即进入 ~0.25W 真·硬件深度休眠（冻结后台耗电应用与 GPU，按周期静默唤醒查收任务）'
-      : '立即熄灭/归零背光，后台工作不停';
+    scrBtn.title = dimmed ? '恢复屏幕亮度' : isDeep ? '立即进入省电休眠' : '立即熄屏继续工作';
   }
   if (ecoBtn) {
     ecoBtn.hidden = !active;
-    ecoBtn.textContent = isDeep ? '切极速' : '切真休眠';
+    ecoBtn.textContent = isDeep ? '切秒醒' : '切省电';
     ecoBtn.title = isDeep
       ? '当前为真·深度休眠待机（~91%原续航），点击切为 0 秒极速秒醒待机'
       : '当前为 0 秒极速秒醒待机，点击切为真·深度休眠待机（空闲 ~0.25W，≥85%原待机时长）';
@@ -746,25 +738,36 @@ function renderAll() {
   const sbEl = $<HTMLSpanElement>('sandbox-path');
   if (sbEl && state.sandbox_root) sbEl.textContent = state.sandbox_root;
 
-  // Type-C devices strip
+  // Connected phone strip
   const devBox = $<HTMLDivElement>('devices-strip');
   const devs = state.devices || [];
   if (devs.length === 0) {
     devBox.innerHTML =
-      '<div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），或切到「手机配对」扫码无线远程使用。</p></div>';
+      '<div class="empty-state"><p class="empty-title">还没有连接手机</p><p class="empty-sub">用数据线连上手机，或切到「远程控制」扫码使用</p></div>';
   } else {
     devBox.innerHTML = devs
-      .map(
-        (d) => `
+      .map((d) => {
+        const ready = d.state === 'ready';
+        const statusLabel = ready
+          ? '已连接'
+          : d.state === 'mtp_locked'
+          ? '待授权'
+          : d.state === 'usb_debug_off'
+          ? '已连线'
+          : d.state === 'unauthorized'
+          ? '待允许'
+          : d.state;
+        const hintLine = ready ? '' : `<p class="device-hint">${escapeHtml(d.hint)}</p>`;
+        return `
       <div class="device-row">
         <div class="device-main">
           <span class="device-name">${escapeHtml(d.model || d.serial)}</span>
           <span class="device-os">${escapeHtml(d.os_version)}</span>
         </div>
-        <span class="badge" data-tone="${d.state === 'ready' ? 'ok' : 'warn'}">${d.state === 'ready' ? (d.connection === 'usb_mtp' ? '即插即用(MTP)' : '已连接') : d.state === 'mtp_locked' ? '点手机「传输文件」' : d.state === 'usb_debug_off' ? '待开 USB 调试' : d.state === 'unauthorized' ? '待手机点允许' : escapeHtml(d.state)}</span>
-        <p class="device-hint">${escapeHtml(d.hint)}</p>
-      </div>`
-      )
+        <span class="badge" data-tone="${ready ? 'ok' : 'warn'}">${escapeHtml(statusLabel)}</span>
+        ${hintLine}
+      </div>`;
+      })
       .join('');
   }
 
@@ -811,14 +814,10 @@ function renderAll() {
         const timeStr = prev?.friendly_time || f.modified_hint || '';
         const originStr = prev?.origin_label || f.source || '';
         const metaParts = [originStr, timeStr, formatBytes(f.size_bytes)].filter(Boolean).join(' · ');
-        const groupHtml = prev?.chat_group
-          ? `<span class="row-group-tag">群聊：${escapeHtml(prev.chat_group)}</span>`
-          : prev?.chat_note
-          ? `<span class="row-sub" style="opacity:.78">${escapeHtml(prev.chat_note)}</span>`
-          : '';
-        const ocrHtml = prev?.ocr_snippet ? `<div class="row-ocr">画面文字：${escapeHtml(prev.ocr_snippet)}</div>` : '';
+        const groupHtml = prev?.chat_group ? `<span class="row-group-tag">群聊：${escapeHtml(prev.chat_group)}</span>` : '';
+        const ocrHtml = prev?.ocr_snippet ? `<div class="row-ocr">${escapeHtml(prev.ocr_snippet)}</div>` : '';
         const thumbHtml = isMedia
-          ? `<button class="file-thumb-btn" type="button" data-zoom-idx="${i}" title="点击放大预览">
+          ? `<button class="file-thumb-btn" type="button" data-zoom-idx="${i}" title="查看大图">
               ${
                 prev?.thumb_uri
                   ? `<img src="${prev.thumb_uri}" alt="${escapeHtml(f.name)}" />`
@@ -840,8 +839,8 @@ function renderAll() {
           ${ocrHtml}
         </div>
         <div class="row-actions">
-          <button class="btn-ghost btn-sm" data-sel-idx="${i}">${checked ? '已选' : '选给 AI'}</button>
-          <button class="btn-primary btn-sm" data-pull-idx="${i}">拉取并处理</button>
+          <button class="btn-ghost btn-sm" data-sel-idx="${i}">${checked ? '已选' : '选中'}</button>
+          <button class="btn-primary btn-sm" data-pull-idx="${i}">交给 AI</button>
         </div>
       </div>`;
       })
@@ -920,30 +919,30 @@ function renderAll() {
       })
       .join('');
 
-    const sendTelBtn = `<div class="screen-actions"><button id="btn-send-telemetry" class="btn-primary btn-sm">一键让 AI 分析手机内存与存储</button></div>`;
+    const sendTelBtn = `<div class="screen-actions"><button id="btn-send-telemetry" class="btn-primary btn-sm">让 AI 分析手机状态</button></div>`;
     resBox.innerHTML = `
       ${sendTelBtn}
       <div class="tel-grid">
         <div class="tel-card">
-          <span class="tel-k">运行内存 (RAM) / 进程</span>
+          <span class="tel-k">运行内存</span>
           <span class="tel-v">${escapeHtml(memVal)}</span>
           ${mem.total_mb ? `<div class="tel-bar"><span style="width:${Math.min(100, memPct)}%"></span></div>` : ''}
           <span class="tel-sub">${escapeHtml(String(fg.package || hw.product_type || hw.model || ''))}</span>
         </div>
         <div class="tel-card">
-          <span class="tel-k">机身存储 (ROM)</span>
+          <span class="tel-k">存储空间</span>
           <span class="tel-v">${escapeHtml(stoVal)}</span>
           ${sto.total_gb ? `<div class="tel-bar"><span style="width:${Math.min(100, stoPct)}%"></span></div>` : ''}
           <span class="tel-sub">${escapeHtml(stoSub)}</span>
         </div>
         <div class="tel-card">
-          <span class="tel-k">电池与温度</span>
+          <span class="tel-k">电池</span>
           <span class="tel-v">${escapeHtml(batVal)}</span>
           <span class="tel-sub">${escapeHtml(batParts.join(' · ') || '正常')}</span>
         </div>
       </div>
       ${procRows}
-      ${crashes.length ? `<pre class="context-pre">最近崩溃日志 (${crashes.length}):\n${escapeHtml(crashes.slice(-6).join('\n'))}</pre>` : ''}`;
+      ${crashes.length ? `<pre class="context-pre">异常记录 (${crashes.length}):\n${escapeHtml(crashes.slice(-6).join('\n'))}</pre>` : ''}`;
     const tbtn = document.getElementById('btn-send-telemetry') as HTMLButtonElement | null;
     if (tbtn) {
       tbtn.onclick = () => {
@@ -953,28 +952,28 @@ function renderAll() {
       };
     }
   } else if (phoneContextText) {
-    const sendScreenBtn = `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">一键让 AI 分析这些内容</button></div>`;
+    const sendScreenBtn = `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 AI 帮我整理</button></div>`;
     resBox.innerHTML = `${sendScreenBtn}<pre class="context-pre">${escapeHtml(phoneContextText)}</pre>`;
     const sbtn = document.getElementById('btn-send-screen') as HTMLButtonElement | null;
     if (sbtn) {
       sbtn.onclick = () => {
         attachContextText = true;
         renderAiDock();
-        void dispatchAiPhoneCommand(`请根据我采集的「${phoneContextLabel || '手机屏幕/通知'}」内容，提取关键信息并给出整理摘要或解答。`);
+        void dispatchAiPhoneCommand(`请根据我采集的「${phoneContextLabel || '手机内容'}」提取重点并整理给我。`);
       };
     }
   } else {
     resBox.innerHTML =
-      '<div class="empty-state"><p class="empty-sub">点击上方已装软件按钮查看对应文件，勾选任意文件或点「内存与系统数据 / 截屏+OCR / 通知」，即可在底部直接给 AI 下达指令。</p></div>';
+      '<div class="empty-state"><p class="empty-sub">点上方应用名称即可查看文件，选中后在下方告诉 AI 怎么处理</p></div>';
   }
   renderAiDock();
 
-  // Sandbox task folders list
+  // File space list
   const folderBox = $<HTMLDivElement>('folders-list');
   const folders = state.task_folders || [];
   if (folders.length === 0) {
     folderBox.innerHTML =
-      '<div class="empty-state"><p class="empty-title">暂无沙盘任务目录</p><p class="empty-sub">通过 iPhone 快捷指令或安卓插件远程下达任务后，会自动在独立沙盘中建立隔离目录。</p></div>';
+      '<div class="empty-state"><p class="empty-title">还没有处理记录</p><p class="empty-sub">交给 AI 处理的手机文件和结果会自动保存在这里</p></div>';
   } else {
     folderBox.innerHTML = folders
       .map(
@@ -983,14 +982,14 @@ function renderAll() {
         <div class="list-main">
           <div class="row-head">
             <span class="row-title">${escapeHtml(f.name)}</span>
-            <span class="badge" data-tone="${f.status === 'COMMITTED' ? 'ok' : 'warn'}">${f.status === 'COMMITTED' ? '已固化' : '进行中'}</span>
+            <span class="badge" data-tone="${f.status === 'COMMITTED' ? 'ok' : 'warn'}">${f.status === 'COMMITTED' ? '已保存' : '处理中'}</span>
           </div>
           <span class="row-sub">${escapeHtml(f.requirement || f.folder_path)}</span>
         </div>
         <div class="row-actions">
           <button class="btn-ghost btn-sm" data-open-idx="${idx}">打开</button>
-          ${f.status !== 'COMMITTED' ? `<button class="btn-ghost btn-sm" data-commit-idx="${idx}">固化</button>` : ''}
-          <button class="btn-ghost btn-sm btn-danger-text" data-discard-idx="${idx}">清理</button>
+          ${f.status !== 'COMMITTED' ? `<button class="btn-ghost btn-sm" data-commit-idx="${idx}">保留</button>` : ''}
+          <button class="btn-ghost btn-sm btn-danger-text" data-discard-idx="${idx}">删除</button>
         </div>
       </div>`
       )
@@ -1084,7 +1083,7 @@ function renderLiveStage(data: Record<string, unknown>) {
   const liveBtn = document.getElementById('btn-phone-live') as HTMLButtonElement | null;
   if (liveBtn) {
     const sp = liveBtn.querySelector('span');
-    if (sp) sp.textContent = liveActive ? '实时视频进行中' : '实时演示视频';
+    if (sp) sp.textContent = liveActive ? '同屏中' : '看手机画面';
   }
   if (!sess) return;
   const isError = String(sess.status || '') === 'error';
@@ -1129,16 +1128,13 @@ function renderLiveStage(data: Record<string, unknown>) {
     } else if (srcKind === 'web_cast') {
       ph.hidden = false;
       const qrHtml = lastCastQrSvg ? `<div class="live-cast-qr">${lastCastQrSvg}</div>` : '';
-      const usbNote = lastUsbHint
-        ? `<div class="live-cast-desc">当前 USB 仅连上 MTP（未开 USB 调试），已自动启用免开发者模式无线推流。</div>`
-        : `<div class="live-cast-desc">免开发者模式：手机扫码打开推流页，支持镜头演示、屏幕共享或一键导入手机系统录屏。</div>`;
       ph.innerHTML = `${qrHtml}
         <div class="live-cast-info">
-          <div class="live-cast-title">手机扫码开始实时视频推流</div>
-          ${usbNote}
+          <div class="live-cast-title">手机扫码开始同屏</div>
+          <div class="live-cast-desc">支持镜头演示、同屏，或直接上传手机录屏</div>
           <div class="row-actions" style="flex-wrap:wrap">
-            ${lastCastUrl ? `<button id="btn-copy-cast-url" class="btn-primary btn-sm" type="button">复制推流链接</button>` : ''}
-            <button id="btn-toggle-adb-wifi" class="btn-ghost btn-sm" type="button">无线调试 / USB 60fps</button>
+            ${lastCastUrl ? `<button id="btn-copy-cast-url" class="btn-primary btn-sm" type="button">复制链接</button>` : ''}
+            <button id="btn-toggle-adb-wifi" class="btn-ghost btn-sm" type="button">高清连接</button>
           </div>
         </div>`;
       const copyBtn = document.getElementById('btn-copy-cast-url');
@@ -1326,12 +1322,12 @@ function renderPhoneChips() {
   if (!readyDev) {
     const anyDev = (state.devices || [])[0];
     bar.innerHTML = anyDev
-      ? `<span class="empty-sub">检测到 ${escapeHtml(anyDev.model)}，请解锁并在手机弹窗点「传输文件」或「允许」后自动识别已装软件。</span>`
-      : '<span class="empty-sub">连接并解锁手机后，将自动检测手机内已装软件并生成对应筛选按钮。</span>';
+      ? `<span class="empty-sub">请在手机上解锁并点「传输文件」或「信任」</span>`
+      : '<span class="empty-sub">连上手机后自动显示已装应用</span>';
     return;
   }
   if (phoneFiltersLoading && phoneFilters.length === 0) {
-    bar.innerHTML = `<span class="empty-sub">正在检测 ${escapeHtml(readyDev.model)} 中已安装的软件与目录…</span>`;
+    bar.innerHTML = `<span class="empty-sub">正在读取手机应用…</span>`;
     return;
   }
   if (phoneFilters.length === 0) {
@@ -1442,12 +1438,11 @@ async function scanPhoneFiles(
     if (phoneFiles.length) {
       phoneContextText = '';
     } else if (chip?.group === 'installed_only') {
-      phoneContextText = `已检测到手机安装了「${label}」（${chip.package_name || ''}），但它在公共存储中暂无导出文件；Android 11+ 会限制免调试模式读取应用私有目录。`;
+      phoneContextText = `「${label}」暂无可读取的文件`;
     } else {
-      const checked = paths && paths.length ? `（已检查：${paths.join('、')}）` : '';
-      phoneContextText = `「${label}」下暂无匹配文件${checked}。`;
+      phoneContextText = `「${label}」里暂时没有文件`;
     }
-    setFeedback(`「${label}」共 ${phoneFiles.length} 个文件`, 'ok');
+    setFeedback(`${label} · ${phoneFiles.length} 项`, 'ok');
   }
   renderAll();
   if (phoneFiles.length > 0) {
@@ -1531,17 +1526,16 @@ function renderLanDrop() {
   const pending = (st.pending_incoming as Array<Record<string, unknown>>) || [];
   const history = (st.history as Array<Record<string, unknown>>) || [];
   if (tabCnt) tabCnt.textContent = peers.length ? String(peers.length) : '';
-  if (aliasEl) aliasEl.textContent = `局域网快传 · ${String(st.alias || '本机')}`;
+  if (aliasEl) aliasEl.textContent = String(st.alias || '局域网快传').replace(/^万物协同\s*·\s*/, '');
   if (badge) {
-    badge.textContent = offline ? '待启动服务' : running ? `在线 :${String(st.port || 53317)}` : '未监听';
+    badge.textContent = offline ? '未启动' : running ? '在线' : '未就绪';
     badge.dataset.tone = offline ? 'warn' : running ? 'ok' : 'neutral';
   }
   if (metaEl) {
     const webUrl = String(st.http_web_url || st.web_url || '');
-    const fp = String(st.fingerprint_short || '');
     metaEl.textContent = offline
-      ? '请先切到「手机配对」点「一键启动服务」，即可生成扫码快传二维码并自动发现附近设备。'
-      : `本机地址 ${String(st.lan_ip || '')}:${String(st.port || 53317)} · 指纹 ${fp} · 网页快传 ${webUrl}`;
+      ? '请先在「远程控制」点「启动服务」'
+      : `快传网址：${webUrl}`;
   }
   const qrBox = document.getElementById('ld-web-qr');
   if (qrBox) {
@@ -1549,7 +1543,7 @@ function renderLanDrop() {
     if (qrSvg && !offline) {
       qrBox.innerHTML = qrSvg;
     } else {
-      qrBox.innerHTML = '<span class="ld-sub" style="color:#555;text-align:center">启动服务后生成扫码二维码</span>';
+      qrBox.innerHTML = '<span class="ld-sub" style="color:#555;text-align:center">启动后显示二维码</span>';
     }
   }
   const shareInfo = (st.share || {}) as Record<string, unknown>;
@@ -1559,8 +1553,8 @@ function renderLanDrop() {
   if (shareTitle) {
     const cnt = Array.isArray(shareInfo.files) ? shareInfo.files.length : 0;
     shareTitle.textContent = shareInfo.active
-      ? `正在分享 ${cnt} 个文件（手机扫上方二维码即可直接下载）`
-      : '把电脑文件分享到扫码网页（手机免装 App 直接下载）';
+      ? `正在分享 ${cnt} 个文件，手机扫码即可下载`
+      : '把电脑文件发给手机下载';
   }
   if (qsBtn) {
     const qs = Boolean(st.quick_save);
@@ -1596,7 +1590,7 @@ function renderLanDrop() {
 
   if (peers.length === 0) {
     peersBox.innerHTML =
-      '<div class="empty-state"><p class="empty-sub">暂未发现附近设备。确认手机与电脑在同一 Wi-Fi 并打开万物协同或 LocalSend，再点「扫描附近设备」或输入对方 IP。</p></div>';
+      '<div class="empty-state"><p class="empty-sub">暂未发现附近设备，请确保在同一 Wi-Fi 下再点「查找设备」</p></div>';
   } else {
     peersBox.innerHTML = peers
       .map((p, idx) => {
@@ -1627,7 +1621,7 @@ function renderLanDrop() {
   }
 
   if (history.length === 0) {
-    histBox.innerHTML = '<div class="empty-state"><p class="empty-sub">暂无局域网传输记录。手机端选择本机发送文件、照片或文本将自动保存在独立沙盘 局域网快传/ 中。</p></div>';
+    histBox.innerHTML = '<div class="empty-state"><p class="empty-sub">还没有传输记录</p></div>';
   } else {
     histBox.innerHTML = history
       .slice(0, 15)
@@ -1646,7 +1640,7 @@ function renderLanDrop() {
             <span class="row-sub">${escapeHtml(h.is_text && h.text_preview ? String(h.text_preview).slice(0, 80) : sub)}</span>
           </div>
           <div class="row-actions">
-            ${hasPath ? `<button class="btn-ghost btn-sm" data-ld-ai-idx="${idx}">${selLocal ? '已选给 AI' : '选给 AI'}</button>` : ''}
+            ${hasPath ? `<button class="btn-ghost btn-sm" data-ld-ai-idx="${idx}">${selLocal ? '已选' : '选中'}</button>` : ''}
           </div>
         </div>`;
       })
@@ -1710,7 +1704,7 @@ function renderAiDock() {
 
   if (pills.length === 0) {
     pillsBox.innerHTML =
-      '<span class="ld-sub">先勾选上方任意手机文件，或点「内存与系统数据 / 截屏+OCR / 通知」，即可直接在这里给 AI 下达指令。</span>';
+      '<span class="ld-sub">选中上方文件或查看手机状态后，直接输入你的要求</span>';
   } else {
     pillsBox.innerHTML = pills.join('');
     pillsBox.querySelectorAll<HTMLButtonElement>('[data-rm-pfile]').forEach((b) => {

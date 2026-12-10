@@ -14,16 +14,16 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
     panel_path = Path(__file__).resolve().parents[1] / "src" / "ag_phone_bridge" / "mcp_plugin" / "panel.html"
     assert panel_path.exists()
     html = panel_path.read_text(encoding="utf-8")
-    assert "Type-C 手机" in html
-    assert "实时演示视频" in html
-    assert "内存与系统数据" in html
-    assert "手机配对" in html
-    assert "沙盘任务" in html
+    assert "连接手机" in html
+    assert "看手机画面" in html
+    assert "手机状态" in html
+    assert "远程控制" in html
+    assert "文件空间" in html
     assert "息屏不关机" in html
     assert "ai-cmd-dock" in html
     assert "ai-cmd-input" in html
     assert "app_dispatch_phone_command" in html
-    assert "怎么用（同一 Wi-Fi 免流量直传）" in html
+    assert "同一 Wi-Fi 互传文件" in html
     assert "开始说话" not in html  # Module 1 removed as requested
 
     server_params = StdioServerParameters(

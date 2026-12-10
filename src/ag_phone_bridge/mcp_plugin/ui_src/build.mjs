@@ -946,7 +946,7 @@ const html = `<!doctype html>
       <h1>万物协同</h1>
       <div class="topbar-right">
         <span id="status-msg" class="status-text" data-tone="ok">已就绪</span>
-        <button id="btn-refresh" class="icon-btn" title="刷新设备与沙盘目录" aria-label="刷新设备与沙盘目录">
+        <button id="btn-refresh" class="icon-btn" title="刷新" aria-label="刷新">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><polyline points="20 4 20 8.5 15.5 8.5"/></svg>
         </button>
       </div>
@@ -955,7 +955,7 @@ const html = `<!doctype html>
     <nav class="tabs" role="tablist" aria-label="功能切换">
       <button class="tab-btn active" role="tab" aria-selected="true" data-tab="phone">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.2"/><line x1="11" y1="17.5" x2="13" y2="17.5"/></svg>
-        <span>Type-C 手机</span>
+        <span>连接手机</span>
         <span id="tab-phone-count" class="tab-count"></span>
       </button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="landrop">
@@ -965,11 +965,11 @@ const html = `<!doctype html>
       </button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="pair">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2M19 14h1.5M14 17.25h6.5M14 20.5h2M18.5 20.5h2"/></svg>
-        <span>手机配对</span>
+        <span>远程控制</span>
       </button>
       <button class="tab-btn" role="tab" aria-selected="false" data-tab="tasks">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
-        <span>沙盘任务</span>
+        <span>文件空间</span>
         <span id="tab-tasks-count" class="tab-count"></span>
       </button>
     </nav>
@@ -977,9 +977,9 @@ const html = `<!doctype html>
     <div id="pane-bind-bar" class="pane-bind-bar" hidden>
       <div class="pane-bind-left">
         <span class="pane-dot" aria-hidden="true"></span>
-        <span id="pane-bind-label">手机消息直达本会话</span>
+        <span id="pane-bind-label">手机消息直达当前对话</span>
       </div>
-      <select id="pane-conv-sel" class="pane-bind-select" aria-label="绑定接收手机回复的会话"></select>
+      <select id="pane-conv-sel" class="pane-bind-select" aria-label="选择接收消息的对话"></select>
     </div>
 
     <div id="awake-bar" class="awake-bar" data-active="false">
@@ -989,29 +989,29 @@ const html = `<!doctype html>
         <span id="awake-badge" class="badge" data-tone="neutral">未开启</span>
       </div>
       <div class="awake-actions">
-        <button id="btn-awake-restore-lpm" class="btn-ghost btn-sm" hidden>恢复系统电量</button>
+        <button id="btn-awake-restore-lpm" class="btn-ghost btn-sm" hidden>恢复电量设置</button>
         <button id="btn-awake-screen-off" class="btn-ghost btn-sm" hidden>立即息屏</button>
-        <button id="btn-awake-eco" class="btn-ghost btn-sm" hidden>自研低能耗</button>
-        <button id="btn-awake-gui" class="btn-ghost btn-sm" hidden>黑屏可用桌面</button>
-        <button id="btn-awake-lid" class="btn-ghost btn-sm" hidden>授权合盖</button>
+        <button id="btn-awake-eco" class="btn-ghost btn-sm" hidden>省电模式</button>
+        <button id="btn-awake-gui" class="btn-ghost btn-sm" hidden>保持解锁</button>
+        <button id="btn-awake-lid" class="btn-ghost btn-sm" hidden>允许合盖</button>
         <button id="btn-awake-toggle" class="btn-primary btn-sm">开启</button>
       </div>
     </div>
 
-    <!-- Tab 1: Wired Type-C Phone Reader -->
+    <!-- Tab 1: Connected Phone -->
     <section class="panel" data-panel="phone">
       <div id="devices-strip" class="device-strip">
-        <div class="empty-state"><p class="empty-title">未检测到 Type-C 连接的手机</p><p class="empty-sub">用数据线连接手机并解锁（Android 开启 USB 调试，iPhone 点击信任此电脑），或切到「手机配对」扫码无线远程使用。</p></div>
+        <div class="empty-state"><p class="empty-title">还没有连接手机</p><p class="empty-sub">用数据线连上手机，或切到「远程控制」扫码使用</p></div>
       </div>
 
       <div class="toolbar">
         <button id="btn-phone-live" class="btn-primary">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="7 4.5 19 12 7 19.5 7 4.5"/></svg>
-          <span>实时演示视频</span>
+          <span>看手机画面</span>
         </button>
-        <button id="btn-phone-inspect" class="btn-ghost">内存与系统数据</button>
-        <button id="btn-phone-screen" class="btn-ghost">截屏+OCR</button>
-        <button id="btn-phone-apps" class="btn-ghost">已装应用</button>
+        <button id="btn-phone-inspect" class="btn-ghost">手机状态</button>
+        <button id="btn-phone-screen" class="btn-ghost">截屏识别</button>
+        <button id="btn-phone-apps" class="btn-ghost">应用</button>
         <button id="btn-phone-notif" class="btn-ghost">通知</button>
       </div>
 
@@ -1019,83 +1019,83 @@ const html = `<!doctype html>
         <div class="live-head">
           <div class="live-meta">
             <span id="live-rec-dot" class="rec-dot" data-live="true"></span>
-            <span id="live-meta-text">正在连接实时视频流…</span>
+            <span id="live-meta-text">正在连接手机画面…</span>
           </div>
           <div class="row-actions">
-            <button id="btn-live-send" class="btn-primary btn-sm">停止并交给我看视频</button>
+            <button id="btn-live-send" class="btn-primary btn-sm">停止并让 AI 看</button>
             <button id="btn-live-stop" class="btn-ghost btn-sm">停止</button>
           </div>
         </div>
         <div class="live-viewport">
-          <img id="live-img" alt="手机实时画面" hidden />
+          <img id="live-img" alt="手机画面" hidden />
           <div id="live-placeholder" class="live-placeholder"></div>
         </div>
         <div id="adb-wifi-box" class="adb-wifi-box" hidden>
-          <div class="live-cast-desc">全速 60fps 录屏：小米/红米在「开发者选项」开启「USB 调试」重插线，或打开「无线调试」输入下方 IP:端口一键配对连接：</div>
+          <div class="live-cast-desc">需要更高清同屏时，可在手机开启「USB 调试」或填写「无线调试」地址：</div>
           <div class="adb-wifi-row">
-            <input id="adb-connect-addr" type="text" placeholder="无线调试 IP:端口（如 192.168.1.25:38421）" />
-            <input id="adb-pair-addr" type="text" placeholder="配对 IP:端口（首次配对填）" />
-            <input id="adb-pair-code" type="text" placeholder="6位配对码（可选）" />
-            <button id="btn-adb-wifi-go" class="btn-primary btn-sm" type="button">连接无线 ADB</button>
+            <input id="adb-connect-addr" type="text" placeholder="连接地址（如 192.168.1.25:38421）" />
+            <input id="adb-pair-addr" type="text" placeholder="配对地址（首次填写）" />
+            <input id="adb-pair-code" type="text" placeholder="配对码（可选）" />
+            <button id="btn-adb-wifi-go" class="btn-primary btn-sm" type="button">连接</button>
           </div>
         </div>
         <div id="live-timeline" class="live-tl"></div>
       </div>
 
-      <div id="phone-chip-bar" class="chip-bar" role="group" aria-label="手机已装软件与目录筛选">
-        <span class="empty-sub">连接并解锁手机后，将自动检测手机内已装软件并生成对应筛选按钮。</span>
+      <div id="phone-chip-bar" class="chip-bar" role="group" aria-label="手机应用筛选">
+        <span class="empty-sub">连上手机后自动显示已装应用</span>
       </div>
 
       <div class="toolbar">
-        <input id="phone-query" class="search-input" type="search" placeholder="筛选文件名或 App 名称，回车搜索" />
+        <input id="phone-query" class="search-input" type="search" placeholder="搜索文件或照片…" />
       </div>
 
       <div id="phone-results" class="flat-list">
-        <div class="empty-state"><p class="empty-sub">连上手机后上方会自动生成该手机已装软件的筛选按钮，点击对应软件即可精准查看并拉取该软件的文件。</p></div>
+        <div class="empty-state"><p class="empty-sub">点上方应用名称即可查看文件，选中后在下方告诉 AI 怎么处理</p></div>
       </div>
     </section>
 
-    <!-- Tab 2: Native LAN Drop (LocalSend v2.2 Compatible Zero-Internet File/Text Transfer) -->
+    <!-- Tab 2: LAN Drop -->
     <section class="panel" data-panel="landrop" hidden>
       <div class="ld-card">
         <div class="server-head">
           <span id="ld-alias-label">局域网快传</span>
-          <span id="ld-status-badge" class="badge" data-tone="neutral">检测中</span>
+          <span id="ld-status-badge" class="badge" data-tone="neutral">连接中</span>
         </div>
         <div class="ld-guide">
-          <div id="ld-web-qr" class="ld-qr-box" aria-label="手机扫码免 App 局域网互传二维码">
-            <span class="ld-sub" style="color:#555;text-align:center">扫码直传</span>
+          <div id="ld-web-qr" class="ld-qr-box" aria-label="扫码互传二维码">
+            <span class="ld-sub" style="color:#555;text-align:center">扫码互传</span>
           </div>
           <div class="ld-steps">
-            <div class="ld-steps-title">怎么用（同一 Wi-Fi 免流量直传）</div>
-            <div><b>1. 手机传电脑（免装 App）</b>：手机相机/微信扫左侧二维码，选照片、文件或输文字即可秒传本机。</div>
-            <div><b>2. 电脑 ↔ 其他设备互传</b>：对方打开「万物协同」或 LocalSend，点下方「扫描附近设备」选中即可互传。</div>
-            <div><b>3. 传完直达 AI</b>：收到的文件自动存在沙盘 <code>局域网快传/</code>，点记录右侧「发给 AI」即可处理。</div>
+            <div class="ld-steps-title">同一 Wi-Fi 互传文件</div>
+            <div><b>1. 手机传电脑</b>：手机扫左侧二维码，直接传照片、文件或文字</div>
+            <div><b>2. 传给其他设备</b>：点下方「查找设备」，选中即可互传</div>
+            <div><b>3. 交给 AI 处理</b>：收到的文件点「选中」，在下方直接提要求</div>
           </div>
         </div>
-        <div id="ld-meta-line" class="ld-sub">同 Wi-Fi 免流量极速直传（兼容 LocalSend v2.2 与免 App 浏览器快传）</div>
+        <div id="ld-meta-line" class="ld-sub">同一 Wi-Fi 免流量直传</div>
         <div class="toolbar">
-          <button id="btn-ld-scan" class="btn-primary btn-sm">扫描附近设备</button>
-          <button id="btn-ld-subnet" class="btn-ghost btn-sm">深度子网扫描</button>
-          <button id="btn-ld-share-toggle" class="btn-ghost btn-sm">分享文件给手机</button>
+          <button id="btn-ld-scan" class="btn-primary btn-sm">查找设备</button>
+          <button id="btn-ld-subnet" class="btn-ghost btn-sm">全面扫描</button>
+          <button id="btn-ld-share-toggle" class="btn-ghost btn-sm">传文件给手机</button>
           <button id="btn-ld-quicksave" class="btn-ghost btn-sm">自动接收：开</button>
-          <button id="btn-ld-inbox" class="btn-ghost btn-sm">打开收件箱</button>
-          <button id="btn-ld-copy-web" class="btn-ghost btn-sm">复制快传链接</button>
+          <button id="btn-ld-inbox" class="btn-ghost btn-sm">打开文件夹</button>
+          <button id="btn-ld-copy-web" class="btn-ghost btn-sm">复制链接</button>
         </div>
         <div id="ld-share-box" class="ld-send-box" hidden>
           <div class="server-head">
-            <span id="ld-share-title">把电脑文件分享到扫码网页（手机免装 App 直接下载）</span>
+            <span id="ld-share-title">把电脑文件发给手机下载</span>
             <button id="btn-ld-share-close" class="btn-ghost btn-sm">收起</button>
           </div>
-          <input id="ld-share-paths" class="search-input" type="text" placeholder="粘贴本机文件或文件夹路径（多个用逗号隔开）" />
+          <input id="ld-share-paths" class="search-input" type="text" placeholder="粘贴电脑文件路径（多个用逗号隔开）" />
           <div class="row-actions">
-            <button id="btn-ld-share-go" class="btn-primary btn-sm">开启网页下载</button>
+            <button id="btn-ld-share-go" class="btn-primary btn-sm">生成下载</button>
             <button id="btn-ld-share-stop" class="btn-ghost btn-sm" hidden>停止分享</button>
           </div>
         </div>
         <div class="toolbar">
-          <input id="ld-probe-ip" class="search-input" type="text" placeholder="手动添加设备 IP（如 192.168.1.25 或 Tailscale IP）" />
-          <button id="btn-ld-probe" class="btn-ghost btn-sm">连接</button>
+          <input id="ld-probe-ip" class="search-input" type="text" placeholder="输入设备 IP（可选）" />
+          <button id="btn-ld-probe" class="btn-ghost btn-sm">添加</button>
         </div>
       </div>
 
@@ -1103,36 +1103,36 @@ const html = `<!doctype html>
 
       <div id="ld-send-box" class="ld-send-box" hidden>
         <div class="server-head">
-          <span id="ld-send-title">发送到附近设备</span>
+          <span id="ld-send-title">发送给附近设备</span>
           <button id="btn-ld-send-close" class="btn-ghost btn-sm">取消</button>
         </div>
-        <input id="ld-send-paths" class="search-input" type="text" placeholder="本地文件或文件夹路径（多个用逗号隔开，留空则只发文本）" />
-        <input id="ld-send-text" class="search-input" type="text" placeholder="要发送的文本 / 剪贴板内容（可选）" />
+        <input id="ld-send-paths" class="search-input" type="text" placeholder="要发送的文件路径（留空则只发文字）" />
+        <input id="ld-send-text" class="search-input" type="text" placeholder="要发送的文字内容（可选）" />
         <div class="toolbar">
-          <input id="ld-send-pin" class="search-input" type="text" placeholder="对方 PIN 码（未开启留空）" />
-          <button id="btn-ld-send-go" class="btn-primary btn-sm">极速直传</button>
+          <input id="ld-send-pin" class="search-input" type="text" placeholder="口令（未设置留空）" />
+          <button id="btn-ld-send-go" class="btn-primary btn-sm">发送</button>
         </div>
       </div>
 
-      <div class="ld-sec-title">附近在线设备（点击即可发文件或文本）</div>
+      <div class="ld-sec-title">附近设备</div>
       <div id="ld-peers-list" class="flat-list">
-        <div class="empty-state"><p class="empty-sub">点击上方「扫描附近设备」发现同 Wi-Fi 下运行万物协同或 LocalSend 的手机与电脑。</p></div>
+        <div class="empty-state"><p class="empty-sub">点「查找设备」发现同一 Wi-Fi 下的手机或电脑</p></div>
       </div>
 
-      <div class="ld-sec-title">快传收件箱与历史（存入独立沙盘 局域网快传/）</div>
+      <div class="ld-sec-title">传输记录</div>
       <div id="ld-history-list" class="flat-list"></div>
     </section>
 
-    <!-- Tab 2: Phone Pairing & Client Downloads (iPhone Shortcuts + Android Plugin + QR) -->
+    <!-- Tab 3: Remote Control & Pairing -->
     <section class="panel" data-panel="pair" hidden>
       <div class="pair-bar">
-        <div class="chip-bar" role="group" aria-label="手机系统选择">
-          <button class="chip active" data-os="iphone">iPhone 快捷指令</button>
-          <button class="chip" data-os="android">Android 安卓插件</button>
+        <div class="chip-bar" role="group" aria-label="手机类型">
+          <button class="chip active" data-os="iphone">iPhone</button>
+          <button class="chip" data-os="android">Android</button>
         </div>
         <div class="topbar-right">
-          <span id="gw-status" class="status-text" data-tone="neutral">检查远程网关</span>
-          <button id="btn-start-gw" class="btn-primary btn-sm" hidden>一键启动服务</button>
+          <span id="gw-status" class="status-text" data-tone="neutral">检查中</span>
+          <button id="btn-start-gw" class="btn-primary btn-sm" hidden>启动服务</button>
         </div>
       </div>
 
@@ -1140,70 +1140,70 @@ const html = `<!doctype html>
 
       <div class="server-card">
         <div class="server-head">
-          <span>连接模式与服务器切换</span>
+          <span>连接方式</span>
           <span id="srv-mode-badge" class="badge" data-tone="ok">局域网直连</span>
         </div>
-        <div class="chip-bar" role="group" aria-label="服务器模式选择">
+        <div class="chip-bar" role="group" aria-label="连接方式选择">
           <button class="chip active" data-srv-mode="lan">局域网直连</button>
           <button class="chip" data-srv-mode="official_relay">使用托管服务器</button>
           <button class="chip" data-srv-mode="custom_server">使用我自己的服务器</button>
         </div>
         <div id="srv-url-row" class="toolbar">
-          <input id="pair-base-url" class="search-input" type="url" placeholder="填写服务器地址（如 https://your-domain.com/ag-phone 或 Tailscale http://100.x.x.x:8787）" />
-          <button id="btn-update-qr" class="btn-primary btn-sm">应用并切换</button>
+          <input id="pair-base-url" class="search-input" type="url" placeholder="输入服务器地址" />
+          <button id="btn-update-qr" class="btn-primary btn-sm">保存</button>
         </div>
       </div>
 
       <div class="harness-box">
         <div class="harness-head">
-          <span>多 AgentHarness MCP 互通（Codex / DeepSeek dsh / WorkBuddy AI / Claude Code / Cursor）</span>
-          <button id="btn-sync-harnesses" class="btn-ghost btn-sm">一键同步接入</button>
+          <span>本机其他 AI 工具</span>
+          <button id="btn-sync-harnesses" class="btn-ghost btn-sm">一键同步</button>
         </div>
         <div id="harness-strip" class="harness-strip"></div>
       </div>
     </section>
 
-    <!-- Tab 3: Isolated Sandbox Tasks -->
+    <!-- Tab 4: File Space -->
     <section class="panel" data-panel="tasks" hidden>
       <div class="sandbox-bar">
         <div>
-          <span>独立沙盘目录</span>
+          <span>文件保存位置</span>
           <code id="sandbox-path">~/Antigravity-Phone-Sandbox</code>
         </div>
-        <button id="btn-open-sandbox" class="btn-ghost btn-sm">在访达打开</button>
+        <button id="btn-open-sandbox" class="btn-ghost btn-sm">打开文件夹</button>
       </div>
       <div id="folders-list" class="flat-list"></div>
     </section>
 
-    <!-- Persistent AI Instruction Dock: tell AI what to do with collected phone data/files -->
+    <!-- Persistent AI Instruction Dock -->
     <section id="ai-cmd-dock" class="ai-dock">
       <div class="ai-dock-head">
-        <span>给 AI 下达指令（处理已收集的手机数据）</span>
-        <button id="btn-ai-clear" class="btn-ghost btn-sm" type="button" hidden>清空已选</button>
+        <span>告诉 AI 怎么处理</span>
+        <button id="btn-ai-clear" class="btn-ghost btn-sm" type="button" hidden>清空</button>
       </div>
       <div id="ai-cmd-pills" class="ai-pills"></div>
       <div id="ai-quick-prompts" class="ai-quick-row">
-        <button class="ai-quick-btn" type="button" data-quick-prompt="请读取并总结我选中的这些手机文件核心要点，输出清晰的大纲。">总结文件要点</button>
-        <button class="ai-quick-btn" type="button" data-quick-prompt="请分析我手机当前的内存、存储占用和后台进程，找出最占空间或耗电的原因并给出清理建议。">分析内存与存储</button>
-        <button class="ai-quick-btn" type="button" data-quick-prompt="请把这些图片/截屏里的文字和关键信息完整提取整理成结构化 Markdown 文档。">提取文字整理</button>
-        <button class="ai-quick-btn" type="button" data-quick-prompt="请帮我把选中的手机文件按主题分类、重命名并整理输出到沙盘 output/ 目录。">分类整理归档</button>
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请读取并总结我选中的这些文件要点。">总结要点</button>
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请分析手机的存储和内存占用，给我清理和优化建议。">空间清理建议</button>
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请提取这些图片里的文字和关键信息并整理好。">提取图中文字</button>
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请帮我把这些文件按内容分类整理并重命名。">帮我分类整理</button>
       </div>
       <div class="ai-input-row">
-        <textarea id="ai-cmd-input" class="ai-textarea" rows="2" placeholder="输入指令，让 AI 对上面收集的手机文件/内存/截屏做事情…（⌘↵ 发送）"></textarea>
+        <textarea id="ai-cmd-input" class="ai-textarea" rows="2" placeholder="想让 AI 帮你做什么？（⌘↵ 发送）"></textarea>
         <div class="ai-send-col">
-          <select id="ai-cmd-harness" class="ai-harness-sel" aria-label="选择执行引擎">
+          <select id="ai-cmd-harness" class="ai-harness-sel" aria-label="选择 AI 助手">
             <option value="antigravity">Antigravity</option>
             <option value="deepseek-harness">DeepSeek</option>
             <option value="workbuddy">WorkBuddy</option>
             <option value="codex">Codex</option>
             <option value="claude-code">Claude Code</option>
           </select>
-          <button id="btn-ai-send" class="btn-primary btn-sm" type="button">发送指令</button>
+          <button id="btn-ai-send" class="btn-primary btn-sm" type="button">发送</button>
         </div>
       </div>
       <div id="ai-cmd-result" class="ai-result-card" hidden>
         <div class="ai-result-head">
-          <span id="ai-result-status" class="badge" data-tone="warn">派发中…</span>
+          <span id="ai-result-status" class="badge" data-tone="warn">处理中…</span>
           <button id="btn-ai-result-close" class="btn-ghost btn-sm" type="button">收起</button>
         </div>
         <pre id="ai-result-body" class="ai-result-body"></pre>
@@ -1217,11 +1217,11 @@ const html = `<!doctype html>
         <span id="lb-title">图片预览</span>
         <button id="btn-lb-close" class="btn-ghost btn-sm" type="button">关闭</button>
       </div>
-      <img id="lb-img" alt="手机图片预览" />
+      <img id="lb-img" alt="图片预览" />
       <div id="lb-meta" class="ld-sub"></div>
       <div class="row-actions">
-        <button id="btn-lb-select" class="btn-ghost btn-sm" type="button">选给 AI</button>
-        <button id="btn-lb-run" class="btn-primary btn-sm" type="button">立即拉取并处理</button>
+        <button id="btn-lb-select" class="btn-ghost btn-sm" type="button">选中</button>
+        <button id="btn-lb-run" class="btn-primary btn-sm" type="button">交给 AI 处理</button>
       </div>
     </div>
   </div>
