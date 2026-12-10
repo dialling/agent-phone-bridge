@@ -48,6 +48,18 @@ type PhoneApp = {
   file_sharing?: string;
 };
 
+type PhoneFilterChip = {
+  id: string;
+  label: string;
+  group: 'all' | 'app' | 'system' | 'installed_only';
+  paths: string[];
+  package_name?: string;
+  bundle_id?: string;
+  extensions?: string[];
+  installed?: boolean;
+  has_shared_folder?: boolean;
+};
+
 type HarnessClientInfo = {
   id: string;
   name: string;
@@ -138,7 +150,12 @@ let pairPlatform: 'iphone' | 'android' = 'iphone';
 let selectedServerMode: 'lan' | 'official_relay' | 'custom_server' = 'lan';
 let lanDropState: Record<string, unknown> | null = null;
 let lanDropSendTarget = '';
-let activeCategory = 'wechat';
+let activeCategory = 'all';
+let phoneFilters: PhoneFilterChip[] = [];
+let phoneFiltersSerial = '';
+let phoneFiltersLoading = false;
+let showInstalledOnlyChips = false;
+let mcpConnected = false;
 let canSendMessage = false;
 let receivedInitialResult = false;
 let bgRefreshInFlight = false;
@@ -565,6 +582,14 @@ function applyDashboardPayload(payload: DashboardState) {
   renderAll();
   if (activeTab === 'pair' && pairing) {
     renderPairing();
+  }
+  const readyDev = (state.devices || []).find((d) => d.state === 'ready');
+  if (!readyDev) {
+    phoneFilters = [];
+    phoneFiltersSerial = '';
+    renderPhoneChips();
+  } else if (mcpConnected && (readyDev.serial !== phoneFiltersSerial || phoneFilters.length === 0)) {
+    void loadPhoneFilters(readyDev.serial, false);
   }
 }
 
@@ -1208,15 +1233,117 @@ async function stopPhoneLiveStream(sendToChat = false) {
   }
 }
 
-async function scanPhoneFiles(opts: { category?: string; bundle_id?: string; package_name?: string } = {}) {
+function renderPhoneChips() {
+  const bar = document.getElementById('phone-chip-bar');
+  if (!bar) return;
+  const readyDev = (state.devices || []).find((d) => d.state === 'ready');
+  if (!readyDev) {
+    const anyDev = (state.devices || [])[0];
+    bar.innerHTML = anyDev
+      ? `<span class="empty-sub">检测到 ${escapeHtml(anyDev.model)}，请解锁并在手机弹窗点「传输文件」或「允许」后自动识别已装软件。</span>`
+      : '<span class="empty-sub">连接并解锁手机后，将自动检测手机内已装软件并生成对应筛选按钮。</span>';
+    return;
+  }
+  if (phoneFiltersLoading && phoneFilters.length === 0) {
+    bar.innerHTML = `<span class="empty-sub">正在检测 ${escapeHtml(readyDev.model)} 中已安装的软件与目录…</span>`;
+    return;
+  }
+  if (phoneFilters.length === 0) {
+    bar.innerHTML = '<button class="chip active" data-dyn-id="all">全部</button>';
+  } else {
+    const primary = phoneFilters.filter((f) => f.group !== 'installed_only');
+    const extra = phoneFilters.filter((f) => f.group === 'installed_only');
+    const visible = showInstalledOnlyChips ? [...primary, ...extra] : primary;
+    let html = visible
+      .map((chip) => {
+        const isAct = chip.id === activeCategory;
+        const title = chip.paths.length ? `目录：${chip.paths.join('、')}` : chip.package_name || chip.label;
+        return `<button class="chip${isAct ? ' active' : ''}" data-dyn-id="${escapeHtml(chip.id)}" title="${escapeHtml(title)}">${escapeHtml(chip.label)}</button>`;
+      })
+      .join('');
+    if (extra.length > 0) {
+      html += `<button class="chip" id="btn-toggle-more-apps" title="展开/收起检测到但暂未在公共目录导出文件的已装应用">${showInstalledOnlyChips ? '收起更多应用' : `+ 更多已装应用 (${extra.length})`}</button>`;
+    }
+    bar.innerHTML = html;
+  }
+
+  bar.querySelectorAll<HTMLButtonElement>('[data-dyn-id]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.dynId || 'all';
+      activeCategory = id;
+      renderPhoneChips();
+      const chip = phoneFilters.find((f) => f.id === id);
+      void scanPhoneFiles({
+        category: id,
+        paths: chip?.paths,
+        extensions: chip?.extensions,
+        package_name: chip?.package_name || undefined,
+        bundle_id: chip?.bundle_id || undefined,
+        label: chip?.label,
+      });
+    };
+  });
+  const moreBtn = document.getElementById('btn-toggle-more-apps');
+  if (moreBtn) {
+    moreBtn.onclick = () => {
+      showInstalledOnlyChips = !showInstalledOnlyChips;
+      renderPhoneChips();
+    };
+  }
+}
+
+async function loadPhoneFilters(serial: string, fresh = false) {
+  if (phoneFiltersLoading) return;
+  phoneFiltersLoading = true;
+  renderPhoneChips();
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_detect_filters',
+      arguments: { serial, fresh },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (!res.isError && sc.ok !== false && Array.isArray(sc.filters)) {
+      phoneFilters = sc.filters as PhoneFilterChip[];
+      phoneFiltersSerial = serial;
+      if (!phoneFilters.some((f) => f.id === activeCategory)) {
+        activeCategory = phoneFilters[0]?.id || 'all';
+      }
+    }
+  } catch {
+    // keep previous chips on transient hiccup
+  } finally {
+    phoneFiltersLoading = false;
+    renderPhoneChips();
+  }
+}
+
+async function scanPhoneFiles(
+  opts: {
+    category?: string;
+    paths?: string[];
+    extensions?: string[];
+    bundle_id?: string;
+    package_name?: string;
+    label?: string;
+  } = {}
+) {
   const category = opts.category || activeCategory;
+  const chip = phoneFilters.find((f) => f.id === category);
+  const paths = opts.paths !== undefined ? opts.paths : chip?.paths;
+  const extensions = opts.extensions !== undefined ? opts.extensions : chip?.extensions;
+  const packageName = opts.package_name !== undefined ? opts.package_name : chip?.package_name;
+  const bundleId = opts.bundle_id !== undefined ? opts.bundle_id : chip?.bundle_id;
+  const label = opts.label || chip?.label || category;
+
   const query = $<HTMLInputElement>('phone-query').value.trim();
-  setFeedback('扫描中', 'warn');
+  setFeedback(`正在读取「${label}」…`, 'warn');
   phoneApps = [];
   phoneTelemetry = null;
   const args: Record<string, unknown> = { category, query, max_results: 30 };
-  if (opts.bundle_id) args.bundle_id = opts.bundle_id;
-  if (opts.package_name) args.package_name = opts.package_name;
+  if (paths && paths.length) args.paths = paths;
+  if (extensions && extensions.length) args.extensions = extensions;
+  if (bundleId) args.bundle_id = bundleId;
+  if (packageName && !(paths && paths.length)) args.package_name = packageName;
 
   const res = await app.callServerTool({ name: 'phone_list_files', arguments: args });
   const sc = (res.structuredContent || {}) as Record<string, unknown>;
@@ -1226,8 +1353,15 @@ async function scanPhoneFiles(opts: { category?: string; bundle_id?: string; pac
     setFeedback('读取失败', 'err');
   } else {
     phoneFiles = (sc.files as PhoneFile[]) || [];
-    phoneContextText = phoneFiles.length ? '' : '该分类下未匹配到文件。';
-    setFeedback(`已列出 ${phoneFiles.length} 个文件`, 'ok');
+    if (phoneFiles.length) {
+      phoneContextText = '';
+    } else if (chip?.group === 'installed_only') {
+      phoneContextText = `已检测到手机安装了「${label}」（${chip.package_name || ''}），但它在公共存储中暂无导出文件；Android 11+ 会限制免调试模式读取应用私有目录。`;
+    } else {
+      const checked = paths && paths.length ? `（已检查：${paths.join('、')}）` : '';
+      phoneContextText = `「${label}」下暂无匹配文件${checked}。`;
+    }
+    setFeedback(`「${label}」共 ${phoneFiles.length} 个文件`, 'ok');
   }
   renderAll();
 }
@@ -1522,21 +1656,15 @@ function bindUI() {
     };
   }
 
-  document.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((chip) => {
-    chip.onclick = () => {
-      activeCategory = chip.dataset.cat || 'all';
-      document.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((c) => {
-        c.classList.toggle('active', c === chip);
-      });
-      void scanPhoneFiles({ category: activeCategory });
-    };
-  });
-
   $<HTMLInputElement>('phone-query').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') void scanPhoneFiles({ category: activeCategory });
   });
 
-  $<HTMLButtonElement>('btn-refresh').onclick = () => void refreshDashboard(false);
+  $<HTMLButtonElement>('btn-refresh').onclick = async () => {
+    await refreshDashboard(false);
+    const readyDev = (state.devices || []).find((d) => d.state === 'ready');
+    if (readyDev) void loadPhoneFilters(readyDev.serial, true);
+  };
   const btnAwakeToggle = document.getElementById('btn-awake-toggle') as HTMLButtonElement | null;
   if (btnAwakeToggle) {
     btnAwakeToggle.onclick = () => {
@@ -1845,6 +1973,7 @@ if (bootPayload && typeof bootPayload === 'object') {
 
 async function init() {
   await app.connect();
+  mcpConnected = true;
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
@@ -1852,6 +1981,12 @@ async function init() {
   canSendMessage = Boolean((caps as Record<string, unknown> | undefined)?.message);
   if (canSendMessage) {
     startPaneReplyBridge();
+  }
+  const readyDev = (state.devices || []).find((d) => d.state === 'ready');
+  if (readyDev && readyDev.serial !== phoneFiltersSerial) {
+    void loadPhoneFilters(readyDev.serial, false);
+  } else {
+    renderPhoneChips();
   }
   if (receivedInitialResult && phoneFiles.length > 0) {
     renderAll();

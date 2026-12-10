@@ -76,14 +76,13 @@ ANDROID_SEARCH_ROOTS: Dict[str, List[str]] = {
     ],
     "documents": [
         "/sdcard/Documents",
-        "/sdcard/Download",
+        "/sdcard/Download/金山文档",
         "/sdcard/Android/data/cn.wps.moffice_eng/files",
-        "/sdcard/Android/data/com.tencent.mm/MicroMsg/Download",
-        "/sdcard/Android/data/com.tencent.mobileqq/Tencent/QQfile_recv",
-        "/sdcard/Android/data/com.ss.android.lark/files",
-        "/sdcard/Android/data/com.alibaba.android.rimet/files",
+        "/sdcard/Books",
     ],
     "bilibili": [
+        "/sdcard/Pictures/bili",
+        "/sdcard/DCIM/bili",
         "/sdcard/Android/data/tv.danmaku.bili/download",
         "/sdcard/Android/data/com.bilibili.app.in/download",
         "/sdcard/Movies/bilibili",
@@ -91,14 +90,17 @@ ANDROID_SEARCH_ROOTS: Dict[str, List[str]] = {
         "/sdcard/Pictures/bilibili",
     ],
     "douyin": [
-        "/sdcard/DCIM/Camera",
+        "/sdcard/Pictures/douyin",
+        "/sdcard/DCIM/douyin",
         "/sdcard/Movies/Douyin",
         "/sdcard/DCIM/Douyin",
         "/sdcard/Android/data/com.ss.android.ugc.aweme/files",
         "/sdcard/Android/data/com.ss.android.ugc.aweme.lite/files",
-        "/sdcard/Download",
     ],
     "games": [
+        "/sdcard/DCIM/Sgame",
+        "/sdcard/Pictures/Sgame",
+        "/sdcard/Download/pvzHE",
         "/sdcard/Games",
         "/sdcard/RetroArch/saves",
         "/sdcard/PSP/SAVEDATA",
@@ -108,16 +110,12 @@ ANDROID_SEARCH_ROOTS: Dict[str, List[str]] = {
         "/sdcard/Android/data/com.tencent.tmgp.pubgmhd/files",
         "/sdcard/Android/data/com.mojang.minecraftpe/files",
         "/sdcard/Android/data/com.hypergryph.arknights/files",
-        "/sdcard/Pictures/Screenshots",
-        "/sdcard/Movies",
     ],
     "novels": [
         "/sdcard/Books",
         "/sdcard/Novel",
         "/sdcard/Legado",
         "/sdcard/Yuedu",
-        "/sdcard/Documents",
-        "/sdcard/Download",
         "/sdcard/Android/data/io.legado.app.release/files",
         "/sdcard/Android/data/com.dragon.read/files",
         "/sdcard/Android/data/com.qidian.QDReader/files",
@@ -158,13 +156,13 @@ CATEGORY_DEFAULT_EXTENSIONS: Dict[str, set[str]] = {
 }
 
 IOS_AFC_SEARCH_ROOTS: Dict[str, List[str]] = {
-    "wechat": ["/DCIM", "/Downloads", "/Documents"],
-    "documents": ["/Documents", "/Downloads", "/Books"],
-    "bilibili": ["/DCIM", "/Downloads", "/Documents"],
-    "douyin": ["/DCIM", "/Downloads"],
-    "games": ["/DCIM", "/Documents", "/Downloads"],
-    "novels": ["/Books", "/Documents", "/Downloads"],
-    "downloads": ["/Downloads", "/Documents", "/Books"],
+    "wechat": ["/Downloads", "/Documents"],
+    "documents": ["/Documents", "/Downloads"],
+    "bilibili": ["/Downloads", "/Documents"],
+    "douyin": ["/DCIM"],
+    "games": ["/Documents", "/Downloads"],
+    "novels": ["/Books", "/Documents"],
+    "downloads": ["/Downloads"],
     "media": ["/DCIM"],
     "all": ["/DCIM", "/Downloads", "/Documents", "/Books"],
 }
@@ -626,6 +624,94 @@ class USBPhoneBridge:
             apps = [a for a in apps if q in a.get("bundle_id", "").lower() or q in a.get("name", "").lower()]
         return {"device": dev.to_dict(), "count": len(apps), "apps": apps}
 
+    async def discover_filters(self, serial: Optional[str] = None) -> Dict[str, Any]:
+        """Dynamically detect installed software and real storage folders on the connected phone to generate filter chips."""
+        from ag_phone_bridge.phone.app_catalog import PhoneFilterChip, build_android_dynamic_filters
+
+        dev = await self.resolve_device(serial)
+        if dev.platform == "android":
+            if dev.connection == "usb_mtp":
+                try:
+                    res = await self.mtp.discover_filters(serial=dev.serial)
+                except MTPProtocolError as exc:
+                    raise USBPhoneError(str(exc)) from exc
+                return {
+                    "device": dev.to_dict(),
+                    "installed_packages_count": res["installed_packages_count"],
+                    "filters": res["filters"],
+                }
+
+            # ADB (USB or Wi-Fi): query installed 3rd-party packages + real existing directories in ONE shell call
+            cmd_str = (
+                "echo '===PKGS==='; pm list packages -3 2>/dev/null; "
+                "echo '===DIRS==='; "
+                "for p in /sdcard /sdcard/Download /sdcard/Pictures /sdcard/DCIM /sdcard/Movies /sdcard/Documents /sdcard/Tencent /sdcard/Android/data; do "
+                "[ -d \"$p\" ] && find \"$p\" -mindepth 1 -maxdepth 1 -type d 2>/dev/null; "
+                "done"
+            )
+            rc, out, _ = await self._run_adb(["shell", cmd_str], serial=dev.serial, timeout=10.0)
+            pkgs: List[str] = []
+            dirs: List[str] = []
+            sec = ""
+            if rc == 0:
+                for line in out.decode("utf-8", errors="replace").splitlines():
+                    s = line.strip()
+                    if s == "===PKGS===":
+                        sec = "pkgs"
+                        continue
+                    if s == "===DIRS===":
+                        sec = "dirs"
+                        continue
+                    if not s:
+                        continue
+                    if sec == "pkgs":
+                        pkgs.append(s.removeprefix("package:"))
+                    elif sec == "dirs":
+                        dirs.append(s)
+            chips = build_android_dynamic_filters(installed_packages=pkgs, existing_dirs=dirs, prefix="/sdcard/")
+            return {
+                "device": dev.to_dict(),
+                "installed_packages_count": len(pkgs),
+                "filters": [c.to_dict() for c in chips],
+            }
+
+        # iOS: generate dynamic chips from real file-sharing apps (HouseArrest) + AFC folders
+        info = await self._ios_read_info(dev)
+        ios_apps = info.get("file_sharing_apps", []) or []
+        chips_ios: List[PhoneFilterChip] = [
+            PhoneFilterChip(id="all", label="全部", group="all", priority=0, has_shared_folder=True),
+        ]
+        for idx, app_item in enumerate(ios_apps[:30]):
+            bid = str(app_item.get("bundle_id") or "")
+            nm = str(app_item.get("name") or bid)
+            if not bid:
+                continue
+            chips_ios.append(
+                PhoneFilterChip(
+                    id=f"ios:{bid}",
+                    label=nm[:18],
+                    group="app",
+                    bundle_id=bid,
+                    paths=["/Documents"],
+                    priority=10 + idx,
+                    installed=True,
+                    has_shared_folder=True,
+                )
+            )
+        chips_ios.extend(
+            [
+                PhoneFilterChip(id="sys:media", label="相册", group="system", paths=["/DCIM"], priority=110, has_shared_folder=True),
+                PhoneFilterChip(id="sys:downloads", label="下载", group="system", paths=["/Downloads"], priority=112, has_shared_folder=True),
+                PhoneFilterChip(id="sys:documents", label="文档", group="system", paths=["/Documents"], priority=114, has_shared_folder=True),
+                PhoneFilterChip(id="sys:books", label="图书", group="system", paths=["/Books"], priority=116, has_shared_folder=True),
+            ]
+        )
+        return {
+            "device": dev.to_dict(),
+            "installed_packages_count": len(ios_apps),
+            "filters": [c.to_dict() for c in chips_ios],
+        }
+
     # ------------------------------------------------------------------
     # 3. Multi-Category Search / List Files
     # ------------------------------------------------------------------
@@ -638,11 +724,14 @@ class USBPhoneBridge:
         bundle_id: Optional[str] = None,
         package_name: Optional[str] = None,
         custom_path: Optional[str] = None,
+        paths: Optional[List[str]] = None,
         extensions: Optional[List[str]] = None,
     ) -> tuple[PhoneDeviceInfo, List[PhoneFileEntry]]:
         dev = await self.resolve_device(serial)
         norm_cat = (category or "all").strip().lower()
-        ext_filter = self._normalize_extensions(extensions, norm_cat)
+        clean_paths = [p.strip() for p in (paths or []) if p and p.strip()]
+        # When explicit app paths are passed, only apply explicit extensions (don't over-filter photos/videos inside an app folder)
+        ext_filter = self._normalize_extensions(extensions, "" if clean_paths else norm_cat)
 
         if dev.platform == "android":
             if dev.connection == "usb_mtp":
@@ -653,6 +742,7 @@ class USBPhoneBridge:
                         query=query,
                         max_results=max_results,
                         custom_path=custom_path or (package_name if (package_name and package_name.startswith("/")) else None),
+                        custom_paths=clean_paths or None,
                         extensions=ext_filter,
                     )
                 except MTPProtocolError as exc:
@@ -677,9 +767,10 @@ class USBPhoneBridge:
                 max_results=max_results,
                 package_name=package_name,
                 custom_path=custom_path,
+                custom_paths=clean_paths or None,
                 ext_filter=ext_filter,
             )
-            if norm_cat == "bilibili":
+            if norm_cat in {"bilibili", "app:bilibili"}:
                 entries = await self._enrich_bilibili_entries(dev.serial, entries)
         else:
             entries = await self._list_ios_files(
@@ -688,7 +779,7 @@ class USBPhoneBridge:
                 query=query,
                 max_results=max_results,
                 bundle_id=bundle_id,
-                custom_path=custom_path,
+                custom_path=custom_path or (clean_paths[0] if clean_paths else None),
                 ext_filter=ext_filter,
             )
         return dev, entries
@@ -707,10 +798,13 @@ class USBPhoneBridge:
         max_results: int = 40,
         package_name: Optional[str] = None,
         custom_path: Optional[str] = None,
+        custom_paths: Optional[List[str]] = None,
         ext_filter: Optional[set[str]] = None,
     ) -> List[PhoneFileEntry]:
         roots: List[str] = []
-        if custom_path and custom_path.strip():
+        if custom_paths:
+            roots = [p if p.startswith("/") else f"/sdcard/{p.lstrip('/')}" for p in custom_paths]
+        elif custom_path and custom_path.strip():
             roots = [custom_path.strip()]
         elif package_name and package_name.strip():
             pkg = re.sub(r"[^a-zA-Z0-9._-]", "", package_name.strip())
@@ -775,16 +869,44 @@ class USBPhoneBridge:
     def _infer_source_tag(path_s: str) -> str:
         pl = path_s.lower()
         if "tencent.mm" in pl or "weixin" in pl or "wechat" in pl:
-            return "wechat"
-        if "danmaku.bili" in pl or "bilibili" in pl:
-            return "bilibili"
+            return "微信"
+        if "/qq" in pl or "mobileqq" in pl or "qqfile_recv" in pl:
+            return "QQ"
+        if "danmaku.bili" in pl or "/bili" in pl or "bilibili" in pl:
+            return "哔哩哔哩"
         if "ugc.aweme" in pl or "douyin" in pl:
-            return "douyin"
-        if any(k in pl for k in ("mihoyo", "tmgp", "minecraft", "arknights", "/games/", "retroarch", "psp")):
-            return "games"
+            return "抖音"
+        if "quark" in pl:
+            return "夸克"
+        if "dingtalk" in pl or "alibaba.android.rimet" in pl:
+            return "钉钉"
+        if "wps" in pl or "金山文档" in pl:
+            return "WPS/金山文档"
+        if "qwen" in pl or "tongyi" in pl:
+            return "通义千问"
+        if "mishare" in pl or "互传" in pl:
+            return "小米互传"
+        if "sgame" in pl:
+            return "王者荣耀"
+        if "tieba" in pl:
+            return "贴吧"
+        if "dianping" in pl:
+            return "大众点评"
+        if "netease" in pl:
+            return "网易云音乐"
+        if "qqmusic" in pl:
+            return "QQ音乐"
+        if "screenshot" in pl or "screencapture" in pl or "screenrecorder" in pl:
+            return "截屏/录屏"
+        if "/dcim/camera" in pl:
+            return "相册"
+        if "/documents" in pl:
+            return "文档"
+        if any(k in pl for k in ("mihoyo", "tmgp", "minecraft", "arknights", "/games/", "retroarch", "psp", "pvzhe")):
+            return "游戏"
         if any(k in pl for k in ("dragon.read", "qdreader", "weread", "legado", "yuedu", "/books/", "/novel/", "kmxs")):
-            return "novels"
-        return "storage"
+            return "小说"
+        return "存储"
 
     async def _enrich_bilibili_entries(self, serial: str, entries: List[PhoneFileEntry]) -> List[PhoneFileEntry]:
         """Parse Bilibili offline cache `entry.json` metadata (video title, UP owner, BVID, episode) when present."""

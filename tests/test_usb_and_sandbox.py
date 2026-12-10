@@ -258,7 +258,7 @@ async def test_zero_config_usb_mtp_parsers_and_bridge_integration(tmp_path: Path
     ub.detect_devices = _fake_detect  # type: ignore[method-assign]
     dev, files = await ub.list_files(category="wechat")
     assert dev.connection == "usb_mtp"
-    assert len(files) == 1 and files[0].name == "spec.pdf" and files[0].source == "wechat"
+    assert len(files) == 1 and files[0].name == "spec.pdf" and files[0].source == "微信"
 
     pulled = await ub.pull_file(files[0].remote_path, tmp_path / "inbound")
     assert Path(pulled.local_path).read_bytes() == b"hello_mtp_12"
@@ -269,4 +269,49 @@ async def test_zero_config_usb_mtp_parsers_and_bridge_integration(tmp_path: Path
 
     br = await ub.browse_storage()
     assert br["connection"] == "usb_mtp" and br["entries"][0]["name"] == "Download"
+
+
+@pytest.mark.asyncio
+async def test_dynamic_app_filter_discovery_and_strict_category_isolation() -> None:
+    from ag_phone_bridge.phone.app_catalog import build_android_dynamic_filters
+    from ag_phone_bridge.phone.mtp_bridge import MTP_CATEGORY_FOLDERS
+
+    # 1. Verify legacy MTP_CATEGORY_FOLDERS no longer pollute app categories with generic Download / DCIM/Camera
+    assert "Download" not in MTP_CATEGORY_FOLDERS["bilibili"]
+    assert "Download" not in MTP_CATEGORY_FOLDERS["douyin"]
+    assert "DCIM/Camera" not in MTP_CATEGORY_FOLDERS["douyin"]
+    assert "Download" not in MTP_CATEGORY_FOLDERS["novels"]
+    assert "Download" not in MTP_CATEGORY_FOLDERS["games"]
+
+    # 2. Verify dynamic app filter generation only emits apps actually present on the phone + custom folders
+    chips = build_android_dynamic_filters(
+        installed_packages=["com.tencent.mm", "tv.danmaku.bili", "com.quark.browser", "com.deepseek.chat"],
+        existing_dirs=[
+            "Download",
+            "Download/WeiXin",
+            "Download/QuarkDownloads",
+            "Download/MyCustomApp",
+            "Pictures/bili",
+            "DCIM/bili",
+            "DCIM/Camera",
+            "Documents",
+            ".thumbnails",
+        ],
+        prefix="",
+    )
+    by_label = {c.label: c for c in chips}
+    assert "微信" in by_label and by_label["微信"].paths == ["Download/WeiXin"]
+    assert "哔哩哔哩" in by_label and by_label["哔哩哔哩"].paths == ["Pictures/bili", "DCIM/bili"]
+    assert "夸克" in by_label and by_label["夸克"].paths == ["Download/QuarkDownloads"]
+    assert "MyCustomApp" in by_label and by_label["MyCustomApp"].paths == ["Download/MyCustomApp"]
+    assert "DeepSeek" in by_label and by_label["DeepSeek"].group == "installed_only"
+    # Apps NOT on this phone must NOT appear
+    assert "小红书" not in by_label
+    assert "抖音" not in by_label
+
+    # 3. Verify built panel.html uses dynamic phone-chip-bar instead of fixed hardcoded chips
+    panel_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/mcp_plugin/panel.html").read_text(encoding="utf-8")
+    assert "phone-chip-bar" in panel_html
+    assert "app_phone_detect_filters" in panel_html
+
 

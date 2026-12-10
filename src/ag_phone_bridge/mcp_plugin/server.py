@@ -520,11 +520,11 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     @mcp.tool(
         name="phone_list_files",
-        title="按分类浏览手机文件（微信/文档/B站/抖音/游戏/小说）",
+        title="按动态应用或分类浏览手机文件",
         description=(
             "List or search files on the USB Type-C connected phone. "
-            "category: 'wechat' | 'documents' | 'bilibili' | 'douyin' | 'games' | 'novels' | 'downloads' | 'media' | 'all'. "
-            "Supports query filter, Android package_name, custom_path, extensions, and iOS bundle_id."
+            "Supports dynamic app-specific `paths` (returned by `app_phone_detect_filters`), "
+            "legacy `category`, query filter, Android `package_name`, `custom_path`, `extensions`, and iOS `bundle_id`."
         ),
     )
     async def phone_list_files(
@@ -535,6 +535,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         bundle_id: Optional[str] = None,
         package_name: Optional[str] = None,
         custom_path: Optional[str] = None,
+        paths: Optional[List[str]] = None,
         extensions: Optional[List[str]] = None,
     ) -> types.CallToolResult:
         try:
@@ -546,11 +547,13 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
                 bundle_id=bundle_id,
                 package_name=package_name,
                 custom_path=custom_path,
+                paths=paths,
                 extensions=extensions,
             )
             payload = {
                 "device": dev.to_dict(),
                 "category": category,
+                "paths": paths or [],
                 "query": query,
                 "count": len(entries),
                 "files": [e.to_dict() for e in entries],
@@ -563,6 +566,25 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             return _result(txt, payload)
         except USBPhoneError as exc:
             return _result(str(exc), {"error": str(exc)}, is_error=True)
+
+    filter_cache: Dict[str, tuple[Dict[str, Any], float]] = {}
+
+    @mcp.tool(name="app_phone_detect_filters", meta=APP_ONLY_META)
+    async def app_phone_detect_filters(
+        serial: Optional[str] = None,
+        fresh: bool = False,
+    ) -> types.CallToolResult:
+        cache_key = serial or "_default_"
+        now = time.monotonic()
+        cached = filter_cache.get(cache_key)
+        if not fresh and cached and (now - cached[1]) < 25.0:
+            return _result("ok", {"ok": True, **cached[0]})
+        try:
+            data = await phone.discover_filters(serial=serial)
+            filter_cache[cache_key] = (data, time.monotonic())
+            return _result("ok", {"ok": True, **data})
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc), "filters": []}, is_error=True)
 
     @mcp.tool(
         name="phone_read_context",

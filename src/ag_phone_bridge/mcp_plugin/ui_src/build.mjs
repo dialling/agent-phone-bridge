@@ -792,15 +792,8 @@ const html = `<!doctype html>
         <div id="live-timeline" class="live-tl"></div>
       </div>
 
-      <div class="chip-bar" role="group" aria-label="手机文件分类">
-        <button class="chip active" data-cat="wechat">微信/最新</button>
-        <button class="chip" data-cat="documents">文档</button>
-        <button class="chip" data-cat="bilibili">哔哩哔哩</button>
-        <button class="chip" data-cat="douyin">抖音</button>
-        <button class="chip" data-cat="games">游戏</button>
-        <button class="chip" data-cat="novels">小说</button>
-        <button class="chip" data-cat="media">相册</button>
-        <button class="chip" data-cat="all">全部</button>
+      <div id="phone-chip-bar" class="chip-bar" role="group" aria-label="手机已装软件与目录筛选">
+        <span class="empty-sub">连接并解锁手机后，将自动检测手机内已装软件并生成对应筛选按钮。</span>
       </div>
 
       <div class="toolbar">
@@ -808,7 +801,7 @@ const html = `<!doctype html>
       </div>
 
       <div id="phone-results" class="flat-list">
-        <div class="empty-state"><p class="empty-sub">点上方「看当前手机屏幕」可直接抓取正在查看的微信/小说/视频界面并做中文识别，或点击分类标签按最新时间浏览文件。</p></div>
+        <div class="empty-state"><p class="empty-sub">连上手机后上方会自动生成该手机已装软件的筛选按钮，点击对应软件即可精准查看并拉取该软件的文件。</p></div>
       </div>
     </section>
 

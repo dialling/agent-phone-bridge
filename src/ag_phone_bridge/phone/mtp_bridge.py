@@ -47,57 +47,60 @@ MTP_CATEGORY_FOLDERS: Dict[str, List[str]] = {
     ],
     "documents": [
         "Documents",
-        "Download",
-        "Download/WeiXin",
+        "Download/金山文档",
         "Books",
     ],
     "bilibili": [
+        "Pictures/bili",
+        "DCIM/bili",
         "Movies/bilibili",
         "DCIM/bilibili",
         "Pictures/bilibili",
-        "Download",
         "Android/data/tv.danmaku.bili/download",
     ],
     "douyin": [
-        "DCIM/Camera",
+        "Pictures/douyin",
+        "DCIM/douyin",
         "Movies/Douyin",
         "DCIM/Douyin",
-        "Download",
     ],
     "games": [
+        "DCIM/Sgame",
+        "Pictures/Sgame",
+        "Download/pvzHE",
         "Games",
-        "Pictures/Screenshots",
-        "DCIM/Screenshots",
-        "Movies",
-        "Download",
+        "Pictures/GenshinImpact",
+        "Pictures/StarRail",
     ],
     "novels": [
         "Books",
         "Novel",
         "Legado",
         "Yuedu",
-        "Documents",
-        "Download",
+        "Download/Fanqie",
     ],
     "downloads": [
         "Download",
-        "Documents",
     ],
     "media": [
         "DCIM/Camera",
-        "Pictures/Screenshots",
         "DCIM/Screenshots",
-        "Pictures/WeiXin",
+        "DCIM/ScreenRecorder",
+        "Pictures/Screenshots",
+        "Pictures/ScreenCapture",
         "Movies",
     ],
     "all": [
         "Download/WeiXin",
         "Pictures/WeiXin",
-        "Pictures/Screenshots",
-        "DCIM/Screenshots",
         "Documents",
         "Download",
+        "DCIM/Screenshots",
         "DCIM/Camera",
+        "Pictures/bili",
+        "DCIM/bili",
+        "Pictures/douyin",
+        "DCIM/douyin",
         "Movies",
         "Books",
     ],
@@ -512,8 +515,13 @@ class _LowLevelMTPClient:
             return {"storage_id": storage_id}
         return parse_storage_info_payload(storage_id, data)
 
-    def get_object_handles(self, storage_id: int, parent_handle: int = 0xFFFFFFFF) -> List[int]:
-        code, data, _ = self.transaction(OP_GET_OBJECT_HANDLES, (storage_id, 0x00000000, parent_handle), timeout_ms=10000)
+    def get_object_handles(
+        self,
+        storage_id: int,
+        parent_handle: int = 0xFFFFFFFF,
+        format_code: int = 0x00000000,
+    ) -> List[int]:
+        code, data, _ = self.transaction(OP_GET_OBJECT_HANDLES, (storage_id, format_code, parent_handle), timeout_ms=10000)
         if code != RESP_OK or len(data) < 4:
             return []
         cnt = struct.unpack_from("<I", data, 0)[0]
@@ -529,6 +537,20 @@ class _LowLevelMTPClient:
             return parse_object_info_payload(handle, data)
         except Exception:
             return None
+
+    def list_subdirs(self, storage_id: int, parent_handle: int = 0xFFFFFFFF, parent_path: str = "", limit: int = 350) -> List[MTPObjectInfo]:
+        """List only child directories via ISO 15740 FMT_ASSOCIATION (0x3001) so large Download/Pictures dirs never miss old app folders."""
+        handles = self.get_object_handles(storage_id, parent_handle, format_code=FMT_ASSOCIATION)
+        if not handles:
+            handles = self.get_object_handles(storage_id, parent_handle, format_code=0x00000000)[:limit]
+        items: List[MTPObjectInfo] = []
+        prefix = parent_path.strip("/")
+        for h in handles[:limit]:
+            info = self.get_object_info(h)
+            if info and info.is_dir and info.filename:
+                info.full_path = f"/{prefix}/{info.filename}" if prefix else f"/{info.filename}"
+                items.append(info)
+        return items
 
     def list_children(self, storage_id: int, parent_handle: int = 0xFFFFFFFF, parent_path: str = "", limit: int = 250) -> List[MTPObjectInfo]:
         handles = self.get_object_handles(storage_id, parent_handle)
@@ -553,7 +575,7 @@ class _LowLevelMTPClient:
         cur_handle = 0xFFFFFFFF
         cur_parts: List[str] = []
         for seg in parts:
-            children = self.list_children(storage_id, cur_handle, "/".join(cur_parts), limit=400)
+            children = self.list_subdirs(storage_id, cur_handle, "/".join(cur_parts), limit=400)
             matched = None
             seg_low = seg.lower()
             for ch in children:
@@ -797,6 +819,67 @@ class MTPPhoneBridge:
         async with self._lock:
             return await asyncio.to_thread(self._browse_storage_sync, serial, path, sort_by, limit)
 
+    def _discover_filters_sync(self, serial: Optional[str]) -> Dict[str, Any]:
+        from ag_phone_bridge.phone.app_catalog import build_android_dynamic_filters
+
+        client = self._open_client_sync(serial)
+        with client:
+            client.open_session(1)
+            sids = client.get_storage_ids()
+            if not sids:
+                raise MTPProtocolError("手机尚未开放存储目录：请解锁手机并在系统弹窗点一下「传输文件」后重试（无需开开发者模式）。")
+            sid = sids[0]
+            existing_dirs: List[str] = []
+            installed_pkgs: List[str] = []
+
+            root_children = client.list_subdirs(sid, 0xFFFFFFFF, "/", limit=160)
+            root_dir_map: Dict[str, Tuple[int, str]] = {}
+            for ch in root_children:
+                if not ch.is_dir or ch.filename.startswith("."):
+                    continue
+                rel = ch.full_path.strip("/")
+                existing_dirs.append(rel)
+                root_dir_map[ch.filename.lower()] = (ch.handle, ch.full_path)
+
+            for container in ("download", "pictures", "dcim", "movies", "documents", "tencent", "netease"):
+                hit = root_dir_map.get(container)
+                if not hit:
+                    continue
+                try:
+                    sub_children = client.list_subdirs(sid, hit[0], hit[1], limit=200)
+                    for sc in sub_children:
+                        if not sc.is_dir or sc.filename.startswith("."):
+                            continue
+                        existing_dirs.append(sc.full_path.strip("/"))
+                except Exception:
+                    continue
+
+            # Scan Android/data for real installed app packages (works even without USB debugging!)
+            and_data = client.resolve_dir_handle(sid, "Android/data")
+            if and_data is not None:
+                try:
+                    pkg_children = client.list_subdirs(sid, and_data[0], and_data[1], limit=350)
+                    for pc in pkg_children:
+                        if pc.is_dir and not pc.filename.startswith("."):
+                            installed_pkgs.append(pc.filename)
+                            existing_dirs.append(pc.full_path.strip("/"))
+                except Exception:
+                    pass
+
+            chips = build_android_dynamic_filters(
+                installed_packages=installed_pkgs,
+                existing_dirs=existing_dirs,
+                prefix="",
+            )
+            return {
+                "installed_packages_count": len(installed_pkgs),
+                "filters": [c.to_dict() for c in chips],
+            }
+
+    async def discover_filters(self, *, serial: Optional[str] = None) -> Dict[str, Any]:
+        async with self._lock:
+            return await asyncio.to_thread(self._discover_filters_sync, serial)
+
     def _list_category_files_sync(
         self,
         serial: Optional[str],
@@ -805,6 +888,7 @@ class MTPPhoneBridge:
         max_results: int,
         custom_path: Optional[str],
         extensions: Optional[set[str]],
+        custom_paths: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         client = self._open_client_sync(serial)
         with client:
@@ -813,42 +897,67 @@ class MTPPhoneBridge:
             if not sids:
                 raise MTPProtocolError("手机尚未开放存储目录：请解锁手机并在系统弹窗点一下「传输文件」后重试（无需开开发者模式）。")
             sid = sids[0]
-            roots = [custom_path] if custom_path else MTP_CATEGORY_FOLDERS.get(category.lower(), MTP_CATEGORY_FOLDERS["all"])
+            if custom_paths:
+                roots = [p for p in custom_paths if p]
+                max_depth = 3
+            elif custom_path:
+                roots = [custom_path]
+                max_depth = 3
+            else:
+                roots = MTP_CATEGORY_FOLDERS.get(category.lower(), MTP_CATEGORY_FOLDERS["all"])
+                max_depth = 1 if category.lower() in {"all", "downloads"} else 2
+
             q_low = (query or "").strip().lower()
-            seen: set[int] = set()
+            seen_files: set[int] = set()
+            seen_dirs: set[int] = set()
             results: List[Dict[str, Any]] = []
+            dirs_visited = 0
+            max_dirs_visit = 28
 
             for rpath in roots:
-                if not rpath:
+                if not rpath or dirs_visited >= max_dirs_visit:
                     continue
                 resolved = client.resolve_dir_handle(sid, rpath)
                 if resolved is None:
                     continue
-                dir_handle, norm_path = resolved
-                children = client.list_children(sid, dir_handle, norm_path, limit=180)
-                for ch in children:
-                    if ch.is_dir or ch.handle in seen:
+                queue: List[Tuple[int, str, int]] = [(resolved[0], resolved[1], 0)]
+                while queue and dirs_visited < max_dirs_visit and len(results) < max_results * 3:
+                    dir_handle, norm_path, depth = queue.pop(0)
+                    if dir_handle in seen_dirs:
                         continue
-                    seen.add(ch.handle)
-                    if q_low and q_low not in ch.filename.lower() and q_low not in ch.full_path.lower():
-                        continue
-                    if extensions:
-                        ext = Path(ch.filename).suffix.lower()
-                        if ext not in extensions:
+                    seen_dirs.add(dir_handle)
+                    dirs_visited += 1
+                    children = client.list_children(sid, dir_handle, norm_path, limit=180)
+                    for ch in children:
+                        # Skip hidden dotfiles & cache folders (e.g. .thumbcache_001, .thumbnails, .gs)
+                        if not ch.filename or ch.filename.startswith("."):
                             continue
-                    results.append(
-                        {
-                            "remote_path": f"mtp://{ch.handle}{ch.full_path}",
-                            "name": ch.filename,
-                            "size_bytes": ch.size_bytes,
-                            "modified_hint": ch.modification_date,
-                            "source": "android_mtp",
-                            "category": category,
-                            "metadata": {"handle": ch.handle, "display_path": ch.full_path},
-                        }
-                    )
-                    if len(results) >= max_results * 2:
-                        break
+                        if ch.is_dir:
+                            if depth < max_depth and ch.handle not in seen_dirs:
+                                queue.append((ch.handle, ch.full_path, depth + 1))
+                            continue
+                        if ch.handle in seen_files:
+                            continue
+                        seen_files.add(ch.handle)
+                        if q_low and q_low not in ch.filename.lower() and q_low not in ch.full_path.lower():
+                            continue
+                        if extensions:
+                            ext = Path(ch.filename).suffix.lower()
+                            if ext not in extensions:
+                                continue
+                        results.append(
+                            {
+                                "remote_path": f"mtp://{ch.handle}{ch.full_path}",
+                                "name": ch.filename,
+                                "size_bytes": ch.size_bytes,
+                                "modified_hint": ch.modification_date,
+                                "source": "android_mtp",
+                                "category": category,
+                                "metadata": {"handle": ch.handle, "display_path": ch.full_path},
+                            }
+                        )
+                        if len(results) >= max_results * 3:
+                            break
             results.sort(key=lambda x: x.get("modified_hint") or "", reverse=True)
             return results[:max_results]
 
@@ -861,10 +970,18 @@ class MTPPhoneBridge:
         max_results: int = 40,
         custom_path: Optional[str] = None,
         extensions: Optional[set[str]] = None,
+        custom_paths: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         async with self._lock:
             return await asyncio.to_thread(
-                self._list_category_files_sync, serial, category, query, max_results, custom_path, extensions
+                self._list_category_files_sync,
+                serial,
+                category,
+                query,
+                max_results,
+                custom_path,
+                extensions,
+                custom_paths,
             )
 
     def _pull_file_sync(self, serial: Optional[str], remote_path: str, dest_dir: Path) -> Dict[str, Any]:
