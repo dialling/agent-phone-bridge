@@ -133,3 +133,140 @@ async def test_push_android_bundle_via_adb() -> None:
     push_cmds = [c for c in b.adb_calls if c and c[0] == "push"]
     assert len(push_cmds) == 2
     assert any(c[:3] == ["shell", "am", "start"] for c in b.adb_calls)
+
+
+@pytest.mark.asyncio
+async def test_zero_config_usb_mtp_parsers_and_bridge_integration(tmp_path: Path) -> None:
+    import struct
+    from ag_phone_bridge.phone.usb_bridge import PhoneDeviceInfo
+    from ag_phone_bridge.phone.mtp_bridge import (
+        FMT_ASSOCIATION,
+        MTPDeviceDescriptor,
+        _encode_ptp_string,
+        parse_device_info_payload,
+        parse_object_info_payload,
+        parse_storage_info_payload,
+    )
+
+    # 1. Verify binary MTP DeviceInfo, StorageInfo, and ObjectInfo parsers
+    dev_payload = (
+        struct.pack("<HIH", 100, 6, 100)
+        + _encode_ptp_string("microsoft.com: 1.0; android.com: 1.0;")
+        + struct.pack("<H", 0)
+        + struct.pack("<IHH", 2, 0x1001, 0x1002)  # ops
+        + struct.pack("<I", 0)  # events
+        + struct.pack("<IH", 1, 0x5001)  # props
+        + struct.pack("<I", 0)  # capture_fmts
+        + struct.pack("<I", 0)  # playback_fmts
+        + _encode_ptp_string("Xiaomi")
+        + _encode_ptp_string("REDMI K90 Max")
+        + _encode_ptp_string("1.0")
+        + _encode_ptp_string("SER_MTP_01")
+    )
+    di = parse_device_info_payload(dev_payload)
+    assert di["manufacturer"] == "Xiaomi"
+    assert di["model"] == "REDMI K90 Max"
+    assert 0x5001 in di["properties"]
+
+    sto_payload = (
+        struct.pack("<HHHQQI", 3, 2, 0, 256 * 1024**3, 128 * 1024**3, 9999)
+        + _encode_ptp_string("Internal shared storage")
+        + _encode_ptp_string("")
+    )
+    si = parse_storage_info_payload(0x00010001, sto_payload)
+    assert si["total_gb"] == 256.0
+    assert si["available_gb"] == 128.0
+    assert si["used_percent"] == 50.0
+
+    obj_hdr = bytearray(52)
+    struct.pack_into("<I", obj_hdr, 0, 0x00010001)
+    struct.pack_into("<H", obj_hdr, 4, FMT_ASSOCIATION)
+    struct.pack_into("<I", obj_hdr, 8, 0)
+    struct.pack_into("<I", obj_hdr, 38, 0xFFFFFFFF)
+    oi = parse_object_info_payload(42, bytes(obj_hdr) + _encode_ptp_string("Download") + _encode_ptp_string("") + _encode_ptp_string("20261210T194000"))
+    assert oi.is_dir is True
+    assert oi.filename == "Download"
+    assert oi.modification_date == "2026-12-10 19:40:00"
+
+    # 2. Verify USBPhoneBridge seamlessly dispatches list_files / pull_file / inspect / browse via MTP when connection=='usb_mtp'
+    class _FakeMTPBridge:
+        def is_available(self) -> bool:
+            return True
+
+        async def detect_devices(self):
+            return [
+                MTPDeviceDescriptor(
+                    serial="SER_MTP_01",
+                    usb_serial="SER_MTP_01",
+                    vendor_id=0x2717,
+                    product_id=0xFF40,
+                    manufacturer="Xiaomi",
+                    model="Xiaomi REDMI K90 Max",
+                    device_version="1.0",
+                    friendly_name="REDMI K90 Max",
+                    battery_percent=67,
+                    storage_ids=[0x00010001],
+                    storages=[si],
+                )
+            ]
+
+        async def list_category_files(self, **kwargs):
+            return [
+                {
+                    "remote_path": "mtp://101/Download/WeiXin/spec.pdf",
+                    "name": "spec.pdf",
+                    "size_bytes": 12,
+                    "modified_hint": "2026-12-10 19:40:00",
+                    "source": "android_mtp",
+                    "category": "wechat",
+                    "metadata": {"handle": 101, "display_path": "/Download/WeiXin/spec.pdf"},
+                }
+            ]
+
+        async def pull_file(self, *, serial=None, remote_path: str, dest_dir: Path):
+            dest = dest_dir / "spec.pdf"
+            dest.write_bytes(b"hello_mtp_12")
+            return {
+                "remote_path": remote_path,
+                "local_path": str(dest.resolve()),
+                "size_bytes": 12,
+                "sha256": hashlib.sha256(b"hello_mtp_12").hexdigest(),
+                "pulled_at": "2026-12-10T11:40:00+00:00",
+            }
+
+        async def inspect_system(self, *, serial=None):
+            return {"mode": "usb_mtp_zero_config", "battery": {"level_percent": 67}, "storage": si}
+
+        async def browse_storage(self, **kwargs):
+            return {"path": "/", "count": 1, "entries": [{"name": "Download", "path": "/Download", "is_dir": True, "size_bytes": 0}]}
+
+    ub = USBPhoneBridge()
+    ub.mtp = _FakeMTPBridge()  # type: ignore[assignment]
+
+    async def _fake_detect():
+        return [
+            PhoneDeviceInfo(
+                serial="SER_MTP_01",
+                platform="android",
+                state="ready",
+                model="Xiaomi REDMI K90 Max",
+                os_version="Android · 即插即用(MTP) · 电量 67%",
+                connection="usb_mtp",
+            )
+        ]
+
+    ub.detect_devices = _fake_detect  # type: ignore[method-assign]
+    dev, files = await ub.list_files(category="wechat")
+    assert dev.connection == "usb_mtp"
+    assert len(files) == 1 and files[0].name == "spec.pdf" and files[0].source == "wechat"
+
+    pulled = await ub.pull_file(files[0].remote_path, tmp_path / "inbound")
+    assert Path(pulled.local_path).read_bytes() == b"hello_mtp_12"
+
+    insp = await ub.inspect_device_data()
+    assert insp["battery"]["level_percent"] == 67
+    assert insp["storage"]["total_gb"] == 256.0
+
+    br = await ub.browse_storage()
+    assert br["connection"] == "usb_mtp" and br["entries"][0]["name"] == "Download"
+

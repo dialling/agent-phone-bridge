@@ -217,10 +217,36 @@ async def push_android_bundle_via_adb(
         )
 
     remote_dir = "/sdcard/Download/Antigravity"
-    await bridge._run_adb(["shell", "mkdir", "-p", remote_dir], serial=dev.serial, timeout=6.0)
-
     sc_json = json.dumps(build_android_http_shortcuts_json(base_url, token), ensure_ascii=False, indent=2)
     termux_sh = build_android_termux_helper(base_url, token)
+
+    if dev.connection == "usb_mtp":
+        from ag_phone_bridge.phone.mtp_bridge import MTPProtocolError
+
+        try:
+            r1 = await bridge.mtp.push_file(
+                serial=dev.serial,
+                remote_dir="Download/Antigravity",
+                filename="antigravity-android-shortcuts.json",
+                content=sc_json.encode("utf-8"),
+            )
+            r2 = await bridge.mtp.push_file(
+                serial=dev.serial,
+                remote_dir="Download/Antigravity",
+                filename="ag-android-helper.sh",
+                content=termux_sh.encode("utf-8"),
+            )
+        except MTPProtocolError as exc:
+            raise USBPhoneError(f"经 USB MTP 推送安卓快捷包失败：{exc}") from exc
+        return {
+            "ok": True,
+            "device": dev.to_dict(),
+            "remote_dir": "/Download/Antigravity",
+            "pushed_files": [r1["remote_path"], r2["remote_path"]],
+            "opened_url": "",
+        }
+
+    await bridge._run_adb(["shell", "mkdir", "-p", remote_dir], serial=dev.serial, timeout=6.0)
 
     with tempfile.TemporaryDirectory() as td:
         p_json = Path(td) / "antigravity-android-shortcuts.json"

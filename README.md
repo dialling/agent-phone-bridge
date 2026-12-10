@@ -210,7 +210,7 @@ npm install && npm run build
 
 ## 系统权限边界说明
 
-- **Android（ADB）**：支持 USB 调试授权后的共享存储、App 外部数据目录（微信/文档/B站缓存/抖音/游戏/小说）、屏幕 UI 文字、通知与截屏；系统 `/data/data` 私有加密库仍受 Android 权限保护。
+- **Android（即插即用 USB MTP + 可选 ADB 自动升级）**：无需开启开发者模式或 USB 调试，插上数据线并点一下系统默认弹窗「传输文件」即可通过内置纯 Python USB MTP 1.1 协议直接读取/拉取共享存储（微信下载/图片/文档/截图/相册/小说/电影）、电量与机身存储容量；开启 USB 调试后自动无缝升级至完整 ADB 模式（解锁实时 H.264 视频流、屏幕 UI 抓取、通知、内存进程与 `logcat`）；系统 `/data/data` 私有加密库仍受 Android 权限保护。
 - **iPhone / iPad（usbmux / AFC / HouseArrest）**：支持相册、下载、图书及所有开启 `UIFileSharingEnabled` 的 App 文档容器；未开启文件共享的 App（如 iOS 微信、抖音）可通过「发送文件到 Antigravity」共享表单快捷指令无损发送。
 
 ## 隐私声明

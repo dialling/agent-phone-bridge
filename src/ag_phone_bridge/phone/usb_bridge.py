@@ -16,6 +16,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
+from ag_phone_bridge.phone.mtp_bridge import MTPPhoneBridge, MTPProtocolError
+
+
 class USBPhoneError(RuntimeError):
     pass
 
@@ -215,6 +218,7 @@ class USBPhoneBridge:
             self.adb_path = shutil.which("adb") or "adb"
         self._android_os_cache: Dict[str, str] = {}
         self._ios_info_cache: Dict[str, tuple[PhoneDeviceInfo, float]] = {}
+        self.mtp = MTPPhoneBridge()
 
     async def _adb_host_query(self, service: str, timeout: float = 0.08) -> Optional[str]:
         """Query the local ADB server (127.0.0.1:5037) directly over TCP in <1ms without forking a subprocess."""
@@ -340,7 +344,53 @@ class USBPhoneBridge:
                         hint="请解锁手机并重新插拔 Type-C 数据线。",
                     )
                 )
+        devices = await self._append_mtp_android(devices)
         return await self._append_unenabled_usb_android(devices)
+
+    async def _append_mtp_android(self, existing: List[PhoneDeviceInfo]) -> List[PhoneDeviceInfo]:
+        """Auto-detect zero-config Plug-and-Play Android USB MTP devices (NO Developer Options / NO ADB needed!)."""
+        if type(self)._run_adb is not USBPhoneBridge._run_adb or not self.mtp.is_available():
+            return existing
+        try:
+            mtp_devs = await asyncio.wait_for(self.mtp.detect_devices(), timeout=2.5)
+        except Exception:
+            return existing
+
+        ready_serials = {d.serial for d in existing if d.state == "ready"}
+        out = [d for d in existing if d.state == "ready" or not any(m.serial == d.serial for m in mtp_devs)]
+        seen = set(ready_serials)
+        for m in mtp_devs:
+            if m.serial in seen:
+                continue
+            seen.add(m.serial)
+            batt_tag = f" · 电量 {m.battery_percent}%" if m.battery_percent is not None else ""
+            if m.storage_ids:
+                sto = m.storages[0] if m.storages else {}
+                cap_tag = f" · 剩余 {sto.get('available_gb', '?')}/{sto.get('total_gb', '?')}GB" if sto.get("total_gb") else ""
+                out.append(
+                    PhoneDeviceInfo(
+                        serial=m.serial,
+                        platform="android",
+                        state="ready",
+                        model=m.model,
+                        os_version=f"Android · 即插即用(MTP){batt_tag}{cap_tag}",
+                        connection="usb_mtp",
+                        hint="已免配置即插即用连接（无需开开发者模式/USB 调试）！可直接浏览与拉取微信/文档/相册/截图/下载/小说，并查看存储与电量。",
+                    )
+                )
+            else:
+                out.append(
+                    PhoneDeviceInfo(
+                        serial=m.serial,
+                        platform="android",
+                        state="mtp_locked",
+                        model=m.model,
+                        os_version=f"Android · 免开发者模式{batt_tag}",
+                        connection="usb_mtp",
+                        hint="已通过 USB 自动连上手机（无需开开发者模式或 USB 调试）！只需解锁手机，在系统弹窗点一下「传输文件」即可立刻读取全部文件。",
+                    )
+                )
+        return out
 
     async def _append_unenabled_usb_android(self, existing: List[PhoneDeviceInfo]) -> List[PhoneDeviceInfo]:
         """Detect physically connected Android phones on macOS USB bus whose USB Debugging (ADB) is still OFF."""
@@ -495,25 +545,28 @@ class USBPhoneBridge:
                         pass
         return devices
 
-    async def resolve_device(self, serial: Optional[str] = None) -> PhoneDeviceInfo:
+    async def resolve_device(self, serial: Optional[str] = None, *, allow_mtp_locked: bool = False) -> PhoneDeviceInfo:
         devices = await self.detect_devices()
         if not devices:
             raise USBPhoneError(
                 "未检测到通过 Type-C 连接的手机。请确认：1) 使用支持数据传输的 Type-C 线连接手机与电脑；"
-                "2) 手机已亮屏解锁；3) Android 开启「USB 调试」，iPhone 点击「信任此电脑」。"
+                "2) 手机已亮屏解锁；3) Android 点「传输文件」(即插即用免开发者模式) 或开 USB 调试，iPhone 点「信任此电脑」。"
             )
+        ok_states = {"ready", "mtp_locked"} if allow_mtp_locked else {"ready"}
         if serial:
             for d in devices:
                 if d.serial == serial:
-                    if d.state != "ready":
+                    if d.state not in ok_states:
                         raise USBPhoneError(f"设备 {d.model} ({d.serial}) 未就绪 ({d.state})：{d.hint}")
                     return d
             raise USBPhoneError(f"未找到指定设备 {serial}，当前已连接：{[d.serial for d in devices]}")
 
-        ready = [d for d in devices if d.state == "ready"]
+        ready = [d for d in devices if d.state in ok_states]
         if not ready:
             first = devices[0]
-            raise USBPhoneError(f"检测到设备 {first.model} 但未授权 ({first.state})：{first.hint}")
+            raise USBPhoneError(f"检测到设备 {first.model} ({first.state})：{first.hint}")
+        # Prefer fully ready ADB/MTP over mtp_locked
+        ready.sort(key=lambda d: (0 if d.state == "ready" else 1, 0 if d.connection == "usb" else 1))
         return ready[0]
 
     # ------------------------------------------------------------------
@@ -523,6 +576,22 @@ class USBPhoneBridge:
         dev = await self.resolve_device(serial)
         q = query.strip().lower()
         if dev.platform == "android":
+            if dev.connection == "usb_mtp":
+                try:
+                    root_data = await self.mtp.browse_storage(serial=dev.serial, path="", sort_by="name", limit=80)
+                except MTPProtocolError as exc:
+                    raise USBPhoneError(str(exc)) from exc
+                dirs = [
+                    {"package": e["path"], "name": e["name"], "data_dir": e["path"]}
+                    for e in root_data.get("entries", [])
+                    if e.get("is_dir") and (not q or q in e["name"].lower())
+                ]
+                return {
+                    "device": dev.to_dict(),
+                    "count": len(dirs),
+                    "apps": dirs[:80],
+                    "note": "当前为免开发者模式即插即用（MTP）连接，已列出手机存储顶层目录，点击即可直接浏览内部文件。",
+                }
             rc, out, err = await self._run_adb(["shell", "pm", "list", "packages", "-3"], serial=dev.serial, timeout=10.0)
             if rc != 0:
                 raise USBPhoneError(f"列出 Android 应用失败：{err.decode('utf-8', errors='replace').strip()}")
@@ -561,6 +630,31 @@ class USBPhoneBridge:
         ext_filter = self._normalize_extensions(extensions, norm_cat)
 
         if dev.platform == "android":
+            if dev.connection == "usb_mtp":
+                try:
+                    raw_rows = await self.mtp.list_category_files(
+                        serial=dev.serial,
+                        category=norm_cat,
+                        query=query,
+                        max_results=max_results,
+                        custom_path=custom_path or (package_name if (package_name and package_name.startswith("/")) else None),
+                        extensions=ext_filter,
+                    )
+                except MTPProtocolError as exc:
+                    raise USBPhoneError(str(exc)) from exc
+                entries = [
+                    PhoneFileEntry(
+                        remote_path=r["remote_path"],
+                        name=r["name"],
+                        size_bytes=int(r["size_bytes"]),
+                        modified_hint=str(r.get("modified_hint") or ""),
+                        source=self._infer_source_tag(str((r.get("metadata") or {}).get("display_path") or r["remote_path"])),
+                        category=norm_cat,
+                        metadata=dict(r.get("metadata") or {}),
+                    )
+                    for r in raw_rows
+                ]
+                return dev, entries
             entries = await self._list_android_files(
                 dev.serial,
                 category=norm_cat,
@@ -871,6 +965,10 @@ class USBPhoneBridge:
     ) -> Dict[str, Any]:
         dev = await self.resolve_device(serial)
         if dev.platform == "android":
+            if dev.connection == "usb_mtp":
+                if mode in {"screen", "screenshot"}:
+                    return await self._android_mtp_latest_screenshot_ocr(dev, screenshot_dest=screenshot_dest)
+                raise USBPhoneError("当前为免开发者模式即插即用（MTP）连接，支持浏览/拉取文件、存储电量与最新截屏 OCR；如需实时通知流，可选开启 USB 调试自动升级。")
             if mode == "screen":
                 return await self._android_read_screen_text(dev)
             if mode == "notifications":
@@ -919,6 +1017,54 @@ class USBPhoneBridge:
             "height": cap.get("height"),
             "size_bytes": len(raw),
             "sha256": hashlib.sha256(raw).hexdigest(),
+            "line_count": len(lines),
+            "visible_texts": lines[:250],
+            "ocr_text": str(ocr.get("text") or ""),
+        }
+
+    async def _android_mtp_latest_screenshot_ocr(
+        self,
+        dev: PhoneDeviceInfo,
+        screenshot_dest: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """In zero-config MTP mode, pull the most recent phone screenshot and run offline Apple Vision OCR."""
+        from ag_phone_bridge.phone.ios_screen_ocr import ocr_image_async
+
+        try:
+            shots = await self.mtp.list_category_files(
+                serial=dev.serial,
+                category="media",
+                custom_path="Pictures/Screenshots",
+                max_results=5,
+                extensions={".png", ".jpg", ".jpeg", ".webp"},
+            )
+            if not shots:
+                shots = await self.mtp.list_category_files(
+                    serial=dev.serial,
+                    category="media",
+                    custom_path="DCIM/Screenshots",
+                    max_results=5,
+                    extensions={".png", ".jpg", ".jpeg", ".webp"},
+                )
+        except MTPProtocolError as exc:
+            raise USBPhoneError(str(exc)) from exc
+        if not shots:
+            raise USBPhoneError("免开发者模式（MTP）下未在手机 `Pictures/Screenshots` 找到截屏；在手机随手截一张屏即可立刻自动识别文字。")
+
+        newest = shots[0]
+        out_dir = screenshot_dest.parent if screenshot_dest else (Path.home() / ".cache" / "antigravity-phone-bridge" / "screens")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        pulled = await self.mtp.pull_file(serial=dev.serial, remote_path=newest["remote_path"], dest_dir=out_dir)
+        local_p = Path(pulled["local_path"])
+        ocr = await ocr_image_async(local_p)
+        lines = list(ocr.get("lines") or [])
+        return {
+            "device": dev.to_dict(),
+            "mode": "mtp_latest_screenshot_ocr",
+            "local_path": str(local_p.resolve()),
+            "source_file": newest["name"],
+            "size_bytes": pulled["size_bytes"],
+            "sha256": pulled["sha256"],
             "line_count": len(lines),
             "visible_texts": lines[:250],
             "ocr_text": str(ocr.get("text") or ""),
@@ -1080,6 +1226,20 @@ class USBPhoneBridge:
         dest_path = self._unique_dest_path(dest_dir, fname)
 
         if dev.platform == "android":
+            if dev.connection == "usb_mtp":
+                try:
+                    res = await self.mtp.pull_file(serial=dev.serial, remote_path=remote_path, dest_dir=dest_dir)
+                except MTPProtocolError as exc:
+                    raise USBPhoneError(f"经 USB MTP 拉取文件失败 ({remote_path}): {exc}") from exc
+                return PulledFileResult(
+                    serial=dev.serial,
+                    platform=dev.platform,
+                    remote_path=remote_path,
+                    local_path=res["local_path"],
+                    size_bytes=int(res["size_bytes"]),
+                    sha256=str(res["sha256"]),
+                    pulled_at=str(res["pulled_at"]),
+                )
             rc, _, err = await self._run_adb(["pull", remote_path, str(dest_path)], serial=dev.serial, timeout=120.0)
             if rc != 0 or not dest_path.exists():
                 raise USBPhoneError(f"拉取 Android 文件失败 ({remote_path}): {err.decode('utf-8', errors='replace').strip()}")
@@ -1269,13 +1429,27 @@ class USBPhoneBridge:
         log_filter: str = "",
     ) -> Dict[str, Any]:
         """Read deep system telemetry over USB Type-C: RAM memory, ROM storage, battery, running processes, foreground app, network, logs & crashes."""
-        dev = await self.resolve_device(serial)
+        try:
+            dev = await self.resolve_device(serial, allow_mtp_locked=True)
+        except TypeError:
+            dev = await self.resolve_device(serial)
         default_secs = ["hardware", "memory", "storage", "battery", "processes", "foreground", "network"]
         wanted = {s.strip().lower() for s in (sections or default_secs) if s and s.strip()}
         if "all" in wanted:
             wanted = {"hardware", "memory", "storage", "battery", "processes", "foreground", "network", "logs", "crashes"}
 
         if dev.platform == "android":
+            if dev.connection == "usb_mtp":
+                try:
+                    data = await self.mtp.inspect_system(serial=dev.serial)
+                except MTPProtocolError as exc:
+                    raise USBPhoneError(str(exc)) from exc
+                return {
+                    "device": dev.to_dict(),
+                    "platform": "android",
+                    "collected_at": datetime.now(timezone.utc).isoformat(),
+                    **data,
+                }
             return await self._android_inspect_data(dev, wanted=wanted, log_lines=log_lines, log_filter=log_filter)
         return await self._ios_inspect_data(dev, wanted=wanted, log_lines=log_lines, log_filter=log_filter)
 
@@ -1609,6 +1783,17 @@ class USBPhoneBridge:
         cap = max(1, min(200, int(limit)))
 
         if dev.platform == "android":
+            if dev.connection == "usb_mtp":
+                try:
+                    data = await self.mtp.browse_storage(serial=dev.serial, path=path, sort_by=sort_by, limit=cap)
+                except MTPProtocolError as exc:
+                    raise USBPhoneError(str(exc)) from exc
+                return {
+                    "device": dev.to_dict(),
+                    "platform": "android",
+                    "connection": "usb_mtp",
+                    **data,
+                }
             target = (path or "/sdcard").strip() or "/sdcard"
             q_target = shlex.quote(target)
             # Emit `D|F <size> <mtime> <name>` safely across Android toybox/busybox
