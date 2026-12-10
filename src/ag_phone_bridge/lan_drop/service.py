@@ -1271,6 +1271,7 @@ class LanDropService:
 <body>
 <main>
   <h1>⚡ 局域网快传 · {alias_esc}</h1>
+  <div class="muted">免装 App · 同 Wi-Fi 免流量直传：下方可直接选照片/文件或输文字发给电脑（自动存入沙盘 <code>局域网快传/</code>）；电脑分享的文件也会显示在上方直接下载。</div>
   {share_block}
   <section class="card">
     <h2>发送文件或文本到这台电脑（直达独立沙盘）</h2>
@@ -1282,6 +1283,7 @@ class LanDropService:
   </section>
 </main>
 <script>
+const LD_BASE = location.pathname.replace(/\/landrop\/?$/, '').replace(/\/$/, '');
 async function sendDrop(){{
   const files = document.getElementById('f').files;
   const txt = document.getElementById('t').value.trim();
@@ -1302,7 +1304,7 @@ async function sendDrop(){{
     }}
   }}
   st.textContent = '正在握手准备传输…';
-  const prep = await fetch('/api/localsend/v2/prepare-upload'+q,{{
+  const prep = await fetch(LD_BASE + '/api/localsend/v2/prepare-upload'+q,{{
     method:'POST',headers:{{'Content-Type':'application/json'}},
     body:JSON.stringify({{info:{{alias:'手机浏览器',version:'2.1',deviceModel:navigator.platform||'Browser',deviceType:'web',fingerprint:'web_'+Date.now(),port:0,protocol:'http'}},files:manifest}})
   }});
@@ -1313,7 +1315,7 @@ async function sendDrop(){{
   const ids = Object.keys(pd.files||{{}});
   for(const fid of ids){{
     st.textContent = '传输中 ('+(done+1)+'/'+ids.length+')…';
-    const up = await fetch('/api/localsend/v2/upload?sessionId='+encodeURIComponent(pd.sessionId)+'&fileId='+encodeURIComponent(fid)+'&token='+encodeURIComponent(pd.files[fid]),{{
+    const up = await fetch(LD_BASE + '/api/localsend/v2/upload?sessionId='+encodeURIComponent(pd.sessionId)+'&fileId='+encodeURIComponent(fid)+'&token='+encodeURIComponent(pd.files[fid]),{{
       method:'POST',headers:{{'Content-Type':'application/octet-stream'}},body:map[fid]
     }});
     if(!up.ok){{ st.textContent='上传失败：HTTP '+up.status; return; }}

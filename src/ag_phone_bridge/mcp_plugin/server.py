@@ -2049,7 +2049,9 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         else:
             res.setdefault("gateway_offline", False)
             lan_ip = get_lan_ip()
-            res["http_web_url"] = f"http://{lan_ip}:8787/landrop"
+            http_url = f"http://{lan_ip}:8787/landrop"
+            res["http_web_url"] = http_url
+            res["http_web_qr_svg"] = _get_qr_cached(http_url)
         return _result("ok", res, is_error=res.get("ok") is False)
 
     return mcp

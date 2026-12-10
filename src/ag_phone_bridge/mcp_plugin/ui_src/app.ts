@@ -1393,8 +1393,27 @@ function renderLanDrop() {
     const webUrl = String(st.http_web_url || st.web_url || '');
     const fp = String(st.fingerprint_short || '');
     metaEl.textContent = offline
-      ? '请先在「手机配对」点「一键启动服务」以启用 53317 局域网自动发现与免 App 网页快传。'
-      : `局域网 ${String(st.lan_ip || '')}:${String(st.port || 53317)} · 指纹 ${fp} · 网页快传 ${webUrl}`;
+      ? '请先切到「手机配对」点「一键启动服务」，即可生成扫码快传二维码并自动发现附近设备。'
+      : `本机地址 ${String(st.lan_ip || '')}:${String(st.port || 53317)} · 指纹 ${fp} · 网页快传 ${webUrl}`;
+  }
+  const qrBox = document.getElementById('ld-web-qr');
+  if (qrBox) {
+    const qrSvg = String(st.http_web_qr_svg || '');
+    if (qrSvg && !offline) {
+      qrBox.innerHTML = qrSvg;
+    } else {
+      qrBox.innerHTML = '<span class="ld-sub" style="color:#555;text-align:center">启动服务后生成扫码二维码</span>';
+    }
+  }
+  const shareInfo = (st.share || {}) as Record<string, unknown>;
+  const shareStopBtn = document.getElementById('btn-ld-share-stop') as HTMLButtonElement | null;
+  const shareTitle = document.getElementById('ld-share-title');
+  if (shareStopBtn) shareStopBtn.hidden = !Boolean(shareInfo.active);
+  if (shareTitle) {
+    const cnt = Array.isArray(shareInfo.files) ? shareInfo.files.length : 0;
+    shareTitle.textContent = shareInfo.active
+      ? `正在分享 ${cnt} 个文件（手机扫上方二维码即可直接下载）`
+      : '把电脑文件分享到扫码网页（手机免装 App 直接下载）';
   }
   if (qsBtn) {
     const qs = Boolean(st.quick_save);
@@ -1553,6 +1572,33 @@ function bindUI() {
       const url = String(lanDropState?.http_web_url || lanDropState?.web_url || '');
       if (url) void copyText(url);
     };
+  }
+  const btnLdShareToggle = document.getElementById('btn-ld-share-toggle');
+  if (btnLdShareToggle) {
+    btnLdShareToggle.onclick = () => {
+      const box = document.getElementById('ld-share-box');
+      if (box) box.hidden = !box.hidden;
+    };
+  }
+  const btnLdShareClose = document.getElementById('btn-ld-share-close');
+  if (btnLdShareClose) {
+    btnLdShareClose.onclick = () => {
+      const box = document.getElementById('ld-share-box');
+      if (box) box.hidden = true;
+    };
+  }
+  const btnLdShareGo = document.getElementById('btn-ld-share-go');
+  if (btnLdShareGo) {
+    btnLdShareGo.onclick = () => {
+      const raw = (document.getElementById('ld-share-paths') as HTMLInputElement | null)?.value.trim() || '';
+      const paths = raw ? raw.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean) : [];
+      if (!paths.length) { setFeedback('请粘贴要分享给手机下载的文件路径', 'warn'); return; }
+      void loadLanDropState('share_start', { file_paths: paths });
+    };
+  }
+  const btnLdShareStop = document.getElementById('btn-ld-share-stop');
+  if (btnLdShareStop) {
+    btnLdShareStop.onclick = () => void loadLanDropState('share_stop');
   }
   const btnLdProbe = document.getElementById('btn-ld-probe');
   if (btnLdProbe) {

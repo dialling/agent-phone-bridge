@@ -473,6 +473,42 @@ const html = `<!doctype html>
       background: var(--surface-1);
     }
     .ld-sub { font-size: 11.5px; color: var(--ink-2); word-break: break-all; }
+    .ld-guide {
+      display: grid;
+      grid-template-columns: 108px minmax(0, 1fr);
+      gap: 10px;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-0);
+    }
+    @media (max-width: 420px) {
+      .ld-guide { grid-template-columns: minmax(0, 1fr); }
+    }
+    .ld-qr-box {
+      width: 108px;
+      height: 108px;
+      padding: 5px;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .ld-qr-box svg { width: 100%; height: 100%; display: block; }
+    .ld-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--ink-2);
+      line-height: 1.45;
+    }
+    .ld-steps-title { font-size: 12.5px; font-weight: 600; color: var(--ink-1); }
+    .ld-steps b { color: var(--ink-1); font-weight: 600; }
     .ld-send-box {
       display: flex;
       flex-direction: column;
@@ -812,13 +848,36 @@ const html = `<!doctype html>
           <span id="ld-alias-label">局域网快传</span>
           <span id="ld-status-badge" class="badge" data-tone="neutral">检测中</span>
         </div>
+        <div class="ld-guide">
+          <div id="ld-web-qr" class="ld-qr-box" aria-label="手机扫码免 App 局域网互传二维码">
+            <span class="ld-sub" style="color:#555;text-align:center">扫码直传</span>
+          </div>
+          <div class="ld-steps">
+            <div class="ld-steps-title">怎么用（同一 Wi-Fi 免流量直传）</div>
+            <div><b>1. 手机传电脑（免装 App）</b>：手机相机/微信扫左侧二维码，选照片、文件或输文字即可秒传本机。</div>
+            <div><b>2. 电脑 ↔ 其他设备互传</b>：对方打开「万物协同」或 LocalSend，点下方「扫描附近设备」选中即可互传。</div>
+            <div><b>3. 传完直达 AI</b>：收到的文件自动存在沙盘 <code>局域网快传/</code>，点记录右侧「发给 AI」即可处理。</div>
+          </div>
+        </div>
         <div id="ld-meta-line" class="ld-sub">同 Wi-Fi 免流量极速直传（兼容 LocalSend v2.2 与免 App 浏览器快传）</div>
         <div class="toolbar">
           <button id="btn-ld-scan" class="btn-primary btn-sm">扫描附近设备</button>
           <button id="btn-ld-subnet" class="btn-ghost btn-sm">深度子网扫描</button>
+          <button id="btn-ld-share-toggle" class="btn-ghost btn-sm">分享文件给手机</button>
           <button id="btn-ld-quicksave" class="btn-ghost btn-sm">自动接收：开</button>
           <button id="btn-ld-inbox" class="btn-ghost btn-sm">打开收件箱</button>
-          <button id="btn-ld-copy-web" class="btn-ghost btn-sm">复制网页快传</button>
+          <button id="btn-ld-copy-web" class="btn-ghost btn-sm">复制快传链接</button>
+        </div>
+        <div id="ld-share-box" class="ld-send-box" hidden>
+          <div class="server-head">
+            <span id="ld-share-title">把电脑文件分享到扫码网页（手机免装 App 直接下载）</span>
+            <button id="btn-ld-share-close" class="btn-ghost btn-sm">收起</button>
+          </div>
+          <input id="ld-share-paths" class="search-input" type="text" placeholder="粘贴本机文件或文件夹路径（多个用逗号隔开）" />
+          <div class="row-actions">
+            <button id="btn-ld-share-go" class="btn-primary btn-sm">开启网页下载</button>
+            <button id="btn-ld-share-stop" class="btn-ghost btn-sm" hidden>停止分享</button>
+          </div>
         </div>
         <div class="toolbar">
           <input id="ld-probe-ip" class="search-input" type="text" placeholder="手动添加设备 IP（如 192.168.1.25 或 Tailscale IP）" />
