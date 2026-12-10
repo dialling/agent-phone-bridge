@@ -1283,7 +1283,7 @@ class LanDropService:
   </section>
 </main>
 <script>
-const LD_BASE = location.pathname.replace(/\/landrop\/?$/, '').replace(/\/$/, '');
+const LD_BASE = location.pathname.replace(/\\/landrop\\/?$/, '').replace(/\\/$/, '');
 async function sendDrop(){{
   const files = document.getElementById('f').files;
   const txt = document.getElementById('t').value.trim();
