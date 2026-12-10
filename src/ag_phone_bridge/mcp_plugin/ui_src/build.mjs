@@ -721,6 +721,145 @@ const html = `<!doctype html>
       font-size: 11px;
     }
 
+    /* Persistent AI Command Dock for phone data & LAN Drop files */
+    .ai-dock {
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+      margin-top: 8px;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-1);
+      box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.22);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .ai-dock[hidden] { display: none; }
+    .ai-dock-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-1);
+    }
+    .ai-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+    .ai-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      background: var(--surface-2);
+      color: var(--ink-1);
+      border: 1px solid var(--line);
+      max-width: 220px;
+    }
+    .ai-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ai-pill button {
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 1;
+    }
+    .ai-pill button:hover { color: var(--err); }
+    .ai-quick-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .ai-quick-btn {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      border: 1px solid var(--line);
+      background: var(--surface-0);
+      color: var(--ink-2);
+      cursor: pointer;
+    }
+    .ai-quick-btn:hover { color: var(--ink-1); border-color: var(--line-strong); }
+    .ai-input-row {
+      display: flex;
+      gap: 7px;
+      align-items: flex-end;
+    }
+    .ai-textarea {
+      flex: 1;
+      min-width: 0;
+      resize: vertical;
+      min-height: 44px;
+      max-height: 120px;
+      padding: 7px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-0);
+      color: var(--ink-1);
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .ai-textarea:focus { outline: none; border-color: var(--accent); }
+    .ai-send-col {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .ai-harness-sel {
+      padding: 4px 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-0);
+      color: var(--ink-1);
+      font-size: 11px;
+    }
+    .ai-result-card {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-0);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+    }
+    .ai-result-card[hidden] { display: none; }
+    .ai-result-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ai-result-body {
+      margin: 0;
+      font-size: 11.5px;
+      color: var(--ink-2);
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 160px;
+      overflow-y: auto;
+      line-height: 1.5;
+    }
+    .file-chk {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
@@ -959,6 +1098,41 @@ const html = `<!doctype html>
         <button id="btn-open-sandbox" class="btn-ghost btn-sm">在访达打开</button>
       </div>
       <div id="folders-list" class="flat-list"></div>
+    </section>
+
+    <!-- Persistent AI Instruction Dock: tell AI what to do with collected phone data/files -->
+    <section id="ai-cmd-dock" class="ai-dock">
+      <div class="ai-dock-head">
+        <span>给 AI 下达指令（处理已收集的手机数据）</span>
+        <button id="btn-ai-clear" class="btn-ghost btn-sm" type="button" hidden>清空已选</button>
+      </div>
+      <div id="ai-cmd-pills" class="ai-pills"></div>
+      <div id="ai-quick-prompts" class="ai-quick-row">
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请读取并总结我选中的这些手机文件核心要点，输出清晰的大纲。">总结文件要点</button>
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请分析我手机当前的内存、存储占用和后台进程，找出最占空间或耗电的原因并给出清理建议。">分析内存与存储</button>
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请把这些图片/截屏里的文字和关键信息完整提取整理成结构化 Markdown 文档。">提取文字整理</button>
+        <button class="ai-quick-btn" type="button" data-quick-prompt="请帮我把选中的手机文件按主题分类、重命名并整理输出到沙盘 output/ 目录。">分类整理归档</button>
+      </div>
+      <div class="ai-input-row">
+        <textarea id="ai-cmd-input" class="ai-textarea" rows="2" placeholder="输入指令，让 AI 对上面收集的手机文件/内存/截屏做事情…（⌘↵ 发送）"></textarea>
+        <div class="ai-send-col">
+          <select id="ai-cmd-harness" class="ai-harness-sel" aria-label="选择执行引擎">
+            <option value="antigravity">Antigravity</option>
+            <option value="deepseek-harness">DeepSeek</option>
+            <option value="workbuddy">WorkBuddy</option>
+            <option value="codex">Codex</option>
+            <option value="claude-code">Claude Code</option>
+          </select>
+          <button id="btn-ai-send" class="btn-primary btn-sm" type="button">发送指令</button>
+        </div>
+      </div>
+      <div id="ai-cmd-result" class="ai-result-card" hidden>
+        <div class="ai-result-head">
+          <span id="ai-result-status" class="badge" data-tone="warn">派发中…</span>
+          <button id="btn-ai-result-close" class="btn-ghost btn-sm" type="button">收起</button>
+        </div>
+        <pre id="ai-result-body" class="ai-result-body"></pre>
+      </div>
     </section>
   </main>
 

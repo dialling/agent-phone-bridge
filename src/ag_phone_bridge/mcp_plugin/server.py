@@ -2054,6 +2054,219 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             res["http_web_qr_svg"] = _get_qr_cached(http_url)
         return _result("ok", res, is_error=res.get("ok") is False)
 
+    @mcp.tool(name="app_dispatch_phone_command", meta=APP_ONLY_META)
+    async def app_dispatch_phone_command(
+        instruction: str = "",
+        phone_files: Optional[List[Dict[str, Any]]] = None,
+        local_files: Optional[List[Dict[str, Any]]] = None,
+        telemetry: Optional[Dict[str, Any]] = None,
+        context_text: str = "",
+        context_label: str = "",
+        harness: str = "antigravity",
+        prepare_only: bool = False,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        """Pull selected phone files & collected phone telemetry/context into an isolated sandbox and dispatch the user's instruction to AI."""
+        import httpx
+        from ag_phone_bridge.remote.antigravity_bridge import RemoteAntigravityBridge
+
+        ws = _resolve_workspace(workspace_root)
+        sb = _resolve_sandbox_root(ws, explicit_workspace=workspace_root)
+        mgr = _active_folder_mgr(workspace_root)
+
+        clean_inst = (instruction or "").strip()
+        pfiles = list(phone_files or [])[:12]
+        lfiles = list(local_files or [])[:12]
+        has_tel = isinstance(telemetry, dict) and bool(telemetry)
+        clean_ctx = (context_text or "").strip()
+
+        if not clean_inst and not pfiles and not lfiles and not has_tel and not clean_ctx:
+            return _result("请输入要执行的指令或先勾选要处理的手机数据。", {"ok": False, "error": "指令与数据均为空"}, is_error=True)
+
+        if not clean_inst:
+            clean_inst = "请读取并整理我收集的以下手机数据与文件，总结重点并给出清晰的处理建议。"
+
+        short_title = re.sub(r"\s+", " ", clean_inst)[:24] or "手机数据处理"
+        task_info = mgr.open_task_folder(
+            task_name=short_title,
+            requirement=clean_inst,
+            phone_context=f"来源：万物协同侧边栏指令台（文件 {len(pfiles) + len(lfiles)} 个）",
+        )
+        inbound_dir = Path(task_info.inbound_path)
+        inbound_dir.mkdir(parents=True, exist_ok=True)
+
+        pulled_list: List[Dict[str, Any]] = []
+        pull_errors: List[str] = []
+        for item in pfiles:
+            rpath = str(item.get("remote_path") or "").strip()
+            if not rpath:
+                continue
+            bid = str(item.get("bundle_id") or "").strip() or None
+            try:
+                pulled = await phone.pull_file(remote_path=rpath, dest_dir=inbound_dir, bundle_id=bid)
+                pdict = pulled.to_dict()
+                try:
+                    mgr.record_imported_file(Path(task_info.folder_path), pdict)
+                except Exception:
+                    pass
+                pulled_list.append(pdict)
+            except Exception as exc:
+                pull_errors.append(f"{item.get('name') or rpath}: {exc}")
+
+        snapshot_md_path = ""
+        snapshot_json_path = ""
+        if has_tel or clean_ctx:
+            md_parts: List[str] = [f"# 手机采集数据快照（{context_label or 'Type-C 手机数据'}）", ""]
+            if has_tel and telemetry:
+                json_p = inbound_dir / "phone_telemetry.json"
+                json_p.write_text(json.dumps(telemetry, ensure_ascii=False, indent=2), encoding="utf-8")
+                snapshot_json_path = str(json_p)
+                md_parts.append("## 手机内存、存储、电池与运行状态")
+                md_parts.append("```json")
+                md_parts.append(json.dumps(telemetry, ensure_ascii=False, indent=2)[:8000])
+                md_parts.append("```")
+                md_parts.append("")
+            if clean_ctx:
+                md_parts.append(f"## {context_label or '手机屏幕 / 通知 / 应用内容'}")
+                md_parts.append(clean_ctx[:12000])
+                md_parts.append("")
+            snap_p = inbound_dir / "phone_data_snapshot.md"
+            snap_p.write_text("\n".join(md_parts), encoding="utf-8")
+            snapshot_md_path = str(snap_p)
+
+        prompt_lines: List[str] = [clean_inst, "", "---", "### 已自动采集并落盘到独立沙盘的手机数据："]
+        prompt_lines.append(f"- 独立沙盘任务目录：`{task_info.folder_path}`")
+        for pf in pulled_list:
+            prompt_lines.append(
+                f"- 手机文件：`{pf['local_path']}`（原路径 `{pf['remote_path']}`，{pf['size_bytes']} B，SHA-256 `{str(pf['sha256'])[:16]}`）"
+            )
+        for lf in lfiles:
+            lp = str(lf.get("local_path") or "").strip()
+            if lp:
+                prompt_lines.append(f"- 本地/快传文件：`{lp}`（{lf.get('name') or Path(lp).name}）")
+        if snapshot_md_path:
+            prompt_lines.append(f"- 手机数据快照：`{snapshot_md_path}`")
+        if snapshot_json_path:
+            prompt_lines.append(f"- 系统指标原始 JSON：`{snapshot_json_path}`")
+        if pull_errors:
+            prompt_lines.append(f"- 部分文件拉取跳过：{'; '.join(pull_errors)}")
+        prompt_lines.append("")
+        prompt_lines.append("请直接读取上述沙盘中的文件/数据快照，按要求完成处理并将输出产物写入该沙盘目录的 `output/` 中。")
+        compiled_prompt = "\n".join(prompt_lines)
+
+        if prepare_only:
+            return _result(
+                "已拉取手机数据并准备好指令",
+                {
+                    "ok": True,
+                    "mode": "in_chat",
+                    "compiled_prompt": compiled_prompt,
+                    "task_dir": task_info.folder_path,
+                    "task_rel_path": task_info.rel_path,
+                    "pulled_files": pulled_list,
+                    "pull_errors": pull_errors,
+                },
+            )
+
+        # Standalone left-sidebar mode or explicit external harness: dispatch immediately via gateway or local bridge!
+        chosen_harness = (harness or "antigravity").strip() or "antigravity"
+        tok, _ = _read_pairing_config_fast(ws)
+        dispatched_job: Optional[Dict[str, Any]] = None
+        gw_err = ""
+        try:
+            async with httpx.AsyncClient(timeout=20.0, trust_env=False) as hc:
+                r = await hc.post(
+                    "http://127.0.0.1:8787/api/remote/dispatch",
+                    headers={"X-VH-Token": tok},
+                    json={
+                        "text": compiled_prompt,
+                        "task_name": short_title,
+                        "target_folder": task_info.rel_path,
+                        "harness": chosen_harness,
+                        "source": "sidecar_panel",
+                        "background": True,
+                    },
+                )
+                if r.status_code < 400:
+                    d = r.json()
+                    if d.get("ok") and isinstance(d.get("job"), dict):
+                        dispatched_job = d["job"]
+                    else:
+                        gw_err = str(d.get("spoken_ack") or d.get("detail") or "")
+                else:
+                    gw_err = f"HTTP {r.status_code}"
+        except Exception as exc:
+            gw_err = str(exc)
+
+        if dispatched_job is None:
+            try:
+                br = RemoteAntigravityBridge(workspace_root=ws, sandbox_root=sb)
+                job = await br.dispatch_task(
+                    instruction=compiled_prompt,
+                    source="sidecar_panel",
+                    task_name=short_title,
+                    target_folder=task_info.rel_path,
+                    harness=chosen_harness,
+                    background=False,
+                )
+                dispatched_job = job.to_dict()
+            except Exception as exc:
+                return _result(
+                    f"派发指令失败：{exc}",
+                    {
+                        "ok": False,
+                        "error": f"{exc} ({gw_err})" if gw_err else str(exc),
+                        "task_dir": task_info.folder_path,
+                        "pulled_files": pulled_list,
+                    },
+                    is_error=True,
+                )
+
+        return _result(
+            f"已派发给 {chosen_harness} 执行",
+            {
+                "ok": not bool(dispatched_job.get("error")),
+                "mode": "dispatched",
+                "harness": chosen_harness,
+                "job": dispatched_job,
+                "task_dir": task_info.folder_path,
+                "task_rel_path": task_info.rel_path,
+                "pulled_files": pulled_list,
+                "pull_errors": pull_errors,
+                "error": dispatched_job.get("error") or "",
+            },
+            is_error=bool(dispatched_job.get("error")),
+        )
+
+    @mcp.tool(name="app_poll_phone_command", meta=APP_ONLY_META)
+    async def app_poll_phone_command(
+        job_id: str,
+        workspace_root: Optional[str] = None,
+    ) -> types.CallToolResult:
+        import httpx
+
+        ws = _resolve_workspace(workspace_root)
+        tok, _ = _read_pairing_config_fast(ws)
+        try:
+            async with httpx.AsyncClient(timeout=8.0, trust_env=False) as hc:
+                r = await hc.get(f"http://127.0.0.1:8787/api/remote/jobs/{job_id}", headers={"X-VH-Token": tok})
+                if r.status_code < 400:
+                    data = r.json()
+                    return _result("ok", {"ok": True, "job": data.get("job") or data})
+        except Exception:
+            pass
+        jobs_file = ws / ".harness" / "remote_jobs.json"
+        if jobs_file.exists():
+            try:
+                raw = json.loads(jobs_file.read_text(encoding="utf-8"))
+                items = raw if isinstance(raw, list) else raw.get("jobs", [])
+                for j in items:
+                    if isinstance(j, dict) and j.get("job_id") == job_id:
+                        return _result("ok", {"ok": True, "job": j})
+            except Exception:
+                pass
+        return _result("not found", {"ok": False, "error": "任务未找到"})
+
     return mcp
 
 

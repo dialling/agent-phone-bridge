@@ -162,8 +162,15 @@ let bgRefreshInFlight = false;
 let phoneFiles: PhoneFile[] = [];
 let phoneApps: PhoneApp[] = [];
 let phoneContextText = '';
+let phoneContextLabel = '';
 let lastScreenCapturePath = '';
 let phoneTelemetry: Record<string, unknown> | null = null;
+let selectedPhoneFiles: PhoneFile[] = [];
+let selectedLocalFiles: Array<{ local_path: string; name: string }> = [];
+let attachTelemetry = false;
+let attachContextText = false;
+let aiCmdBusy = false;
+let aiJobPollTimer: number | null = null;
 let liveActive = false;
 let livePollTimer: number | null = null;
 let liveSessionInfo: Record<string, unknown> | null = null;
@@ -208,6 +215,8 @@ function switchTab(tab: 'phone' | 'landrop' | 'pair' | 'tasks') {
   document.querySelectorAll<HTMLElement>('[data-panel]').forEach((pane) => {
     pane.hidden = pane.dataset.panel !== tab;
   });
+  const dock = document.getElementById('ai-cmd-dock') as HTMLElement | null;
+  if (dock) dock.hidden = !(tab === 'phone' || tab === 'landrop');
   if (tab === 'pair') {
     if (pairing) {
       renderPairing();
@@ -778,8 +787,10 @@ function renderAll() {
       .map((f, i) => {
         const extra = f.metadata?.title ? `《${f.metadata.title}》` : '';
         const metaParts = [f.source, f.modified_hint, formatBytes(f.size_bytes)].filter(Boolean).join('  ');
+        const checked = selectedPhoneFiles.some((x) => x.remote_path === f.remote_path);
         return `
       <div class="list-row">
+        <input class="file-chk" type="checkbox" data-chk-idx="${i}" ${checked ? 'checked' : ''} aria-label="选中 ${escapeHtml(f.name)}" />
         <div class="list-main">
           <div class="row-head">
             <span class="row-title">${escapeHtml(extra ? `${extra} ${f.name}` : f.name)}</span>
@@ -787,21 +798,31 @@ function renderAll() {
           <span class="row-sub">${escapeHtml(metaParts)}</span>
         </div>
         <div class="row-actions">
-          <button class="btn-ghost btn-sm" data-pull-idx="${i}" ${canSendMessage ? '' : 'disabled'}>拉取并处理</button>
+          <button class="btn-ghost btn-sm" data-pull-idx="${i}">${checked ? '已选给 AI' : '选给 AI'}</button>
         </div>
       </div>`;
       })
       .join('');
+    resBox.querySelectorAll<HTMLInputElement>('input[data-chk-idx]').forEach((chk) => {
+      chk.onchange = () => {
+        const file = phoneFiles[Number(chk.dataset.chkIdx)];
+        if (!file) return;
+        toggleSelectPhoneFile(file, chk.checked);
+      };
+    });
     resBox.querySelectorAll<HTMLButtonElement>('button[data-pull-idx]').forEach((btn) => {
       btn.onclick = () => {
         const file = phoneFiles[Number(btn.dataset.pullIdx)];
-        if (!file || !canSendMessage) return;
-        const prompt =
-          `请从 Type-C 连接的手机拉取文件 \`${file.remote_path}\`` +
-          (file.bundle_id ? `（bundle_id="${file.bundle_id}"）` : '') +
-          `到独立沙盘任务目录中，并读取整理该文件内容。`;
-        void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
-        setFeedback(`已发送拉取指令：${file.name}`, 'ok');
+        if (!file) return;
+        toggleSelectPhoneFile(file, true);
+        const inp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
+        if (inp) {
+          inp.focus();
+          if (!inp.value.trim()) {
+            inp.placeholder = `告诉 AI 如何处理「${file.name}」（如：总结要点 / 提取表格 / 翻译 / 改写）…`;
+          }
+        }
+        setFeedback(`已选中「${file.name}」，在下方输入指令即可让 AI 处理`, 'ok');
       };
     });
   } else if (phoneTelemetry) {
@@ -836,9 +857,7 @@ function renderAll() {
       })
       .join('');
 
-    const sendTelBtn = canSendMessage
-      ? `<div class="screen-actions"><button id="btn-send-telemetry" class="btn-primary btn-sm">让 Antigravity 分析手机内存与运行数据</button></div>`
-      : '';
+    const sendTelBtn = `<div class="screen-actions"><button id="btn-send-telemetry" class="btn-primary btn-sm">一键让 AI 分析手机内存与存储</button></div>`;
     resBox.innerHTML = `
       ${sendTelBtn}
       <div class="tel-grid">
@@ -865,29 +884,27 @@ function renderAll() {
     const tbtn = document.getElementById('btn-send-telemetry') as HTMLButtonElement | null;
     if (tbtn) {
       tbtn.onclick = () => {
-        const prompt = `请分析我通过 Type-C 连接的手机实时内存、存储、进程与运行状态数据，给出优化或排查建议：\n\n\`\`\`json\n${JSON.stringify(phoneTelemetry, null, 2).slice(0, 3500)}\n\`\`\``;
-        void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
-        setFeedback('已将手机内存与系统数据发给 Antigravity', 'ok');
+        attachTelemetry = true;
+        renderAiDock();
+        void dispatchAiPhoneCommand('请分析我通过 Type-C 采集的手机内存、存储、电池与运行状态数据，指出主要瓶颈并给出具体可执行的优化和清理建议。');
       };
     }
   } else if (phoneContextText) {
-    const sendScreenBtn = canSendMessage
-      ? `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">让 Antigravity 分析此屏幕内容</button></div>`
-      : '';
+    const sendScreenBtn = `<div class="screen-actions"><button id="btn-send-screen" class="btn-primary btn-sm">一键让 AI 分析这些内容</button></div>`;
     resBox.innerHTML = `${sendScreenBtn}<pre class="context-pre">${escapeHtml(phoneContextText)}</pre>`;
     const sbtn = document.getElementById('btn-send-screen') as HTMLButtonElement | null;
     if (sbtn) {
       sbtn.onclick = () => {
-        const imgLine = lastScreenCapturePath ? `\n\n> 手机截屏原图：\`${lastScreenCapturePath}\`（可用 read_file 查看原图）` : '';
-        const prompt = `请根据我当前手机屏幕上的内容帮我整理并提取关键信息：\n\n${phoneContextText.slice(0, 2200)}${imgLine}`;
-        void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
-        setFeedback('已将手机屏幕内容发给 Antigravity', 'ok');
+        attachContextText = true;
+        renderAiDock();
+        void dispatchAiPhoneCommand(`请根据我采集的「${phoneContextLabel || '手机屏幕/通知'}」内容，提取关键信息并给出整理摘要或解答。`);
       };
     }
   } else {
     resBox.innerHTML =
-      '<div class="empty-state"><p class="empty-sub">点上方「看当前手机屏幕」可直接抓取正在查看的微信/小说/视频界面并做中文识别，或点击分类标签按最新时间浏览文件。</p></div>';
+      '<div class="empty-state"><p class="empty-sub">点击上方已装软件按钮查看对应文件，勾选任意文件或点「内存与系统数据 / 截屏+OCR / 通知」，即可在底部直接给 AI 下达指令。</p></div>';
   }
+  renderAiDock();
 
   // Sandbox task folders list
   const folderBox = $<HTMLDivElement>('folders-list');
@@ -1218,13 +1235,19 @@ async function stopPhoneLiveStream(sendToChat = false) {
     renderLiveStage(sc);
     const sess = (sc.session || liveSessionInfo || {}) as Record<string, unknown>;
     setFeedback('实时演示视频已保存', 'ok');
-    if (sendToChat && canSendMessage && sess.video_path && Number(sess.frame_count || 0) > 0) {
-      const prompt =
-        `请直接观看我刚才录制的手机实时连贯演示视频并分析完整操作过程与画面内容：\n` +
-        `- 连贯演示视频：\`${String(sess.video_path)}\`（请用 read_file 直接观看视频）\n` +
-        `- 连续文字时间线：\`${String(sess.timeline_md_path || '')}\``;
-      void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
-      setFeedback('已将连贯演示视频发送给 Antigravity 观看', 'ok');
+    if (sendToChat && sess.video_path && Number(sess.frame_count || 0) > 0) {
+      selectedLocalFiles = [
+        ...selectedLocalFiles.filter((x) => x.local_path !== String(sess.video_path)),
+        { local_path: String(sess.video_path), name: '实时演示视频 live.mp4' },
+      ];
+      if (sess.timeline_md_path) {
+        selectedLocalFiles = [
+          ...selectedLocalFiles.filter((x) => x.local_path !== String(sess.timeline_md_path)),
+          { local_path: String(sess.timeline_md_path), name: '文字时间线 TIMELINE.md' },
+        ];
+      }
+      renderAiDock();
+      void dispatchAiPhoneCommand('请直接观看我刚才录制的手机实时连贯演示视频（请用 read_file 观看 MP4 并结合文字时间线），分析完整操作过程与画面内容。');
     } else if (sendToChat && Number(sess.frame_count || 0) === 0) {
       setFeedback('尚未收到任何画面帧，请先在手机扫码推流或开启 USB 调试', 'warn');
     }
@@ -1488,7 +1511,8 @@ function renderLanDrop() {
         const dir = h.direction === 'send' ? '发出' : '收到';
         const tone = h.direction === 'send' ? 'neutral' : 'ok';
         const sub = `${dir} · ${String(h.peer_alias || h.peer_ip || '')} · ${formatBytes(Number(h.size_bytes || 0))}`;
-        const canSendAi = Boolean(canSendMessage && h.local_path);
+        const hasPath = Boolean(h.local_path);
+        const selLocal = hasPath && selectedLocalFiles.some((x) => x.local_path === String(h.local_path));
         return `<div class="list-row">
           <div class="list-main">
             <div class="row-head">
@@ -1498,7 +1522,7 @@ function renderLanDrop() {
             <span class="row-sub">${escapeHtml(h.is_text && h.text_preview ? String(h.text_preview).slice(0, 80) : sub)}</span>
           </div>
           <div class="row-actions">
-            ${canSendAi ? `<button class="btn-ghost btn-sm" data-ld-ai-idx="${idx}">发给 AI</button>` : ''}
+            ${hasPath ? `<button class="btn-ghost btn-sm" data-ld-ai-idx="${idx}">${selLocal ? '已选给 AI' : '选给 AI'}</button>` : ''}
           </div>
         </div>`;
       })
@@ -1506,14 +1530,229 @@ function renderLanDrop() {
     histBox.querySelectorAll<HTMLButtonElement>('[data-ld-ai-idx]').forEach((b) => {
       b.onclick = () => {
         const item = history[Number(b.dataset.ldAiIdx)];
-        if (!item || !canSendMessage) return;
-        const prompt = item.is_text
-          ? `请查看并处理我通过局域网快传发到电脑的文本（文件：\`${String(item.local_path)}\`）：\n\n${String(item.text_preview || '')}`
-          : `请读取并处理我通过局域网快传收到沙盘的文件：\`${String(item.local_path)}\`（来源：${String(item.peer_alias || '')}，SHA-256: \`${String(item.sha256 || '').slice(0, 16)}\`）。`;
-        void app.sendMessage({ role: 'user', content: [{ type: 'text', text: prompt }] });
-        setFeedback(`已发给 AI：${String(item.file_name || '')}`, 'ok');
+        if (!item || !item.local_path) return;
+        const lp = String(item.local_path);
+        const nm = String(item.file_name || '快传文件');
+        if (!selectedLocalFiles.some((x) => x.local_path === lp)) {
+          selectedLocalFiles.push({ local_path: lp, name: nm });
+        }
+        renderLanDrop();
+        renderAiDock();
+        const inp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
+        if (inp) inp.focus();
+        setFeedback(`已选中快传文件「${nm}」，在下方输入指令即可让 AI 处理`, 'ok');
       };
     });
+  }
+}
+
+function toggleSelectPhoneFile(file: PhoneFile, selected: boolean) {
+  const exists = selectedPhoneFiles.some((x) => x.remote_path === file.remote_path);
+  if (selected && !exists) {
+    selectedPhoneFiles.push(file);
+  } else if (!selected && exists) {
+    selectedPhoneFiles = selectedPhoneFiles.filter((x) => x.remote_path !== file.remote_path);
+  }
+  renderAll();
+}
+
+function renderAiDock() {
+  const pillsBox = document.getElementById('ai-cmd-pills');
+  const clearBtn = document.getElementById('btn-ai-clear') as HTMLButtonElement | null;
+  if (!pillsBox) return;
+
+  const pills: string[] = [];
+  selectedPhoneFiles.forEach((f, idx) => {
+    pills.push(
+      `<span class="ai-pill" title="${escapeHtml(f.remote_path)}"><span>📄 ${escapeHtml(f.name)}</span><button type="button" data-rm-pfile="${idx}" aria-label="移除">×</button></span>`
+    );
+  });
+  selectedLocalFiles.forEach((f, idx) => {
+    pills.push(
+      `<span class="ai-pill" title="${escapeHtml(f.local_path)}"><span>⚡ ${escapeHtml(f.name)}</span><button type="button" data-rm-lfile="${idx}" aria-label="移除">×</button></span>`
+    );
+  });
+  if (attachTelemetry && phoneTelemetry) {
+    pills.push(
+      `<span class="ai-pill"><span>📊 内存与系统数据</span><button type="button" data-rm-snap="telemetry" aria-label="移除">×</button></span>`
+    );
+  }
+  if (attachContextText && phoneContextText) {
+    pills.push(
+      `<span class="ai-pill"><span>📝 ${escapeHtml(phoneContextLabel || '屏幕/通知数据')}</span><button type="button" data-rm-snap="context" aria-label="移除">×</button></span>`
+    );
+  }
+  if (clearBtn) clearBtn.hidden = pills.length === 0;
+
+  if (pills.length === 0) {
+    pillsBox.innerHTML =
+      '<span class="ld-sub">先勾选上方任意手机文件，或点「内存与系统数据 / 截屏+OCR / 通知」，即可直接在这里给 AI 下达指令。</span>';
+  } else {
+    pillsBox.innerHTML = pills.join('');
+    pillsBox.querySelectorAll<HTMLButtonElement>('[data-rm-pfile]').forEach((b) => {
+      b.onclick = () => {
+        selectedPhoneFiles.splice(Number(b.dataset.rmPfile), 1);
+        renderAll();
+      };
+    });
+    pillsBox.querySelectorAll<HTMLButtonElement>('[data-rm-lfile]').forEach((b) => {
+      b.onclick = () => {
+        selectedLocalFiles.splice(Number(b.dataset.rmLfile), 1);
+        renderLanDrop();
+        renderAiDock();
+      };
+    });
+    pillsBox.querySelectorAll<HTMLButtonElement>('[data-rm-snap]').forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.rmSnap === 'telemetry') attachTelemetry = false;
+        if (b.dataset.rmSnap === 'context') attachContextText = false;
+        renderAiDock();
+      };
+    });
+  }
+}
+
+function stopAiJobPoll() {
+  if (aiJobPollTimer !== null) {
+    window.clearInterval(aiJobPollTimer);
+    aiJobPollTimer = null;
+  }
+}
+
+function showAiResult(statusText: string, tone: 'ok' | 'warn' | 'err', bodyText: string) {
+  const card = document.getElementById('ai-cmd-result') as HTMLDivElement | null;
+  const badge = document.getElementById('ai-result-status');
+  const body = document.getElementById('ai-result-body');
+  if (!card || !badge || !body) return;
+  card.hidden = false;
+  badge.textContent = statusText;
+  badge.dataset.tone = tone;
+  body.textContent = bodyText;
+}
+
+async function dispatchAiPhoneCommand(explicitPrompt?: string) {
+  if (aiCmdBusy) return;
+  const inp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
+  const sel = document.getElementById('ai-cmd-harness') as HTMLSelectElement | null;
+  const sendBtn = document.getElementById('btn-ai-send') as HTMLButtonElement | null;
+  const instruction = (explicitPrompt ?? inp?.value ?? '').trim();
+  const harness = sel?.value || 'antigravity';
+
+  const localPayload = [...selectedLocalFiles];
+  if (attachContextText && lastScreenCapturePath && !localPayload.some((x) => x.local_path === lastScreenCapturePath)) {
+    localPayload.push({ local_path: lastScreenCapturePath, name: '手机截屏.png' });
+  }
+
+  const hasData =
+    selectedPhoneFiles.length > 0 ||
+    localPayload.length > 0 ||
+    (attachTelemetry && Boolean(phoneTelemetry)) ||
+    (attachContextText && Boolean(phoneContextText));
+
+  if (!instruction && !hasData) {
+    setFeedback('请先输入指令或勾选要处理的手机数据', 'warn');
+    if (inp) inp.focus();
+    return;
+  }
+
+  aiCmdBusy = true;
+  stopAiJobPoll();
+  if (sendBtn) sendBtn.disabled = true;
+  const prepareInChat = canSendMessage && harness === 'antigravity';
+  setFeedback(selectedPhoneFiles.length ? `正在拉取 ${selectedPhoneFiles.length} 个手机文件并派发给 AI…` : '正在派发指令给 AI…', 'warn');
+  showAiResult('正在处理…', 'warn', selectedPhoneFiles.length ? `正在通过 USB 拉取 ${selectedPhoneFiles.length} 个文件到独立沙盘并启动 ${harness}…` : `正在启动 ${harness} 执行指令…`);
+
+  try {
+    const res = await app.callServerTool({
+      name: 'app_dispatch_phone_command',
+      arguments: {
+        instruction,
+        phone_files: selectedPhoneFiles.map((f) => ({
+          remote_path: f.remote_path,
+          name: f.name,
+          bundle_id: f.bundle_id || '',
+          source: f.source || '',
+        })),
+        local_files: localPayload,
+        telemetry: attachTelemetry && phoneTelemetry ? phoneTelemetry : undefined,
+        context_text: attachContextText ? phoneContextText : '',
+        context_label: phoneContextLabel,
+        harness,
+        prepare_only: prepareInChat,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false) {
+      const errMsg = String(sc.error || '派发指令失败');
+      setFeedback(errMsg, 'err');
+      showAiResult('派发失败', 'err', errMsg);
+      return;
+    }
+
+    if (inp && !explicitPrompt) inp.value = '';
+
+    if (sc.mode === 'in_chat' && canSendMessage && sc.compiled_prompt) {
+      await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: String(sc.compiled_prompt) }],
+      });
+      const pulledCnt = Array.isArray(sc.pulled_files) ? sc.pulled_files.length : 0;
+      setFeedback('已直接送入当前 AI 对话执行', 'ok');
+      showAiResult('已送入当前对话', 'ok', `已自动拉取 ${pulledCnt} 个手机文件到沙盘：\n${String(sc.task_dir || '')}\n并发送指令至当前对话。`);
+      return;
+    }
+
+    const job = (sc.job || {}) as Record<string, unknown>;
+    const jobId = String(job.job_id || '');
+    const pulledCnt = Array.isArray(sc.pulled_files) ? sc.pulled_files.length : 0;
+    setFeedback(`已派发给 ${String(sc.harness || harness)} 执行`, 'ok');
+    showAiResult(
+      `${String(sc.harness || harness)} 执行中`,
+      'warn',
+      `已在左侧对话列表发起任务（${job.status || 'running'}）\n沙盘目录：${String(sc.task_dir || '')}` +
+        (pulledCnt ? `\n已自动拉取 ${pulledCnt} 个手机文件` : '') +
+        (job.reply_text ? `\n\n${String(job.reply_text)}` : '\n正在等待 AI 回复…')
+    );
+
+    if (jobId && String(job.status || '') !== 'done' && String(job.status || '') !== 'error') {
+      let ticks = 0;
+      aiJobPollTimer = window.setInterval(async () => {
+        ticks += 1;
+        if (ticks > 90) {
+          stopAiJobPoll();
+          return;
+        }
+        try {
+          const pr = await app.callServerTool({
+            name: 'app_poll_phone_command',
+            arguments: { job_id: jobId, ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}) },
+          });
+          const psc = (pr.structuredContent || {}) as Record<string, unknown>;
+          const pj = (psc.job || {}) as Record<string, unknown>;
+          const st = String(pj.status || '');
+          const rep = String(pj.reply_text || pj.summary || '');
+          if (st === 'done' || st === 'completed') {
+            stopAiJobPoll();
+            setFeedback('AI 已完成手机数据处理', 'ok');
+            showAiResult('执行完成', 'ok', rep || `已完成！结果保存在沙盘：${String(sc.task_dir || '')}`);
+          } else if (st === 'error' || st === 'failed') {
+            stopAiJobPoll();
+            showAiResult('执行出错', 'err', String(pj.error || rep || '执行失败'));
+          } else if (rep) {
+            showAiResult(`${String(sc.harness || harness)} 执行中`, 'warn', rep);
+          }
+        } catch {
+          // ignore transient poll hiccup
+        }
+      }, 2000);
+    }
+  } catch (err) {
+    setFeedback(`派发异常：${String(err)}`, 'err');
+    showAiResult('派发异常', 'err', String(err));
+  } finally {
+    aiCmdBusy = false;
+    if (sendBtn) sendBtn.disabled = false;
   }
 }
 
@@ -1802,10 +2041,13 @@ function bindUI() {
       const sc = (res.structuredContent || {}) as Record<string, unknown>;
       if (res.isError || sc.ok === false || sc.error) {
         phoneContextText = String(sc.error || '读取系统数据失败');
+        phoneContextLabel = '系统数据';
         setFeedback('读取失败', 'err');
       } else {
         phoneTelemetry = sc;
-        setFeedback('已读取手机实时内存与系统数据', 'ok');
+        attachTelemetry = true;
+        phoneContextLabel = '内存与系统数据';
+        setFeedback('已读取手机实时内存与系统数据（已自动附带到底部 AI 指令台）', 'ok');
       }
       renderAll();
     };
@@ -1844,7 +2086,9 @@ function bindUI() {
       lastScreenCapturePath = String(sc.local_path || '');
       const lines = (sc.visible_texts as string[]) || [];
       phoneContextText = lines.length ? lines.join('\n') : (String(sc.ocr_text || '') || JSON.stringify(sc, null, 2));
-      setFeedback(`已提取 ${lines.length} 行屏幕文字`, 'ok');
+      phoneContextLabel = '截屏+OCR';
+      attachContextText = true;
+      setFeedback(`已提取 ${lines.length} 行屏幕文字（已附带到底部 AI 指令台）`, 'ok');
     }
     renderAll();
   };
@@ -1868,10 +2112,52 @@ function bindUI() {
       phoneContextText = notifs.length
         ? notifs.map((n) => `[${n.package}] ${n.title}: ${n.text}`).join('\n')
         : JSON.stringify(sc, null, 2);
-      setFeedback(`已读取 ${notifs.length} 条通知`, 'ok');
+      phoneContextLabel = '手机通知';
+      attachContextText = true;
+      setFeedback(`已读取 ${notifs.length} 条通知（已附带到底部 AI 指令台）`, 'ok');
     }
     renderAll();
   };
+
+  const btnAiSend = document.getElementById('btn-ai-send') as HTMLButtonElement | null;
+  if (btnAiSend) btnAiSend.onclick = () => void dispatchAiPhoneCommand();
+  const aiInp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
+  if (aiInp) {
+    aiInp.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        void dispatchAiPhoneCommand();
+      }
+    });
+  }
+  const btnAiClear = document.getElementById('btn-ai-clear') as HTMLButtonElement | null;
+  if (btnAiClear) {
+    btnAiClear.onclick = () => {
+      selectedPhoneFiles = [];
+      selectedLocalFiles = [];
+      attachTelemetry = false;
+      attachContextText = false;
+      renderAll();
+      renderLanDrop();
+    };
+  }
+  const btnAiResClose = document.getElementById('btn-ai-result-close') as HTMLButtonElement | null;
+  if (btnAiResClose) {
+    btnAiResClose.onclick = () => {
+      const card = document.getElementById('ai-cmd-result') as HTMLDivElement | null;
+      if (card) card.hidden = true;
+    };
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-quick-prompt]').forEach((btn) => {
+    btn.onclick = () => {
+      const prompt = btn.dataset.quickPrompt || '';
+      if (aiInp) {
+        aiInp.value = prompt;
+        aiInp.focus();
+      }
+    };
+  });
+  renderAiDock();
 }
 
 function renderPaneBindOptions(convs: Array<{ id: string; title: string; folder_name?: string; running?: boolean }>) {

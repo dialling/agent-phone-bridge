@@ -20,6 +20,10 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
     assert "手机配对" in html
     assert "沙盘任务" in html
     assert "息屏不关机" in html
+    assert "ai-cmd-dock" in html
+    assert "ai-cmd-input" in html
+    assert "app_dispatch_phone_command" in html
+    assert "怎么用（同一 Wi-Fi 免流量直传）" in html
     assert "开始说话" not in html  # Module 1 removed as requested
 
     server_params = StdioServerParameters(
@@ -53,6 +57,9 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             assert "sandbox_open_task_folder" in tools
             assert "sandbox_list_task_folders" in tools
             assert "sandbox_finalize_task_folder" in tools
+            assert "app_phone_detect_filters" in tools
+            assert "app_dispatch_phone_command" in tools
+            assert "app_poll_phone_command" in tools
             # Ensure old Mac voice module tools are NOT exposed
             assert "voice_listen" not in tools
             assert "app_mic_start" not in tools
@@ -97,3 +104,27 @@ async def test_mcp_plugin_server_three_tab_ui_pairing_and_no_mic_tools(tmp_path:
             )
             assert created.is_error is not True
             assert Path(created.structured_content["folder_path"]).exists()
+
+            local_sample = tmp_path / "note.txt"
+            local_sample.write_text("sample content", encoding="utf-8")
+            dispatched = await session.call_tool(
+                "app_dispatch_phone_command",
+                {
+                    "instruction": "分析手机内存与存储并总结附带文件",
+                    "local_files": [{"local_path": str(local_sample), "name": "note.txt"}],
+                    "telemetry": {"storage": {"total_gb": 512, "available_gb": 24}, "battery": {"level_percent": 71}},
+                    "context_text": "屏幕文本示例",
+                    "context_label": "内存与系统数据",
+                    "prepare_only": True,
+                    "workspace_root": str(tmp_path),
+                },
+            )
+            assert dispatched.is_error is not True
+            dsc = dispatched.structured_content
+            assert dsc["ok"] is True
+            assert dsc["mode"] == "in_chat"
+            assert "分析手机内存与存储并总结附带文件" in dsc["compiled_prompt"]
+            assert "note.txt" in dsc["compiled_prompt"]
+            tdir = Path(dsc["task_dir"])
+            assert (tdir / "inbound" / "phone_data_snapshot.md").exists()
+            assert (tdir / "inbound" / "phone_telemetry.json").exists()
