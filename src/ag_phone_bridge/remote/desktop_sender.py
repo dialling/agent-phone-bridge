@@ -230,7 +230,7 @@ func findSendNowButton(_ win: AXUIElement, textPrefix: String) -> AXUIElement? {
             let title = getStringAttr(el, kAXTitleAttribute)
             let lbl = desc.isEmpty ? title : desc
             let low = lbl.lowercased()
-            if low.hasPrefix("send now") || low.hasPrefix("立即发送") {
+            if low.hasPrefix("send now") || low.hasPrefix("立即发送") || low.hasPrefix("立刻发送") || low.hasPrefix("马上发送") {
                 fallback = el
                 if !cleanPrefix.isEmpty && lbl.contains(cleanPrefix) {
                     exact = el
@@ -472,9 +472,9 @@ let matchSlice = String(firstLine.prefix(18))
 var hasSendNow = false
 var sendNowTriggered = false
 
-let maxChecks = (sendMode == "immediate") ? 6 : 1
+let maxChecks = (sendMode == "immediate") ? 10 : 2
 for i in 0..<maxChecks {
-    if i > 0 { usleep(45_000) }
+    if i > 0 { usleep(60_000) }
     if let snBtn = findSendNowButton(win, textPrefix: matchSlice) {
         hasSendNow = true
         if sendMode == "immediate" {

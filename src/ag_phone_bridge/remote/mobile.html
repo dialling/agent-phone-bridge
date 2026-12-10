@@ -215,9 +215,15 @@
     .wx-plus-btn.is-open .wx-plus-ico { transform: rotate(45deg); }
     .wx-input { flex: 1; min-width: 0; min-height: 36px; max-height: 112px; height: 36px; resize: none; background: #2c2c2e; color: #f2f2f7; border: 1px solid #363639; border-radius: 6px; padding: 7px 10px; font-family: var(--font-body); font-size: 15px; line-height: 1.4; overflow-y: auto; }
     .wx-input:focus { border-color: #2b9e57; outline: none; }
-    .wx-send-btn { flex-shrink: 0; height: 36px; padding: 0 14px; border-radius: 6px; border: none; background: #07c160; color: #ffffff; font-size: 14px; font-weight: 600; }
+    .wx-send-btn { flex-shrink: 0; height: 36px; padding: 0 13px; border-radius: 6px; border: none; background: #07c160; color: #ffffff; font-size: 13.5px; font-weight: 600; white-space: nowrap; }
     .wx-send-btn:hover:not(:disabled) { background: #09d168; border-color: transparent; }
     .wx-send-btn:active:not(:disabled) { transform: scale(0.95); background: #06ad56; }
+    .wx-send-btn.is-alt { background: #2c2c30; color: #e8ecf4; border: 1px solid #3f4148; padding: 0 10px; font-weight: 500; }
+    .wx-send-btn.is-alt:hover:not(:disabled) { background: #36383e; }
+    .wx-sendmode-seg { display: inline-flex; flex-shrink: 0; padding: 2px; border-radius: 7px; background: #232428; border: 1px solid #34363d; gap: 2px; }
+    .wx-seg-btn { padding: 2px 7px; font-size: 11px; line-height: 1.35; border-radius: 5px; border: none; background: transparent; color: #9aa3b2; white-space: nowrap; }
+    .wx-seg-btn.is-active { background: #343b4a; color: #ffffff; font-weight: 600; }
+    .wx-seg-btn.is-now.is-active { background: #07c160; color: #ffffff; }
     .wx-attach-tray { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; border-top: 1px solid #262626; }
     .wx-status-line { font-size: 11px; color: #8e96a3; min-height: 0; }
     .wx-status-line:empty { display: none; }
@@ -571,8 +577,11 @@
 
         <div class="wx-composer">
           <div class="wx-quickbar">
+            <div class="wx-sendmode-seg" role="group" aria-label="发送方式">
+              <button id="btn-mode-queue" type="button" class="wx-seg-btn is-active" onclick="setWxSendMode('queue')">排队发送</button>
+              <button id="btn-mode-now" type="button" class="wx-seg-btn is-now" onclick="setWxSendMode('immediate')">立刻发送</button>
+            </div>
             <select id="wx-model-sel" class="wx-inline-sel" aria-label="中途切换模型" onchange="onWxModelChange()"></select>
-            <button id="btn-wx-sendmode" type="button" class="wx-pill-btn" onclick="toggleWxSendMode()" title="AI 工作中时选择排队还是立刻插队发送">⏳ 排队发送</button>
             <button id="btn-wx-engine-pill" type="button" class="wx-pill-btn" onclick="openInlineEngineSwitch()">⇄ 切换引擎</button>
             <button id="btn-wx-git" type="button" class="wx-pill-btn" onclick="toggleWxGitPanel()">🌿 Diff / PR</button>
           </div>
@@ -584,6 +593,7 @@
               <svg class="ico wx-plus-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
             </button>
             <textarea id="reply-input" class="wx-input" rows="1" placeholder="发消息…" oninput="autoGrowReplyInput(this)" onkeydown="onReplyKeydown(event)"></textarea>
+            <button id="btn-reply-queue" type="button" class="wx-send-btn is-alt" onclick="sendConvReply('queue')" hidden>排队</button>
             <button id="btn-reply-send" type="button" class="wx-send-btn" onclick="sendConvReply()">发送</button>
           </div>
           <div id="wx-attach-fold" class="fold" aria-hidden="true">
@@ -2007,22 +2017,42 @@
     }
     let wxSendMode = localStorage.getItem('ag_wx_send_mode') || 'queue';
     function syncWxSendModeBtn() {
-      const btn = document.getElementById('btn-wx-sendmode');
-      if (!btn) return;
       const isNow = wxSendMode === 'immediate';
-      btn.textContent = isNow ? '⚡ 立刻发送' : '⏳ 排队发送';
-      btn.classList.toggle('is-active', isNow);
-      const sendBtn = document.getElementById('btn-reply-send');
-      if (sendBtn) {
-        sendBtn.textContent = (activeConvDetail?.running && !isNow) ? '排队' : '发送';
+      const isRunning = Boolean(activeConvDetail?.running);
+      const bq = document.getElementById('btn-mode-queue');
+      const bn = document.getElementById('btn-mode-now');
+      if (bq) bq.classList.toggle('is-active', !isNow);
+      if (bn) bn.classList.toggle('is-active', isNow);
+
+      const altBtn = document.getElementById('btn-reply-queue');
+      const mainBtn = document.getElementById('btn-reply-send');
+      if (altBtn && mainBtn) {
+        if (isRunning) {
+          altBtn.hidden = false;
+          if (isNow) {
+            altBtn.textContent = '排队';
+            altBtn.onclick = () => sendConvReply('queue');
+            mainBtn.textContent = '立刻发';
+            mainBtn.onclick = () => sendConvReply('immediate');
+          } else {
+            altBtn.textContent = '立刻发';
+            altBtn.onclick = () => sendConvReply('immediate');
+            mainBtn.textContent = '排队发';
+            mainBtn.onclick = () => sendConvReply('queue');
+          }
+        } else {
+          altBtn.hidden = true;
+          mainBtn.textContent = '发送';
+          mainBtn.onclick = () => sendConvReply();
+        }
       }
     }
-    function toggleWxSendMode() {
-      wxSendMode = wxSendMode === 'immediate' ? 'queue' : 'immediate';
+    function setWxSendMode(mode) {
+      wxSendMode = mode === 'immediate' ? 'immediate' : 'queue';
       try { localStorage.setItem('ag_wx_send_mode', wxSendMode); } catch {}
       syncWxSendModeBtn();
       const st = document.getElementById('reply-status');
-      setStatusMsg(st, wxSendMode === 'immediate' ? '已切为「立刻发送」：工作中也会立刻发进原对话' : '已切为「排队发送」：工作中自动排队，空闲时直接发送');
+      setStatusMsg(st, wxSendMode === 'immediate' ? '已选「立刻发送」：AI 工作中也会立刻插队发送' : '已选「排队发送」：AI 工作中自动排队，空闲时直接发送');
     }
     syncWxSendModeBtn();
 
@@ -2057,8 +2087,9 @@
       }
     }
 
-    async function sendConvReply() {
+    async function sendConvReply(overrideMode) {
       if (!activeConvId) return;
+      const effectiveSendMode = (overrideMode === 'immediate' || overrideMode === 'queue') ? overrideMode : wxSendMode;
       const cid = activeConvId;
       const inp = document.getElementById('reply-input');
       const fileInp = document.getElementById('reply-file-input');
@@ -2098,7 +2129,7 @@
               model: getActiveReplyModel(),
               thinking_effort: document.getElementById('effort-sel').value,
               security_level: document.getElementById('sec-sel').value,
-              send_mode: wxSendMode,
+              send_mode: effectiveSendMode,
             }),
           });
           status = res.status;
@@ -2112,7 +2143,7 @@
           fd.append('model', getActiveReplyModel());
           fd.append('thinking_effort', document.getElementById('effort-sel').value);
           fd.append('security_level', document.getElementById('sec-sel').value);
-          fd.append('send_mode', wxSendMode);
+          fd.append('send_mode', effectiveSendMode);
           for (let i = 0; i < files.length; i++) {
             const item = doCompress ? await compressImageFile(files[i]) : { blob: files[i], name: files[i].name, origSize: files[i].size, newSize: files[i].size };
             fd.append('files', item.blob, item.name);

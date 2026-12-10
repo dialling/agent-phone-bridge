@@ -2057,7 +2057,10 @@ class RemoteAntigravityBridge:
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
             was_running = prev.antigravity_run_state == "RUN_STATE_RUNNING"
-            prev.pending_queue.append(q_item)
+            if (send_mode or "").strip().lower() == "immediate":
+                prev.pending_queue.insert(0, q_item)
+            else:
+                prev.pending_queue.append(q_item)
             self._save_jobs()
             _asyncio.create_task(self._drain_job_queue(prev.job_id))
             return {
