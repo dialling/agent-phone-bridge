@@ -293,10 +293,13 @@ async def test_gateway_cast_fallback_and_wireless_adb_pair(tmp_path: Path) -> No
         sid = d["session"]["session_id"]
         ckey = d["session"]["cast_key"]
 
-        # GET /cast returns the mobile caster page
+        # GET /cast returns the mobile caster page with instruction controls
         r_cast = client.get(f"/cast?session={sid}&key={ckey}")
         assert r_cast.status_code == 200
         assert "手机实时画面推流" in r_cast.text
+        assert "cast-cmd-input" in r_cast.text
+        assert "btn-cmd-frame" in r_cast.text
+        assert "token=" in d["cast_url"]
 
         # POST /api/usb/stream/frame with cast_key ingests frame cleanly
         jbuf = io.BytesIO()
@@ -308,15 +311,68 @@ async def test_gateway_cast_fallback_and_wireless_adb_pair(tmp_path: Path) -> No
         )
         assert r_frame.status_code == 200 and r_frame.json()["seq"] == 1
 
+        # Calling start again from desktop while phone is casting MUST reuse the active session (not destroy it!)
+        r_reuse = client.post(
+            "/api/usb/stream",
+            headers={"X-VH-Token": tok},
+            json={"action": "start", "mode": "auto", "include_preview": True},
+        )
+        assert r_reuse.status_code == 200
+        assert r_reuse.json()["reused"] is True
+        assert r_reuse.json()["session"]["session_id"] == sid
+        assert r_reuse.json()["session"]["frame_count"] == 1
+
+        # Snapshot creates an immutable JPEG while keeping the live stream running
+        r_snap = client.post(
+            "/api/usb/stream",
+            headers={"X-VH-Token": tok},
+            json={"action": "snapshot"},
+        )
+        assert r_snap.status_code == 200
+        snap_data = r_snap.json()
+        assert snap_data["ok"] is True
+        assert snap_data["active"] is True
+        assert Path(snap_data["snapshot_path"]).exists()
+
+        # POST /api/usb/stream/command dispatches instruction + frame directly to AI
+        captured_cmd: Dict[str, Any] = {}
+
+        async def _fake_reply(conv_id_arg: str, text_arg: str, **kwargs: Any) -> Dict[str, Any]:
+            captured_cmd["conv_id"] = conv_id_arg
+            captured_cmd["text"] = text_arg
+            captured_cmd["files"] = kwargs.get("uploaded_files") or []
+            return {"ok": True, "delivery_mode": "desktop_direct", "conversation_id": conv_id_arg}
+
+        bridge.reply_to_conversation = _fake_reply  # type: ignore[method-assign]
+        r_cmd = client.post(
+            f"/api/usb/stream/command?session_id={sid}&key={ckey}",
+            json={"instruction": "帮我看看画面里的报错", "mode": "frame", "conv_id": "conv_live_1"},
+        )
+        assert r_cmd.status_code == 200
+        cmd_d = r_cmd.json()
+        assert cmd_d["ok"] is True
+        assert cmd_d["conversation_id"] == "conv_live_1"
+        assert Path(cmd_d["snapshot_path"]).exists()
+        assert "帮我看看画面里的报错" in captured_cmd["text"]
+        assert len(captured_cmd["files"]) == 1
+
         r_st = client.post(
             "/api/usb/stream",
             headers={"X-VH-Token": tok},
             json={"action": "status", "include_preview": True},
         )
         assert r_st.status_code == 200
+        assert r_st.json()["active"] is True
         assert r_st.json()["preview_data_uri"].startswith("data:image/jpeg;base64,")
         assert r_st.json()["session"]["frame_count"] == 1
 
         r_stop = client.post("/api/usb/stream", headers={"X-VH-Token": tok}, json={"action": "stop"})
-        assert r_stop.status_code == 200
+        assert r_stop.status_code == 200 and r_stop.json()["active"] is False
         assert r_stop.json()["session"]["status"] == "stopped"
+
+    # Verify desktop panel.html has auto-sync live watcher + inline command bar
+    panel_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/mcp_plugin/panel.html").read_text(encoding="utf-8")
+    assert "live-cmd-input" in panel_html
+    assert "btn-live-snap" in panel_html
+    assert "btn-live-cmd-go" in panel_html
+    assert "已自动同步手机实时画面" in panel_html

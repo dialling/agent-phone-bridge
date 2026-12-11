@@ -532,7 +532,91 @@ class PhoneLiveStreamManager:
                     self._ocr_queue.put_nowait(ev)
                 except asyncio.QueueFull:
                     pass
+        ev["session_id"] = sess.session_id
+        ev["latest_frame_path"] = sess.latest_frame_path
+        ev["frame_count"] = sess.frame_count
+        ev["keyframe_count"] = sess.keyframe_count
         return ev
+
+    async def snapshot_latest_frame(
+        self,
+        session_id: Optional[str] = None,
+        *,
+        raw_bytes: Optional[bytes] = None,
+    ) -> Dict[str, Any]:
+        """Save an immutable JPEG snapshot of the current live stream frame so AI can inspect it while streaming continues."""
+        sess = self._sessions.get(session_id) if session_id else self.active_session
+        snap_bytes: bytes = b""
+        if raw_bytes:
+            # Also feed into active web_cast session if none exists or active, so desktop & timeline stay in sync
+            if sess is None or (sess.source == "web_cast" and sess.status in {"starting", "streaming"} and self._web_recorder is not None):
+                try:
+                    await self.ingest_frame_bytes(raw_bytes, session_id=sess.session_id if sess else None)
+                    sess = self.active_session
+                except Exception:
+                    pass
+            snap_bytes = raw_bytes
+
+        if not snap_bytes:
+            if sess is None:
+                raise USBPhoneError("当前没有正在同步的手机画面，请先在手机开启共享屏幕或镜头演示。")
+            lp = Path(sess.latest_frame_path) if sess.latest_frame_path else None
+            if lp is not None and lp.exists() and lp.stat().st_size > 0:
+                snap_bytes = lp.read_bytes()
+            elif sess.timeline:
+                for item in reversed(sess.timeline):
+                    kp = Path(str(item.get("keyframe_path") or ""))
+                    if kp.exists() and kp.stat().st_size > 0:
+                        snap_bytes = kp.read_bytes()
+                        break
+        if not snap_bytes:
+            raise USBPhoneError("尚未收到手机画面帧，请确认手机已开始共享屏幕或打开摄像头。")
+
+        snap_dir = (Path(sess.session_dir) / "snapshots") if sess is not None else (self.base_dir / "snapshots")
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+        snap_path = (snap_dir / f"snap_{ts_tag}_{secrets.token_hex(2)}.jpg").resolve()
+        # Normalize to JPEG if needed
+        try:
+            from PIL import Image
+
+            img = Image.open(io.BytesIO(snap_bytes))
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=86, optimize=True)
+            snap_bytes = buf.getvalue()
+        except Exception:
+            pass
+        snap_path.write_bytes(snap_bytes)
+
+        recent_ocr: List[str] = []
+        if sess is not None and sess.timeline:
+            for item in sess.timeline[-4:]:
+                for ln in (item.get("new_lines") or [])[:8]:
+                    s_ln = str(ln).strip()
+                    if s_ln and s_ln not in recent_ocr:
+                        recent_ocr.append(s_ln)
+                if not recent_ocr and item.get("full_text"):
+                    for ln in str(item["full_text"]).splitlines()[:10]:
+                        s_ln = ln.strip()
+                        if s_ln and s_ln not in recent_ocr:
+                            recent_ocr.append(s_ln)
+
+        return {
+            "ok": True,
+            "session_id": sess.session_id if sess else "",
+            "snapshot_path": str(snap_path),
+            "snapshot_name": snap_path.name,
+            "snapshot_bytes": snap_bytes,
+            "size_bytes": len(snap_bytes),
+            "frame_count": sess.frame_count if sess else 1,
+            "keyframe_count": sess.keyframe_count if sess else 1,
+            "video_path": sess.video_path if sess else "",
+            "timeline_md_path": sess.timeline_md_path if sess else "",
+            "recent_ocr_lines": recent_ocr[:24],
+            "active": bool(sess and sess.status in {"starting", "streaming"}),
+        }
 
     async def ingest_video_file(
         self,

@@ -1214,6 +1214,8 @@ async function refreshDashboard(silent = false) {
 let lastCastUrl = '';
 let lastCastQrSvg = '';
 let lastUsbHint = '';
+let liveWatchTimer: number | null = null;
+let lastAutoSyncedSessionId = '';
 
 function renderLiveStage(data: Record<string, unknown>) {
   const stage = document.getElementById('live-stage') as HTMLDivElement | null;
@@ -1350,6 +1352,94 @@ function startLivePollLoop() {
       busy = false;
     }
   }, 220);
+}
+
+async function syncIncomingLiveStream(autoSwitchTab = false) {
+  if (!mcpConnected || liveActive) return;
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_stream_action',
+      arguments: {
+        action: 'status',
+        include_preview: true,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    const sess = (sc.session || null) as Record<string, unknown> | null;
+    if (!sess) return;
+    const sid = String(sess.session_id || '');
+    const frameCount = Number(sess.frame_count || 0);
+    const isActive = Boolean(sc.active);
+    if (isActive || (frameCount > 0 && sid && sid !== lastAutoSyncedSessionId)) {
+      const isNewIncoming = Boolean(sid && sid !== lastAutoSyncedSessionId);
+      renderLiveStage(sc);
+      if (isActive) startLivePollLoop();
+      if (frameCount > 0 && isNewIncoming) {
+        lastAutoSyncedSessionId = sid;
+        if (autoSwitchTab && activeTab !== 'phone') {
+          switchTab('phone');
+        }
+        setFeedback('已自动同步手机实时画面，可在画面下方直接输入指令给 AI', 'ok');
+      }
+    }
+  } catch {
+    // ignore transient poll error
+  }
+}
+
+function startLiveWatchLoop() {
+  if (liveWatchTimer !== null) return;
+  void syncIncomingLiveStream(true);
+  liveWatchTimer = window.setInterval(() => {
+    if (!liveActive) {
+      void syncIncomingLiveStream(true);
+    }
+  }, 1600);
+}
+
+async function sendLiveFrameCommand(customInstruction?: string) {
+  const liveInp = document.getElementById('live-cmd-input') as HTMLInputElement | null;
+  const dockInp = document.getElementById('ai-cmd-input') as HTMLTextAreaElement | null;
+  const typed = (customInstruction ?? liveInp?.value ?? dockInp?.value ?? '').trim();
+  const prompt =
+    typed ||
+    '请直接查看我刚刚从手机实时投屏/镜头画面抓取的当前画面，识别画面里的关键内容并帮我解答或处理。';
+  setFeedback('正在抓取当前手机画面帧并发送给 AI…', 'warn');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_stream_action',
+      arguments: {
+        action: 'snapshot',
+        include_preview: false,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false || !sc.snapshot_path) {
+      setFeedback(String(sc.error || '当前还没有同步到手机画面，请先在手机开启共享屏幕或镜头演示'), 'err');
+      return;
+    }
+    const snapPath = String(sc.snapshot_path);
+    const snapName = String(sc.snapshot_name || '手机实时画面.jpg');
+    selectedLocalFiles = [
+      ...selectedLocalFiles.filter((x) => x.local_path !== snapPath),
+      { local_path: snapPath, name: `📸 ${snapName}` },
+    ];
+    if (sc.timeline_md_path) {
+      const tlPath = String(sc.timeline_md_path);
+      selectedLocalFiles = [
+        ...selectedLocalFiles.filter((x) => x.local_path !== tlPath),
+        { local_path: tlPath, name: '文字时间线 TIMELINE.md' },
+      ];
+    }
+    renderAiDock();
+    if (liveInp) liveInp.value = '';
+    await dispatchAiPhoneCommand(prompt);
+    setFeedback('已将当前手机画面与指令发送给 AI（画面同步继续中）', 'ok');
+  } catch (err) {
+    setFeedback(`发送画面指令失败：${String(err)}`, 'err');
+  }
 }
 
 async function startPhoneLiveStream(mode: 'auto' | 'usb' | 'web_cast' = 'auto') {
@@ -1520,11 +1610,19 @@ async function stopPhoneLiveStream(sendToChat = false) {
     renderLiveStage(sc);
     const sess = (sc.session || liveSessionInfo || {}) as Record<string, unknown>;
     setFeedback('实时演示视频已保存', 'ok');
-    if (sendToChat && sess.video_path && Number(sess.frame_count || 0) > 0) {
-      selectedLocalFiles = [
-        ...selectedLocalFiles.filter((x) => x.local_path !== String(sess.video_path)),
-        { local_path: String(sess.video_path), name: '实时演示视频 live.mp4' },
-      ];
+    if (sendToChat && Number(sess.frame_count || 0) > 0) {
+      if (sess.video_path) {
+        selectedLocalFiles = [
+          ...selectedLocalFiles.filter((x) => x.local_path !== String(sess.video_path)),
+          { local_path: String(sess.video_path), name: '实时演示视频 live.mp4' },
+        ];
+      }
+      if (sess.latest_frame_path) {
+        selectedLocalFiles = [
+          ...selectedLocalFiles.filter((x) => x.local_path !== String(sess.latest_frame_path)),
+          { local_path: String(sess.latest_frame_path), name: '最新定格画面 latest.jpg' },
+        ];
+      }
       if (sess.timeline_md_path) {
         selectedLocalFiles = [
           ...selectedLocalFiles.filter((x) => x.local_path !== String(sess.timeline_md_path)),
@@ -1532,9 +1630,15 @@ async function stopPhoneLiveStream(sendToChat = false) {
         ];
       }
       renderAiDock();
-      void dispatchAiPhoneCommand('请直接观看我刚才录制的手机实时连贯演示视频（请用 read_file 观看 MP4 并结合文字时间线），分析完整操作过程与画面内容。');
+      const liveInp = document.getElementById('live-cmd-input') as HTMLInputElement | null;
+      const customCmd = (liveInp?.value || '').trim();
+      if (liveInp) liveInp.value = '';
+      void dispatchAiPhoneCommand(
+        customCmd ||
+          '请直接观看我刚才录制的手机实时连贯演示视频（请用 read_file 观看 MP4 或定格画面并结合文字时间线），分析完整操作过程与画面内容。'
+      );
     } else if (sendToChat && Number(sess.frame_count || 0) === 0) {
-      setFeedback('尚未收到任何画面帧，请先在手机扫码推流或开启 USB 调试', 'warn');
+      setFeedback('尚未收到任何画面帧，请先在手机扫码推流或开启无线/USB 调试', 'warn');
     }
   } catch (err) {
     setFeedback(`停止失败：${String(err)}`, 'err');
@@ -2590,6 +2694,29 @@ function bindUI() {
   if (btnLiveStop) btnLiveStop.onclick = () => void stopPhoneLiveStream(false);
   const btnLiveSend = document.getElementById('btn-live-send') as HTMLButtonElement | null;
   if (btnLiveSend) btnLiveSend.onclick = () => void stopPhoneLiveStream(true);
+  const btnLiveSnap = document.getElementById('btn-live-snap') as HTMLButtonElement | null;
+  if (btnLiveSnap) btnLiveSnap.onclick = () => void sendLiveFrameCommand();
+  const btnLiveCmdGo = document.getElementById('btn-live-cmd-go') as HTMLButtonElement | null;
+  if (btnLiveCmdGo) btnLiveCmdGo.onclick = () => void sendLiveFrameCommand();
+  const liveCmdInp = document.getElementById('live-cmd-input') as HTMLInputElement | null;
+  if (liveCmdInp) {
+    liveCmdInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        void sendLiveFrameCommand();
+      }
+    });
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-live-q]').forEach((b) => {
+    b.onclick = () => {
+      const q = b.dataset.liveQ || '';
+      if (liveCmdInp) {
+        liveCmdInp.value = q;
+        liveCmdInp.focus();
+      }
+      void sendLiveFrameCommand(q);
+    };
+  });
   const btnAdbWifiGo = document.getElementById('btn-adb-wifi-go') as HTMLButtonElement | null;
   if (btnAdbWifiGo) btnAdbWifiGo.onclick = () => void connectWirelessAdb();
 
@@ -2955,6 +3082,7 @@ async function init() {
   if (canSendMessage) {
     startPaneReplyBridge();
   }
+  startLiveWatchLoop();
   const readyDev = (state.devices || []).find((d) => d.state === 'ready');
   if (readyDev && readyDev.serial !== phoneFiltersSerial) {
     void loadPhoneFilters(readyDev.serial, false);

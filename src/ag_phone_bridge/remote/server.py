@@ -1450,7 +1450,8 @@ def create_remote_app(
         cfg = remote_bridge.get_server_config()
         lan_base = f"http://{get_lan_ip()}:8787"
         active_base = str(cfg.get("active_base_url") or lan_base).rstrip("/")
-        qs = f"?session={urllib.parse.quote(sid)}&key={urllib.parse.quote(ckey)}"
+        tok_q = f"&token={urllib.parse.quote(remote_bridge.pairing_token)}" if remote_bridge.pairing_token else ""
+        qs = f"?session={urllib.parse.quote(sid)}&key={urllib.parse.quote(ckey)}{tok_q}"
         cast_url = f"{active_base}/cast{qs}"
         lan_cast_url = f"{lan_base}/cast{qs}"
         qr_svg = ""
@@ -1498,15 +1499,32 @@ def create_remote_app(
                     pair_addr=str(body.get("pair_addr") or ""),
                     pair_code=str(body.get("pair_code") or ""),
                 )
+            if action == "snapshot":
+                snap = await smgr.snapshot_latest_frame(session_id=body.get("session_id"))
+                snap.pop("snapshot_bytes", None)
+                return snap
             if action == "start":
                 mode = str(body.get("mode") or "auto").strip().lower()
                 fps = float(body.get("fps") or 10.0)
                 max_width = int(body.get("max_width") or 720)
                 record_video = bool(body.get("record_video", True))
                 ocr_timeline = bool(body.get("ocr_timeline", True))
+                restart = bool(body.get("restart", False))
                 fallback_to_web_cast = False
                 usb_hint = ""
-                if mode == "web_cast":
+                reused = False
+                existing = smgr.active_session
+                if (
+                    not restart
+                    and mode != "usb"
+                    and existing is not None
+                    and existing.status in {"starting", "streaming"}
+                    and (existing.source == "web_cast" or existing.frame_count > 0)
+                ):
+                    # Preserve an active phone-initiated `/cast` or live session instead of destroying it!
+                    sess = existing
+                    reused = True
+                elif mode == "web_cast":
                     sess = await smgr.start_web_cast_session(
                         fps=min(12.0, fps),
                         max_width=max_width,
@@ -1538,6 +1556,7 @@ def create_remote_app(
                 st = smgr.get_status(sess.session_id, include_preview_b64=include_preview, max_timeline=16)
                 return {
                     "ok": True,
+                    "reused": reused,
                     "fallback_to_web_cast": fallback_to_web_cast,
                     "usb_hint": usb_hint,
                     **st,
@@ -1597,6 +1616,131 @@ def create_remote_app(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/usb/stream/command")
+    async def usb_stream_command(
+        request: Request,
+        session_id: Optional[str] = Query(default=None),
+        key: Optional[str] = Query(default=None),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        """Issue an AI instruction directly against the live phone screen/camera frame or full recorded clip."""
+        _require_stream_ingest_auth(session_id, key, token, authorization, x_vh_token)
+        _, smgr = _usb_services()
+
+        ctype = (request.headers.get("content-type") or "").lower()
+        instruction = ""
+        mode = "frame"
+        conv_id = ""
+        send_mode = "auto"
+        raw_frame: Optional[bytes] = None
+        if "application/json" in ctype:
+            body = await request.json()
+            instruction = str(body.get("instruction") or body.get("text") or "").strip()
+            mode = str(body.get("mode") or "frame").strip().lower()
+            conv_id = str(body.get("conv_id") or body.get("conversation_id") or "").strip()
+            send_mode = str(body.get("send_mode") or "auto").strip().lower()
+            session_id = session_id or str(body.get("session_id") or "").strip() or None
+        else:
+            form = await request.form()
+            instruction = str(form.get("instruction") or form.get("text") or "").strip()
+            mode = str(form.get("mode") or "frame").strip().lower()
+            conv_id = str(form.get("conv_id") or form.get("conversation_id") or "").strip()
+            send_mode = str(form.get("send_mode") or "auto").strip().lower()
+            session_id = session_id or str(form.get("session_id") or "").strip() or None
+            up = form.get("frame") or form.get("file")
+            if hasattr(up, "read"):
+                raw_frame = await up.read()
+
+        if mode not in {"frame", "video"}:
+            mode = "frame"
+        if not instruction:
+            instruction = (
+                "请直接观看我刚才通过手机远程投屏/镜头演示录制的完整视频与文字时间线，分析演示内容并按画面需求协助处理。"
+                if mode == "video"
+                else "请直接查看我刚刚从手机远程共享屏幕/镜头画面抓取的当前画面，识别画面里的关键内容并帮我解答或处理。"
+            )
+
+        try:
+            snap_info = await smgr.snapshot_latest_frame(session_id=session_id, raw_bytes=raw_frame)
+            snap_bytes: bytes = snap_info.pop("snapshot_bytes", b"")
+            video_path = str(snap_info.get("video_path") or "")
+            timeline_md_path = str(snap_info.get("timeline_md_path") or "")
+            if mode == "video":
+                stopped = await smgr.stop_stream()
+                if stopped is not None:
+                    video_path = stopped.video_path or video_path
+                    timeline_md_path = stopped.timeline_md_path or timeline_md_path
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        snap_path = str(snap_info.get("snapshot_path") or "")
+        snap_name = str(snap_info.get("snapshot_name") or "phone_live_frame.jpg")
+        ocr_lines = [str(x) for x in (snap_info.get("recent_ocr_lines") or []) if str(x).strip()]
+
+        prompt_parts = [instruction, "", "【手机实时投屏/镜头画面上下文】"]
+        if snap_path:
+            prompt_parts.append(f"- 当前定格画面（请直接用 read_file 查看）：`{snap_path}`")
+        if mode == "video" and video_path and Path(video_path).exists():
+            prompt_parts.append(f"- 完整连贯演示视频（可用 read_file 观看 MP4）：`{video_path}`")
+        if timeline_md_path and Path(timeline_md_path).exists():
+            prompt_parts.append(f"- 画面变化文字时间线：`{timeline_md_path}`")
+        if ocr_lines:
+            prompt_parts.append("- 最近识别到的画面文字：" + " / ".join(ocr_lines[:10]))
+        full_prompt = "\n".join(prompt_parts)
+        staged_files: List[Tuple[str, bytes]] = [(snap_name, snap_bytes)] if snap_bytes else []
+
+        target_conv_id = conv_id
+        if target_conv_id in {"", "__auto__"}:
+            try:
+                convs_res = await remote_bridge.list_conversations(limit=10)
+                convs = convs_res.get("conversations") or []
+                if convs:
+                    # Prefer a running Antigravity conversation, else the most recently updated conversation
+                    running = [c for c in convs if c.get("running")]
+                    chosen = running[0] if running else convs[0]
+                    target_conv_id = str(chosen.get("id") or "")
+            except Exception:
+                target_conv_id = ""
+
+        try:
+            if target_conv_id and target_conv_id != "__new__":
+                res = await remote_bridge.reply_to_conversation(
+                    target_conv_id,
+                    full_prompt,
+                    uploaded_files=staged_files,
+                    send_mode=send_mode,
+                )
+                return {
+                    "ok": True,
+                    "mode": mode,
+                    "conversation_id": target_conv_id,
+                    "snapshot_path": snap_path,
+                    "video_path": video_path,
+                    "timeline_md_path": timeline_md_path,
+                    "delivery_mode": res.get("delivery_mode") or res.get("status") or "sent",
+                    "result": res,
+                }
+            job = await remote_bridge.dispatch_task(
+                instruction=full_prompt,
+                source="mobile_cast",
+                task_name=instruction[:28],
+                uploaded_files=staged_files,
+            )
+            return {
+                "ok": True,
+                "mode": mode,
+                "conversation_id": job.conversation_id or "",
+                "snapshot_path": snap_path,
+                "video_path": video_path,
+                "timeline_md_path": timeline_md_path,
+                "delivery_mode": "new_task",
+                "job": job.to_dict(),
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     @app.get("/cast", response_class=HTMLResponse)
     async def mobile_live_cast_page(
         request: Request,
@@ -1627,24 +1771,34 @@ def create_remote_app(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
-  <title>万物协同 · 手机实时画面推流</title>
+  <title>万物协同 · 手机实时画面推流与指令</title>
   <style>
     :root {{ color-scheme: dark; --bg:#0c0d10; --card:#151820; --line:#262b36; --ink:#f3f5f8; --sub:#9aa3b2; --acc:#4c8dff; --ok:#3fb950; --err:#f85149; }}
     * {{ box-sizing:border-box; }}
     body {{ margin:0; padding:14px; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; background:var(--bg); color:var(--ink); }}
-    .wrap {{ max-width:560px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }}
-    .hdr {{ display:flex; align-items:center; justify-content:space-between; }}
-    h1 {{ margin:0; font-size:17px; }}
-    .pill {{ font-size:12px; padding:3px 9px; border-radius:999px; background:#1c212c; color:var(--sub); }}
+    .wrap {{ max-width:560px; margin:0 auto; display:flex; flex-direction:column; gap:12px; padding-bottom:28px; }}
+    .hdr {{ display:flex; align-items:center; justify-content:space-between; gap:8px; }}
+    .hdr-l {{ display:flex; align-items:center; gap:8px; min-width:0; }}
+    h1 {{ margin:0; font-size:17px; white-space:nowrap; }}
+    h2 {{ margin:0; font-size:14px; font-weight:600; color:var(--ink); }}
+    .back {{ font-size:12.5px; color:var(--sub); text-decoration:none; padding:4px 9px; border-radius:8px; border:1px solid var(--line); background:#181c26; white-space:nowrap; }}
+    .pill {{ font-size:12px; padding:3px 9px; border-radius:999px; background:#1c212c; color:var(--sub); white-space:nowrap; }}
     .pill.live {{ background:rgba(63,185,80,.18); color:var(--ok); }}
     .pill.err {{ background:rgba(248,81,73,.18); color:var(--err); }}
     .card {{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }}
-    video {{ width:100%; max-height:320px; border-radius:10px; background:#050608; object-fit:contain; }}
-    .row {{ display:flex; gap:8px; flex-wrap:wrap; }}
-    button, label.btn {{ flex:1; min-width:110px; padding:11px 12px; border-radius:10px; border:1px solid var(--line); background:#1d222e; color:var(--ink); font-size:13.5px; font-weight:600; text-align:center; cursor:pointer; }}
+    video {{ width:100%; max-height:290px; border-radius:10px; background:#050608; object-fit:contain; }}
+    .row {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
+    button, label.btn {{ flex:1; min-width:104px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#1d222e; color:var(--ink); font-size:13.5px; font-weight:600; text-align:center; cursor:pointer; }}
     button.primary, label.btn.primary {{ background:var(--acc); border-color:var(--acc); color:#fff; }}
+    button.ok-btn {{ background:#1f4d2c; border-color:#2f7a44; color:#eaffef; }}
     button.danger {{ background:#3a1d20; border-color:#6e2d34; color:#ffb4b0; }}
     button:disabled {{ opacity:.45; }}
+    .chips {{ display:flex; gap:6px; flex-wrap:wrap; }}
+    .chip {{ flex:0 0 auto; min-width:0; padding:5px 10px; border-radius:999px; font-size:12px; font-weight:500; background:#1b202b; border:1px solid var(--line); color:#d2d8e4; }}
+    textarea, select {{ width:100%; background:#0f1218; color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:9px 11px; font-size:14px; font-family:inherit; }}
+    textarea {{ resize:vertical; min-height:66px; line-height:1.45; }}
+    .sync-bar {{ font-size:12.5px; padding:8px 10px; border-radius:9px; background:#11151d; border:1px solid var(--line); color:var(--sub); line-height:1.45; }}
+    .sync-bar.ok {{ border-color:rgba(63,185,80,.4); color:#9de8a9; background:rgba(63,185,80,.08); }}
     .hint {{ font-size:12.5px; color:var(--sub); line-height:1.5; margin:0; }}
     input[type=file] {{ display:none; }}
   </style>
@@ -1652,7 +1806,10 @@ def create_remote_app(
 <body>
   <div class="wrap">
     <div class="hdr">
-      <h1>手机实时画面推流</h1>
+      <div class="hdr-l">
+        <a id="back-link" class="back" href="/mobile">← 返回</a>
+        <h1>手机实时投屏与指令</h1>
+      </div>
       <span id="pill" class="pill">就绪</span>
     </div>
     <div class="card">
@@ -1663,28 +1820,77 @@ def create_remote_app(
         <button id="btn-front" type="button">前置镜头</button>
         <button id="btn-stop" class="danger" type="button" hidden>停止推流</button>
       </div>
-      <p id="stat" class="hint">免开发者模式、免 USB 调试：点「共享屏幕」或「镜头演示」即可把连续画面实时同步到电脑「万物协同」侧边栏并生成 MP4 + OCR 时间线。</p>
+      <div id="stat" class="sync-bar">点「共享屏幕」或「镜头演示」后，画面会实时同步到电脑「万物协同」侧栏，并可直接在下方发指令让 AI 看画面处理。</div>
     </div>
+
+    <div class="card">
+      <h2>对当前画面发指令给 AI</h2>
+      <div class="row">
+        <select id="cast-conv-sel" style="flex:2">
+          <option value="__auto__">自动发到当前活跃对话</option>
+          <option value="__new__">＋ 新建对话处理</option>
+        </select>
+        <select id="cast-send-mode" style="flex:1;max-width:130px">
+          <option value="auto">智能发送</option>
+          <option value="immediate">立刻发送</option>
+          <option value="queue">排队发送</option>
+        </select>
+      </div>
+      <div class="chips">
+        <button class="chip" type="button" data-q="请看我当前画面里的内容，直接解释并给出建议。">解释画面</button>
+        <button class="chip" type="button" data-q="请识别我当前画面里的全部文字并整理成清晰要点。">识别文字</button>
+        <button class="chip" type="button" data-q="请排查我画面里出现的报错/问题，直接给出修复方案。">排查报错</button>
+        <button class="chip" type="button" data-q="请按我刚才屏幕演示的步骤和需求，直接在电脑上帮我实现。">按演示实现</button>
+      </div>
+      <textarea id="cast-cmd-input" placeholder="输入你要 AI 对这个画面做的操作（可留空直接点下方按钮）…"></textarea>
+      <div class="row">
+        <button id="btn-cmd-frame" class="ok-btn" type="button">📸 拍当前画面发指令</button>
+        <button id="btn-cmd-video" class="primary" type="button">🎬 停止并发整段视频</button>
+      </div>
+      <p id="cast-cmd-stat" class="hint">推流不断开：点「拍当前画面发指令」可边演示边提问；点「停止并发整段视频」会把整段 MP4 与 OCR 时间线一并交给 AI。</p>
+    </div>
+
     <div class="card">
       <div class="row">
-        <label class="btn primary" for="file-rec">上传手机录屏 / 画面（全手机通用）</label>
+        <label class="btn" for="file-rec">上传手机录屏 / 照片（离线通用）</label>
         <input id="file-rec" type="file" accept="video/*,image/*" />
       </div>
-      <p class="hint">若手机浏览器限制网页录屏，可直接在手机下拉控制中心录一段屏幕视频，点上方按钮选中即可瞬间解析为连贯关键帧与文字时间线。</p>
+      <p class="hint">若浏览器限制后台共享屏幕，可先用手机自带录屏录一段视频，点上方按钮上传后直接用上方指令栏让 AI 分析。</p>
     </div>
   </div>
   <canvas id="cvs" hidden></canvas>
   <script>
-    const PREFIX = {esc_prefix};
-    const SESSION = {esc_sid};
-    const KEY = {esc_key};
-    const TOKEN = {esc_tok};
+    const PATH_PREFIX = location.pathname.replace(/\\/cast\\/?$/, '').replace(/\\/$/, '');
+    const PREFIX = PATH_PREFIX || {esc_prefix};
+    let SESSION = {esc_sid};
+    let KEY = {esc_key};
+    function resolveToken() {{
+      const t = {esc_tok} || new URLSearchParams(location.search).get('token') || '';
+      if (t) return t;
+      try {{
+        const list = JSON.parse(localStorage.getItem('ag_machines_v1') || '[]');
+        const active = localStorage.getItem('ag_active_machine_base') || '';
+        const selfBase = (location.origin + PREFIX).replace(/\\/$/, '');
+        const hit = (Array.isArray(list) ? list : []).find(m => m && m.token && (m.base === active || m.base === selfBase))
+          || (Array.isArray(list) ? list : []).find(m => m && m.token);
+        return (hit && hit.token) ? String(hit.token) : '';
+      }} catch {{ return ''; }}
+    }}
+    const TOKEN = resolveToken();
+    const AUTH_HDR = TOKEN ? {{ 'X-VH-Token': TOKEN }} : {{}};
+    const backLink = document.getElementById('back-link');
+    if (backLink) backLink.href = PREFIX + '/mobile' + (TOKEN ? ('?token=' + encodeURIComponent(TOKEN)) : '');
+
     const vid = document.getElementById('vid');
     const cvs = document.getElementById('cvs');
     const pill = document.getElementById('pill');
     const stat = document.getElementById('stat');
     const btnStop = document.getElementById('btn-stop');
-    let stream = null, timer = null, sending = false, sent = 0;
+    const cmdInput = document.getElementById('cast-cmd-input');
+    const cmdStat = document.getElementById('cast-cmd-stat');
+    const convSel = document.getElementById('cast-conv-sel');
+    const sendModeSel = document.getElementById('cast-send-mode');
+    let stream = null, timer = null, sending = false, sent = 0, lastKf = 0;
 
     function qs() {{
       const p = new URLSearchParams();
@@ -1697,6 +1903,24 @@ def create_remote_app(
       pill.textContent = text;
       pill.className = 'pill' + (cls ? (' ' + cls) : '');
     }}
+    async function loadConvs() {{
+      if (!TOKEN) return;
+      try {{
+        const r = await fetch(PREFIX + '/api/remote/conversations?limit=15', {{ headers: AUTH_HDR }});
+        if (!r.ok) return;
+        const d = await r.json();
+        const list = Array.isArray(d.conversations) ? d.conversations : [];
+        if (!list.length) return;
+        const opts = [
+          `<option value="__auto__">当前活跃对话：${{(list[0].title || '最近对话').slice(0, 26)}}</option>`,
+          ...list.slice(0, 12).map(c => `<option value="${{c.id}}">${{c.running ? '● ' : ''}}${{(c.title || c.id).slice(0, 32)}}</option>`),
+          '<option value="__new__">＋ 新建对话处理</option>'
+        ];
+        convSel.innerHTML = opts.join('');
+      }} catch {{}}
+    }}
+    void loadConvs();
+
     function stopCast() {{
       if (timer) {{ clearInterval(timer); timer = null; }}
       if (stream) {{ stream.getTracks().forEach(t => t.stop()); stream = null; }}
@@ -1704,10 +1928,19 @@ def create_remote_app(
       btnStop.hidden = true;
       setState('已停止', '');
     }}
+    async function captureCurrentBlob(maxW = 960, quality = 0.82) {{
+      if (!stream || !vid.videoWidth) return null;
+      const scale = vid.videoWidth > maxW ? (maxW / vid.videoWidth) : 1;
+      cvs.width = Math.max(2, Math.round(vid.videoWidth * scale) & ~1);
+      cvs.height = Math.max(2, Math.round(vid.videoHeight * scale) & ~1);
+      cvs.getContext('2d').drawImage(vid, 0, 0, cvs.width, cvs.height);
+      return await new Promise(r => cvs.toBlob(r, 'image/jpeg', quality));
+    }}
     async function startStream(kind, facing) {{
       stopCast();
       if (!navigator.mediaDevices) {{
         setState('需 HTTPS', 'err');
+        stat.className = 'sync-bar';
         stat.textContent = '当前为非 HTTPS 地址，浏览器限制调用摄像头/录屏；可直接用下方「上传手机录屏」或通过 HTTPS 地址打开本页。';
         return;
       }}
@@ -1722,11 +1955,13 @@ def create_remote_app(
         await vid.play();
         btnStop.hidden = false;
         sent = 0;
-        setState('推流中', 'live');
+        setState('电脑同步中', 'live');
         stream.getVideoTracks()[0].onended = () => stopCast();
+        void pushFrame();
         timer = setInterval(pushFrame, 180);
       }} catch (err) {{
         setState('启动失败', 'err');
+        stat.className = 'sync-bar';
         stat.textContent = String(err && err.message || err);
       }}
     }}
@@ -1734,21 +1969,25 @@ def create_remote_app(
       if (sending || !stream || !vid.videoWidth) return;
       sending = true;
       try {{
-        const maxW = 640;
-        const scale = vid.videoWidth > maxW ? (maxW / vid.videoWidth) : 1;
-        cvs.width = Math.max(2, Math.round(vid.videoWidth * scale) & ~1);
-        cvs.height = Math.max(2, Math.round(vid.videoHeight * scale) & ~1);
-        cvs.getContext('2d').drawImage(vid, 0, 0, cvs.width, cvs.height);
-        const blob = await new Promise(r => cvs.toBlob(r, 'image/jpeg', 0.72));
+        const blob = await captureCurrentBlob(640, 0.72);
         if (blob) {{
-          const resp = await fetch(PREFIX + '/api/usb/stream/frame' + qs(), {{ method: 'POST', headers: {{ 'Content-Type': 'image/jpeg' }}, body: blob }});
+          const resp = await fetch(PREFIX + '/api/usb/stream/frame' + qs(), {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'image/jpeg', ...AUTH_HDR }},
+            body: blob
+          }});
           if (resp.ok) {{
+            const ev = await resp.json().catch(() => ({{}}));
+            if (ev.session_id) SESSION = ev.session_id;
             sent += 1;
-            stat.textContent = '已实时推送 ' + sent + ' 帧 (' + cvs.width + '×' + cvs.height + ') 到电脑侧边栏，同步录制 MP4 与 OCR 时间线…';
+            lastKf = ev.keyframe_count || lastKf;
+            stat.className = 'sync-bar ok';
+            stat.textContent = `✓ 电脑已实时同步：第 ${{sent}} 帧（${{cvs.width}}×${{cvs.height}}，关键变化 ${{lastKf}} 次）· 电脑侧栏「万物协同」自动显示`;
           }} else {{
             const t = await resp.text();
             setState('推流拒绝', 'err');
-            stat.textContent = '推流失败：' + t.slice(0, 120);
+            stat.className = 'sync-bar';
+            stat.textContent = '推流失败：' + t.slice(0, 140);
           }}
         }}
       }} catch (e) {{
@@ -1757,23 +1996,66 @@ def create_remote_app(
         sending = false;
       }}
     }}
+    async function sendCastCommand(mode) {{
+      const btnF = document.getElementById('btn-cmd-frame');
+      const btnV = document.getElementById('btn-cmd-video');
+      btnF.disabled = true;
+      btnV.disabled = true;
+      const text = cmdInput.value.trim();
+      cmdStat.textContent = mode === 'video' ? '正在封存整段演示视频并发送给 AI…' : '正在抓取高清当前画面并发送指令给 AI…';
+      try {{
+        const fd = new FormData();
+        fd.append('instruction', text);
+        fd.append('mode', mode);
+        fd.append('conv_id', convSel.value || '__auto__');
+        fd.append('send_mode', sendModeSel.value || 'auto');
+        if (SESSION) fd.append('session_id', SESSION);
+        const snapBlob = await captureCurrentBlob(1080, 0.85);
+        if (snapBlob) fd.append('frame', snapBlob, 'phone_live_frame.jpg');
+        if (mode === 'video') stopCast();
+        const resp = await fetch(PREFIX + '/api/usb/stream/command' + qs(), {{
+          method: 'POST',
+          headers: AUTH_HDR,
+          body: fd
+        }});
+        const data = await resp.json().catch(() => ({{}}));
+        if (!resp.ok || !data.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+        cmdInput.value = '';
+        cmdStat.textContent = mode === 'video'
+          ? '✓ 整段演示视频与指令已送达电脑 AI！点左上角「← 返回」即可查看回复。'
+          : '✓ 当前画面与指令已送达电脑 AI（直播继续中），点左上角「← 返回」即可查看回复！';
+      }} catch (err) {{
+        cmdStat.textContent = '发送失败：' + String(err && err.message || err);
+      }} finally {{
+        btnF.disabled = false;
+        btnV.disabled = false;
+      }}
+    }}
     document.getElementById('btn-screen').onclick = () => startStream('screen');
     document.getElementById('btn-cam').onclick = () => startStream('cam', 'environment');
     document.getElementById('btn-front').onclick = () => startStream('cam', 'user');
     btnStop.onclick = () => stopCast();
+    document.getElementById('btn-cmd-frame').onclick = () => sendCastCommand('frame');
+    document.getElementById('btn-cmd-video').onclick = () => sendCastCommand('video');
+    document.querySelectorAll('[data-q]').forEach(b => {{
+      b.onclick = () => {{ cmdInput.value = b.dataset.q || ''; cmdInput.focus(); }};
+    }});
     document.getElementById('file-rec').onchange = async (ev) => {{
       const f = ev.target.files && ev.target.files[0];
       if (!f) return;
       setState('解析导入中…', 'live');
+      stat.className = 'sync-bar';
       stat.textContent = '正在上传并提取关键帧与 OCR 时间线：' + f.name;
       const fd = new FormData();
       fd.append('file', f, f.name);
       try {{
-        const resp = await fetch(PREFIX + '/api/usb/stream/video' + qs(), {{ method: 'POST', body: fd }});
+        const resp = await fetch(PREFIX + '/api/usb/stream/video' + qs(), {{ method: 'POST', headers: AUTH_HDR, body: fd }});
         const data = await resp.json();
         if (!resp.ok || !data.ok) throw new Error(data.detail || '导入失败');
+        if (data.session_id) SESSION = data.session_id;
         setState('已同步至电脑', 'live');
-        stat.textContent = '导入成功！已提取 ' + data.frames_imported + ' 帧（累计 ' + data.keyframe_count + ' 个画面变化节点），请在电脑侧边栏查看并点击「停止并交给我看视频」。';
+        stat.className = 'sync-bar ok';
+        stat.textContent = '✓ 已同步到电脑！提取 ' + data.frames_imported + ' 帧（' + data.keyframe_count + ' 个画面变化节点），可直接在上方输入指令让 AI 分析。';
       }} catch (err) {{
         setState('导入失败', 'err');
         stat.textContent = String(err && err.message || err);

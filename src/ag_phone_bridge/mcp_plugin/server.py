@@ -907,12 +907,13 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     @mcp.tool(
         name="phone_live_stream",
-        title="Type-C 手机实时连贯演示视频流（开始/查看/停止）",
+        title="手机实时连贯演示视频流（开始/查看/抓帧/停止）",
         description=(
-            "Control a continuous real-time USB Type-C video stream of the connected iPhone or Android screen "
-            "(hardware CoreMediaIO H.264 MP4 + live JPEG stream + continuous deduplicated OCR timeline). "
-            "action: 'start' | 'status' | 'stop'. While streaming, call 'status' anytime to read the continuous screen-change timeline; "
-            "call 'stop' to finalize `live.mp4` so you can watch the full continuous demo video via read_file."
+            "Control or inspect a continuous real-time phone video stream — works for BOTH USB/Wi-Fi ADB streams "
+            "AND remote phone browser `/cast` (screen share, rear camera, front camera, or uploaded screen recording). "
+            "action: 'start' | 'status' | 'snapshot' | 'stop'. Call 'status' to check if the user is streaming from their phone "
+            "and read the OCR timeline + latest frame path; call 'snapshot' to save an immutable JPEG frame while streaming continues; "
+            "call 'stop' to finalize `live.mp4` so you can watch the full demo video via read_file."
         ),
     )
     async def phone_live_stream(
@@ -924,9 +925,60 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         serial: Optional[str] = None,
         session_id: Optional[str] = None,
     ) -> types.CallToolResult:
-        mgr = _get_stream_mgr()
         act = (action or "status").strip().lower()
+        # Check live :8787 gateway FIRST so phone-initiated `/cast` screen/camera streams are immediately visible to AI!
+        proxied = await _live_stream_proxy(
+            {
+                "action": act,
+                "fps": fps,
+                "max_width": max_width,
+                "record_video": record_video,
+                "ocr_timeline": ocr_timeline,
+                "serial": serial,
+                "session_id": session_id,
+                "include_preview": False,
+            },
+            workspace_root=None,
+        )
+        if proxied is not None and proxied.get("ok"):
+            if act == "snapshot":
+                sp = proxied.get("snapshot_path") or ""
+                txt = f"已抓取实时画面当前帧：`{sp}`（可直接用 read_file 查看画面内容）"
+                return _result(txt, proxied)
+            s = proxied.get("session")
+            if act == "start" and s:
+                txt = (
+                    f"已连接手机实时画面流（会话 `{s.get('session_id')}`，来源：{s.get('source')}，"
+                    f"已收 {s.get('frame_count', 0)} 帧，最新帧：`{s.get('latest_frame_path')}`，时间线：`{s.get('timeline_md_path')}`）。"
+                )
+                return _result(txt, proxied)
+            if act == "stop":
+                if not s:
+                    return _result("当前没有运行中的实时视频流。", proxied)
+                txt = (
+                    f"已结束实时视频录制（时长 {s.get('elapsed_seconds', 0)}s，总帧数 {s.get('frame_count', 0)}，"
+                    f"画面变化关键帧 {s.get('keyframe_count', 0)}）。\n"
+                    f"- 连续演示视频：`{s.get('video_path')}`（可直接用 read_file 观看连贯视频）\n"
+                    f"- 连续文字时间线：`{s.get('timeline_md_path')}`"
+                )
+                return _result(txt, proxied)
+            if s:
+                txt = (
+                    f"实时画面流 [{s.get('status')} / {s.get('source')}]：已同步 {s.get('elapsed_seconds', 0)}s / "
+                    f"{s.get('frame_count', 0)} 帧 / {s.get('keyframe_count', 0)} 个变化关键帧\n"
+                    f"- 最新画面：`{s.get('latest_frame_path')}`（可用 action='snapshot' 抓取定格帧并用 read_file 查看）\n"
+                    f"- 文字时间线：`{s.get('timeline_md_path')}`\n"
+                    f"- 连续视频：`{s.get('video_path')}`"
+                )
+                return _result(txt, proxied)
+            # If gateway is idle, still fall through to check in-process mgr below
+
+        mgr = _get_stream_mgr()
         try:
+            if act == "snapshot":
+                snap = await mgr.snapshot_latest_frame(session_id=session_id)
+                snap.pop("snapshot_bytes", None)
+                return _result(f"已抓取实时画面当前帧：`{snap['snapshot_path']}`", snap)
             if act == "start":
                 sess = await mgr.start_stream(
                     serial=serial,
@@ -957,7 +1009,7 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             data = mgr.get_status(session_id, include_preview_b64=False, max_timeline=30)
             s = data.get("session")
             if not s:
-                return _result("当前未开启实时视频流（可用 action='start' 或 phone_watch_live_video 启动）。", {"ok": True, **data})
+                return _result("当前未开启实时视频流（可用 action='start'、手机 /cast 投屏或 phone_watch_live_video 启动）。", {"ok": True, **data})
             txt = (
                 f"实时视频流 [{s['status']}]：已录制 {s['elapsed_seconds']}s / {s['frame_count']} 帧 / "
                 f"{s['keyframe_count']} 个变化关键帧（时间线：{s['timeline_md_path']}，视频：{s['video_path']}）"
@@ -1116,12 +1168,18 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             if act == "adb_wireless":
                 device_cache["ts"] = 0.0
                 return _result("无线调试已连接", proxied)
+            if act == "snapshot":
+                return _result("已抓取当前画面帧", proxied)
             msg = "实时视频流已停止" if act == "stop" else ("实时视频流已启动" if act == "start" else "ok")
             return _result(msg, proxied)
 
         # Fallback to in-process stream manager when :8787 gateway is offline
         mgr = _get_stream_mgr()
         try:
+            if act == "snapshot":
+                snap = await mgr.snapshot_latest_frame()
+                snap.pop("snapshot_bytes", None)
+                return _result("已抓取当前画面帧", snap)
             if act == "adb_wireless":
                 res = await phone.pair_wireless_adb(
                     connect_addr=connect_addr,

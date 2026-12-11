@@ -838,6 +838,31 @@ const html = `<!doctype html>
       gap: 5px;
       flex-shrink: 0;
     }
+    .live-cmd-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      border-top: 1px solid var(--line);
+      background: var(--surface-1);
+    }
+    .live-cmd-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .live-cmd-row input {
+      flex: 1;
+      min-width: 0;
+      padding: 6px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-0);
+      color: var(--ink-1);
+      font-size: 12.5px;
+    }
+    .live-cmd-row input:focus { outline: none; border-color: var(--accent); }
+    .live-cmd-chips { gap: 4px; }
     .ai-harness-sel {
       padding: 4px 6px;
       border-radius: var(--radius-sm);
@@ -1094,13 +1119,25 @@ const html = `<!doctype html>
             <span id="live-meta-text">正在连接手机画面…</span>
           </div>
           <div class="row-actions">
-            <button id="btn-live-send" class="btn-primary btn-sm">停止并让 AI 看</button>
-            <button id="btn-live-stop" class="btn-ghost btn-sm">停止</button>
+            <button id="btn-live-snap" class="btn-primary btn-sm" type="button">抓当前帧</button>
+            <button id="btn-live-send" class="btn-ghost btn-sm" type="button">停并发整段视频</button>
+            <button id="btn-live-stop" class="btn-ghost btn-sm" type="button">停止</button>
           </div>
         </div>
         <div class="live-viewport">
           <img id="live-img" alt="手机画面" hidden />
           <div id="live-placeholder" class="live-placeholder"></div>
+        </div>
+        <div id="live-cmd-bar" class="live-cmd-bar">
+          <div class="live-cmd-row">
+            <input id="live-cmd-input" type="text" placeholder="对当前手机画面发指令，如：帮我看看画面里的报错 / 识别文字…" />
+            <button id="btn-live-cmd-go" class="btn-primary btn-sm" type="button">发画面+指令</button>
+          </div>
+          <div class="chip-bar live-cmd-chips">
+            <button class="chip" type="button" data-live-q="请看我当前手机画面里的内容，直接解释并给出建议。">解释画面</button>
+            <button class="chip" type="button" data-live-q="请识别当前手机画面里的全部文字并整理成要点。">识别文字</button>
+            <button class="chip" type="button" data-live-q="请排查我手机画面里出现的报错或问题，直接给出修复方案。">排查报错</button>
+          </div>
         </div>
         <div id="adb-wifi-box" class="adb-wifi-box" hidden>
           <div class="live-cast-desc">需要更高清同屏时，可在手机开启「USB 调试」或填写「无线调试」地址：</div>
