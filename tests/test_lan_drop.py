@@ -204,3 +204,10 @@ def test_gateway_landrop_api_mcp_tools_and_panel_ui(tmp_path: Path) -> None:
     assert "局域网快传" in panel_html
     assert "btn-ld-scan" in panel_html
     assert "btn-ld-qr-toggle" in panel_html
+
+    # Mobile web `快传` button MUST propagate `?token=` so HTTPS relay routes cleanly (no 401!)
+    mobile_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/remote/mobile.html").read_text(encoding="utf-8")
+    assert "ld.href = activeBase + '/landrop' + q;" in mobile_html
+    ld_page = client.get("/landrop?token=tok_ld_123").text
+    assert "resolveVhToken" in ld_page
+    assert "back-mobile-link" in ld_page

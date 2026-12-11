@@ -1260,7 +1260,9 @@ class LanDropService:
   :root{{--bg:#111317;--s1:#181b21;--s2:#22262f;--ink:#eceef2;--ink2:#8e96a3;--line:#282d37;--ok:#4ac26b;}}
   *{{box-sizing:border-box}} body{{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-size:15px}}
   main{{max-width:520px;margin:0 auto;padding:18px 16px 36px;display:flex;flex-direction:column;gap:14px}}
+  .hdr{{display:flex;align-items:center;justify-content:space-between;gap:10px}}
   h1{{margin:0;font-size:18px}} h2{{margin:0 0 10px;font-size:14px;color:var(--ink2)}}
+  .back{{font-size:13px;color:var(--ink2);text-decoration:none;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--s1);white-space:nowrap}}
   .card{{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px}}
   .row{{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}}
   .row:last-child{{border-bottom:none}} .meta{{display:flex;flex-direction:column;gap:2px;min-width:0}}
@@ -1272,7 +1274,10 @@ class LanDropService:
 </head>
 <body>
 <main>
-  <h1>⚡ 局域网快传 · {alias_esc}</h1>
+  <div class="hdr">
+    <h1>⚡ 局域网快传 · {alias_esc}</h1>
+    <a id="back-mobile-link" class="back" href="/mobile" hidden>← 返回对话</a>
+  </div>
   <div class="muted">免装 App，直接互传照片、文件或文字到这台电脑。</div>
   {share_block}
   <section class="card">
@@ -1286,8 +1291,25 @@ class LanDropService:
 </main>
 <script>
 const LD_BASE = location.pathname.replace(/\\/landrop\\/?$/, '').replace(/\\/$/, '');
-const VH_TOK = new URLSearchParams(location.search).get('token') || '';
+function resolveVhToken(){{
+  const qTok = new URLSearchParams(location.search).get('token') || '';
+  if(qTok) return qTok;
+  try{{
+    const list = JSON.parse(localStorage.getItem('ag_machines_v1') || '[]');
+    const active = localStorage.getItem('ag_active_machine_base') || '';
+    const selfBase = (location.origin + LD_BASE).replace(/\\/$/, '');
+    const hit = (Array.isArray(list) ? list : []).find((m) => m && m.token && (m.base === active || m.base === selfBase))
+      || (Array.isArray(list) ? list : []).find((m) => m && m.token);
+    return (hit && hit.token) ? String(hit.token) : '';
+  }}catch{{ return ''; }}
+}}
+const VH_TOK = resolveVhToken();
 const AUTH_HDR = VH_TOK ? {{'X-VH-Token': VH_TOK}} : {{}};
+const backEl = document.getElementById('back-mobile-link');
+if(backEl && VH_TOK){{
+  backEl.hidden = false;
+  backEl.setAttribute('href', LD_BASE + '/mobile?token=' + encodeURIComponent(VH_TOK));
+}}
 document.querySelectorAll('a[data-dl]').forEach((a) => {{
   const p = a.getAttribute('data-dl') || '';
   a.setAttribute('href', LD_BASE + p + (VH_TOK ? '&token=' + encodeURIComponent(VH_TOK) : ''));
@@ -1317,7 +1339,12 @@ async function sendDrop(){{
     body:JSON.stringify({{info:{{alias:'手机浏览器',version:'2.1',deviceModel:navigator.platform||'Browser',deviceType:'web',fingerprint:'web_'+Date.now(),port:0,protocol:'http'}},files:manifest}})
   }});
   if(prep.status===204){{ document.getElementById('t').value=''; st.textContent='✓ 文本已发送到电脑！'; return; }}
-  if(!prep.ok){{ st.textContent='发送被拒绝：HTTP '+prep.status; return; }}
+  if(!prep.ok){{
+    st.textContent = prep.status === 401
+      ? '配对凭证失效，请返回首页重新点击「快传」或重新扫描电脑端二维码。'
+      : ('发送被拒绝：HTTP ' + prep.status);
+    return;
+  }}
   const pd = await prep.json();
   let done = 0;
   const ids = Object.keys(pd.files||{{}});

@@ -294,7 +294,7 @@
     <header>
       <h1>万物协同</h1>
       <div class="hdr-right">
-        <a id="landrop-link" class="link-plain" href="/landrop">快传</a>
+        <a id="landrop-link" class="link-plain" href="/landrop" onclick="syncNavLinks()">快传</a>
         <a id="cast-link" class="link-plain" href="/cast">投屏</a>
         <button id="btn-server-drawer" type="button" class="link-btn" onclick="toggleServerDrawer()">服务器</button>
         <a id="shortcuts-link" class="link-plain" href="/shortcuts">iPhone</a>
@@ -829,7 +829,7 @@
       try {
         const u = new URL(withProto);
         const tok = u.searchParams.get('token') || '';
-        const cleanPath = u.pathname.replace(/\/(mobile|shortcuts|android)\/?$/i, '').replace(/\/$/, '');
+        const cleanPath = u.pathname.replace(/\/(mobile|shortcuts|android|landrop|cast)\/?$/i, '').replace(/\/$/, '');
         return { base: (u.origin + cleanPath).replace(/\/$/, ''), token: tok, host: u.hostname };
       } catch {
         return null;
@@ -882,7 +882,7 @@
     function syncNavLinks() {
       const q = token ? '?token=' + encodeURIComponent(token) : '';
       const ld = document.getElementById('landrop-link');
-      if (ld) ld.href = activeBase + '/landrop';
+      if (ld) ld.href = activeBase + '/landrop' + q;
       const cs = document.getElementById('cast-link');
       if (cs) cs.href = activeBase + '/cast' + q;
       document.getElementById('shortcuts-link').href = activeBase + '/shortcuts' + q;
