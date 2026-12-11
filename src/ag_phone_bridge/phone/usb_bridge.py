@@ -284,6 +284,7 @@ class USBPhoneBridge:
         # Only serve cached devices when not mocked (tests monkeypatch `_run_adb` / `_detect_ios`)
         if (
             use_cache
+            and "_run_adb" not in self.__dict__
             and type(self)._run_adb is USBPhoneBridge._run_adb
             and self._device_cache[0]
             and (now - self._device_cache[1]) < 8.0
@@ -301,7 +302,7 @@ class USBPhoneBridge:
 
     async def _detect_android(self) -> List[PhoneDeviceInfo]:
         raw_text: Optional[str] = None
-        if type(self)._run_adb is USBPhoneBridge._run_adb:
+        if "_run_adb" not in self.__dict__ and type(self)._run_adb is USBPhoneBridge._run_adb:
             raw_text = await self._adb_host_query("host:devices-l", timeout=0.08)
         if raw_text is None:
             rc, out, _ = await self._run_adb(["devices", "-l"], timeout=2.5)
@@ -506,26 +507,32 @@ class USBPhoneBridge:
         except Exception:
             return []
 
-        usb_udids = [
-            str(getattr(dev, "serial", ""))
-            for dev in mux_devs
-            if getattr(dev, "connection_type", "") == "USB" and getattr(dev, "serial", "")
-        ]
-        if not usb_udids:
+        # Support BOTH USB cable AND Wi-Fi Sync (`connection_type == "Network"`) iPhone/iPad!
+        # Prefer USB over Network if the exact same device appears on both transports.
+        udid_conn: Dict[str, str] = {}
+        for dev in mux_devs:
+            ser = str(getattr(dev, "serial", "") or "").strip()
+            ctype = str(getattr(dev, "connection_type", "") or "").strip()
+            if not ser or ctype not in {"USB", "Network"}:
+                continue
+            if ser not in udid_conn or ctype == "USB":
+                udid_conn[ser] = ctype
+        if not udid_conn:
             self._ios_info_cache.clear()
             return []
 
         now = time.monotonic()
         devices: List[PhoneDeviceInfo] = []
-        missing_udids: List[str] = []
-        for udid in usb_udids:
-            cached = self._ios_info_cache.get(udid)
+        missing_pairs: List[tuple[str, str]] = []
+        for udid, ctype in udid_conn.items():
+            cache_k = f"{udid}|{ctype}"
+            cached = self._ios_info_cache.get(cache_k)
             if cached and (now - cached[1]) < 60.0:
                 devices.append(cached[0])
             else:
-                missing_udids.append(udid)
+                missing_pairs.append((udid, ctype))
 
-        if not missing_udids:
+        if not missing_pairs:
             return devices
 
         try:
@@ -533,10 +540,14 @@ class USBPhoneBridge:
         except Exception:
             return devices
 
-        for udid in missing_udids:
+        for udid, ctype in missing_pairs:
             lockdown = None
+            is_wifi = ctype == "Network"
             try:
-                lockdown = await asyncio.wait_for(create_using_usbmux(serial=udid, autopair=False), timeout=1.2)
+                lockdown = await asyncio.wait_for(
+                    create_using_usbmux(serial=udid, autopair=False, connection_type=ctype),
+                    timeout=2.0 if is_wifi else 1.2,
+                )
                 info = lockdown.all_values or {}
                 model = str(info.get("DeviceName") or info.get("ProductType") or "iPhone")
                 ios_ver = f"iOS {info.get('ProductVersion', '')}".strip()
@@ -545,11 +556,15 @@ class USBPhoneBridge:
                     platform="ios",
                     state="ready",
                     model=model,
-                    os_version=ios_ver,
-                    connection="usb",
-                    hint="iPhone/iPad 已通过 Type-C 配对就绪（支持 AFC 媒体/下载/图书及文件共享 App 容器读取）。",
+                    os_version=f"{ios_ver} · Wi-Fi 无线" if is_wifi else ios_ver,
+                    connection="wifi_ios" if is_wifi else "usb",
+                    hint=(
+                        "iPhone/iPad 已通过 Wi-Fi 无线连接就绪，免插数据线即可读取相册、文件、电量与存储。"
+                        if is_wifi
+                        else "iPhone/iPad 已通过 Type-C 配对就绪（支持 AFC 媒体/下载/图书及文件共享 App 容器读取）。"
+                    ),
                 )
-                self._ios_info_cache[udid] = (dev_info, time.monotonic())
+                self._ios_info_cache[f"{udid}|{ctype}"] = (dev_info, time.monotonic())
                 devices.append(dev_info)
             except Exception as exc:
                 devices.append(
@@ -558,8 +573,8 @@ class USBPhoneBridge:
                         platform="ios",
                         state="unauthorized",
                         model="iPhone/iPad",
-                        os_version="iOS",
-                        connection="usb",
+                        os_version="iOS · Wi-Fi 无线" if is_wifi else "iOS",
+                        connection="wifi_ios" if is_wifi else "usb",
                         hint=f"请解锁 iPhone 并点击「信任此电脑」({str(exc)[:80]})。",
                     )
                 )
@@ -601,7 +616,7 @@ class USBPhoneBridge:
             st_rank = 0 if d.state == "ready" else 1
             if d.connection == "usb":
                 conn_rank = 0
-            elif d.connection == "wifi_adb":
+            elif d.connection in {"wifi_adb", "wifi_ios"}:
                 conn_rank = 1
             else:
                 conn_rank = 2
@@ -2104,6 +2119,76 @@ class USBPhoneBridge:
             "entries": items[:cap],
         }
 
+    @staticmethod
+    def parse_adb_mdns_services(raw: str) -> Dict[str, List[Dict[str, str]]]:
+        """Parse `adb mdns services` output into ready `_adb-tls-connect._tcp` and `_adb-tls-pairing._tcp` endpoints."""
+        connect_svcs: List[Dict[str, str]] = []
+        pairing_svcs: List[Dict[str, str]] = []
+        for ln in (raw or "").splitlines():
+            s = ln.strip()
+            if not s or s.startswith("List of"):
+                continue
+            parts = s.split()
+            if len(parts) < 3:
+                continue
+            name, stype, addr = parts[0], parts[1], parts[-1]
+            if ":" not in addr:
+                continue
+            entry = {"name": name, "service_type": stype, "address": addr}
+            if "pairing" in stype:
+                pairing_svcs.append(entry)
+            elif "connect" in stype or "adb" in stype:
+                connect_svcs.append(entry)
+        return {"connect_services": connect_svcs, "pairing_services": pairing_svcs}
+
+    async def discover_wireless_devices(self, *, auto_connect: bool = True) -> Dict[str, Any]:
+        """Auto-discover nearby Android (Wireless Debugging mDNS) & Wi-Fi Sync iPhone/iPad with zero cable."""
+        rc, out, _ = await self._run_adb(["mdns", "services"], timeout=4.0)
+        parsed = self.parse_adb_mdns_services(out.decode("utf-8", errors="replace") if rc == 0 else "")
+        connect_svcs = parsed["connect_services"]
+        pairing_svcs = parsed["pairing_services"]
+
+        auto_connected: List[str] = []
+        if auto_connect and connect_svcs:
+            for svc in connect_svcs[:6]:
+                addr = svc["address"]
+                c_rc, c_out, _ = await self._run_adb(["connect", addr], timeout=4.0)
+                c_msg = c_out.decode("utf-8", errors="replace").strip().lower()
+                if c_rc == 0 and ("connected to" in c_msg or "already connected" in c_msg):
+                    auto_connected.append(addr)
+
+        self.invalidate_device_cache()
+        devices = await self.detect_devices(use_cache=False)
+        wireless_ready = [
+            d.to_dict() for d in devices if d.state == "ready" and d.connection in {"wifi_adb", "wifi_ios"}
+        ]
+        return {
+            "ok": True,
+            "connect_services": connect_svcs,
+            "pairing_services": pairing_svcs,
+            "auto_connected": auto_connected,
+            "wireless_ready_count": len(wireless_ready),
+            "wireless_devices": wireless_ready,
+            "devices": [d.to_dict() for d in devices],
+        }
+
+    async def enable_adb_tcpip(self, serial: Optional[str] = None, port: int = 5555) -> Dict[str, Any]:
+        """Hand over an active USB ADB Android phone to Wi-Fi TCP/IP mode so the user can unplug the cable."""
+        dev = await self.resolve_device(serial)
+        if dev.platform != "android" or dev.connection != "usb":
+            raise USBPhoneError("一键拔线转无线需要先用数据线在 USB 调试状态下连上 Android 手机。")
+        rc_ip, out_ip, _ = await self._run_adb(["shell", "ip", "-f", "inet", "addr", "show", "wlan0"], serial=dev.serial, timeout=5.0)
+        m_ip = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)/", out_ip.decode("utf-8", errors="replace") if rc_ip == 0 else "")
+        if not m_ip:
+            raise USBPhoneError("未读取到手机 Wi-Fi 地址，请确认手机与电脑连在同一 Wi-Fi。")
+        phone_ip = m_ip.group(1)
+        rc_t, out_t, err_t = await self._run_adb(["tcpip", str(port)], serial=dev.serial, timeout=8.0)
+        if rc_t != 0:
+            raise USBPhoneError(f"切换无线模式失败：{(out_t + err_t).decode('utf-8', errors='replace').strip()}")
+        await asyncio.sleep(0.8)
+        target = f"{phone_ip}:{port}"
+        return await self.pair_wireless_adb(connect_addr=target)
+
     async def pair_wireless_adb(
         self,
         *,
@@ -2111,12 +2196,23 @@ class USBPhoneBridge:
         pair_addr: str = "",
         pair_code: str = "",
     ) -> Dict[str, Any]:
-        """Pair and/or connect an Android 11+ device over Wireless Debugging (ADB over Wi-Fi)."""
+        """Pair and/or connect an Android 11+ device over Wireless Debugging (ADB over Wi-Fi, with mDNS auto-fill!)."""
         connect_clean = (connect_addr or "").strip()
         pair_clean = (pair_addr or "").strip()
         code_clean = re.sub(r"\s+", "", pair_code or "")
+
+        # Auto-fill pair_addr / connect_addr via mDNS when user only typed the 6-digit pairing code!
+        if (code_clean and not pair_clean) or (not connect_clean and not pair_clean):
+            rc_m, out_m, _ = await self._run_adb(["mdns", "services"], timeout=3.5)
+            if rc_m == 0:
+                mdns = self.parse_adb_mdns_services(out_m.decode("utf-8", errors="replace"))
+                if code_clean and not pair_clean and mdns["pairing_services"]:
+                    pair_clean = mdns["pairing_services"][0]["address"]
+                if not connect_clean and mdns["connect_services"]:
+                    connect_clean = mdns["connect_services"][0]["address"]
+
         if not connect_clean and not pair_clean:
-            raise USBPhoneError("请填写手机「无线调试」页面显示的 IP:端口（如 192.168.1.25:38421）。")
+            raise USBPhoneError("请填写手机「无线调试」页面显示的 IP:端口（或先在手机打开「使用配对码配对设备」后再点自动发现）。")
 
         logs: List[str] = []
         if pair_clean and code_clean:
@@ -2125,6 +2221,14 @@ class USBPhoneBridge:
             logs.append(f"pair: {msg}")
             if rc != 0 and "successfully paired" not in msg.lower():
                 raise USBPhoneError(f"无线调试配对失败：{msg or '请核对配对 IP:端口 与 6 位配对码'}")
+            # After successful pairing, discover the newly-announced connect port automatically if not provided
+            if not connect_clean:
+                await asyncio.sleep(0.6)
+                rc_m2, out_m2, _ = await self._run_adb(["mdns", "services"], timeout=3.5)
+                if rc_m2 == 0:
+                    mdns2 = self.parse_adb_mdns_services(out_m2.decode("utf-8", errors="replace"))
+                    if mdns2["connect_services"]:
+                        connect_clean = mdns2["connect_services"][0]["address"]
 
         if connect_clean:
             rc, out, err = await self._run_adb(["connect", connect_clean], timeout=10.0)
@@ -2133,11 +2237,13 @@ class USBPhoneBridge:
             if rc != 0 or ("failed" in msg.lower() and "connected to" not in msg.lower()):
                 raise USBPhoneError(f"无线调试连接失败：{msg or '请确认手机与电脑在同一 Wi-Fi 且无线调试处于开启状态'}")
 
-        devices = await self.detect_devices()
+        self.invalidate_device_cache()
+        devices = await self.detect_devices(use_cache=False)
         adb_ready = [d.to_dict() for d in devices if d.platform == "android" and d.connection in {"usb", "wifi_adb"} and d.state == "ready"]
         return {
             "ok": True,
             "logs": logs,
+            "connected_addr": connect_clean,
             "adb_ready_count": len(adb_ready),
             "devices": [d.to_dict() for d in devices],
         }

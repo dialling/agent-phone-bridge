@@ -778,7 +778,7 @@ function renderDevices() {
   lastDevicesSig = sig;
   if (devs.length === 0) {
     devBox.innerHTML =
-      '<div class="empty-state"><p class="empty-title">还没有连接手机</p><p class="empty-sub">用数据线连上手机，或切到「远程控制」扫码使用</p></div>';
+      '<div class="empty-state"><p class="empty-title">还没有连接手机</p><p class="empty-sub">用数据线连上手机，或点下方「无线连接」免插线读取</p></div>';
     return;
   }
   devBox.innerHTML = devs
@@ -1388,6 +1388,86 @@ async function startPhoneLiveStream(mode: 'auto' | 'usb' | 'web_cast' = 'auto') 
     }
   } catch (err) {
     setFeedback(`启动实时视频失败：${String(err)}`, 'err');
+  }
+}
+
+async function runWirelessAction(action: 'discover' | 'pair' | 'tcpip_upgrade') {
+  const code = (document.getElementById('wl-pair-code') as HTMLInputElement | null)?.value.trim() || '';
+  const pAddr = (document.getElementById('wl-pair-addr') as HTMLInputElement | null)?.value.trim() || '';
+  const cAddr = (document.getElementById('wl-connect-addr') as HTMLInputElement | null)?.value.trim() || '';
+  if (action === 'pair' && !code && !cAddr && !pAddr) {
+    setFeedback('请填写 6 位配对码或连接地址，或先点「自动发现附近手机」', 'warn');
+    return;
+  }
+  setFeedback(action === 'discover' ? '正在搜索同 Wi-Fi 下的手机…' : action === 'tcpip_upgrade' ? '正在切换为无线模式…' : '正在配对并连接无线手机…', 'neutral');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_wireless_action',
+      arguments: {
+        action,
+        pair_code: code,
+        pair_addr: pAddr,
+        connect_addr: cAddr,
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (res.isError || sc.ok === false) {
+      setFeedback(String(sc.error || '无线连接失败'), 'err');
+      return;
+    }
+    const listBox = document.getElementById('wl-discovered-list');
+    if (listBox && action === 'discover') {
+      const pSvcs = (sc.pairing_services as Array<{ name?: string; address?: string }>) || [];
+      const cSvcs = (sc.connect_services as Array<{ name?: string; address?: string }>) || [];
+      const chips: string[] = [];
+      pSvcs.forEach((s) => {
+        if (s.address) {
+          chips.push(`<button class="chip" type="button" data-wl-fill="pair" data-wl-addr="${escapeHtml(s.address)}">配对地址 ${escapeHtml(s.address)}</button>`);
+        }
+      });
+      cSvcs.forEach((s) => {
+        if (s.address) {
+          chips.push(`<button class="chip" type="button" data-wl-fill="connect" data-wl-addr="${escapeHtml(s.address)}">连接地址 ${escapeHtml(s.address)}</button>`);
+        }
+      });
+      listBox.innerHTML = chips.join('');
+      if (pSvcs[0]?.address) {
+        const inp = document.getElementById('wl-pair-addr') as HTMLInputElement | null;
+        if (inp && !inp.value) inp.value = pSvcs[0].address;
+      }
+      if (cSvcs[0]?.address) {
+        const inp = document.getElementById('wl-connect-addr') as HTMLInputElement | null;
+        if (inp && !inp.value) inp.value = cSvcs[0].address;
+      }
+      listBox.querySelectorAll<HTMLButtonElement>('[data-wl-fill]').forEach((b) => {
+        b.onclick = () => {
+          const id = b.dataset.wlFill === 'pair' ? 'wl-pair-addr' : 'wl-connect-addr';
+          const inp = document.getElementById(id) as HTMLInputElement | null;
+          if (inp) inp.value = b.dataset.wlAddr || '';
+        };
+      });
+    }
+    if (Array.isArray(sc.devices)) {
+      state.devices = sc.devices as DeviceInfo[];
+      lastDevicesSig = '';
+      renderHeaderCounts();
+      renderDevices();
+      const readyDev = state.devices.find((d) => d.state === 'ready');
+      if (readyDev) {
+        filesCache.clear();
+        void loadPhoneFilters(readyDev.serial, true);
+      }
+    }
+    const wCnt = Number(sc.wireless_ready_count || sc.adb_ready_count || 0);
+    if (wCnt > 0) {
+      setFeedback('无线手机已连接就绪，免数据线直接可用', 'ok');
+    } else if (action === 'discover' && ((sc.pairing_services as unknown[]) || []).length > 0) {
+      setFeedback('已发现手机配对地址，填入手机上的 6 位配对码点「配对并连接」', 'ok');
+    } else {
+      setFeedback('未自动发现无线手机，请确认同 Wi-Fi 且已开无线调试/Wi-Fi 同步', 'warn');
+    }
+  } catch (err) {
+    setFeedback(`无线连接异常：${String(err)}`, 'err');
   }
 }
 
@@ -2512,6 +2592,23 @@ function bindUI() {
   if (btnLiveSend) btnLiveSend.onclick = () => void stopPhoneLiveStream(true);
   const btnAdbWifiGo = document.getElementById('btn-adb-wifi-go') as HTMLButtonElement | null;
   if (btnAdbWifiGo) btnAdbWifiGo.onclick = () => void connectWirelessAdb();
+
+  const btnWireless = document.getElementById('btn-phone-wireless') as HTMLButtonElement | null;
+  const wlBox = document.getElementById('wireless-box') as HTMLDivElement | null;
+  if (btnWireless && wlBox) {
+    btnWireless.onclick = () => {
+      wlBox.hidden = !wlBox.hidden;
+      if (!wlBox.hidden) void runWirelessAction('discover');
+    };
+  }
+  const btnWlClose = document.getElementById('btn-wl-close') as HTMLButtonElement | null;
+  if (btnWlClose && wlBox) btnWlClose.onclick = () => { wlBox.hidden = true; };
+  const btnWlDisc = document.getElementById('btn-wl-discover') as HTMLButtonElement | null;
+  if (btnWlDisc) btnWlDisc.onclick = () => void runWirelessAction('discover');
+  const btnWlTcp = document.getElementById('btn-wl-tcpip') as HTMLButtonElement | null;
+  if (btnWlTcp) btnWlTcp.onclick = () => void runWirelessAction('tcpip_upgrade');
+  const btnWlGo = document.getElementById('btn-wl-go') as HTMLButtonElement | null;
+  if (btnWlGo) btnWlGo.onclick = () => void runWirelessAction('pair');
 
   const btnInspect = document.getElementById('btn-phone-inspect') as HTMLButtonElement | null;
   if (btnInspect) {

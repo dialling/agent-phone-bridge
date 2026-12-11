@@ -1053,7 +1053,7 @@ const html = `<!doctype html>
     <!-- Tab 1: Connected Phone -->
     <section class="panel" data-panel="phone">
       <div id="devices-strip" class="device-strip">
-        <div class="empty-state"><p class="empty-title">还没有连接手机</p><p class="empty-sub">用数据线连上手机，或切到「远程控制」扫码使用</p></div>
+        <div class="empty-state"><p class="empty-title">还没有连接手机</p><p class="empty-sub">用数据线连上手机，或点下方「无线连接」免插线读取</p></div>
       </div>
 
       <div class="toolbar">
@@ -1061,10 +1061,30 @@ const html = `<!doctype html>
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="7 4.5 19 12 7 19.5 7 4.5"/></svg>
           <span>看手机画面</span>
         </button>
+        <button id="btn-phone-wireless" class="btn-ghost">无线连接</button>
         <button id="btn-phone-inspect" class="btn-ghost">手机状态</button>
         <button id="btn-phone-screen" class="btn-ghost">截屏识别</button>
         <button id="btn-phone-apps" class="btn-ghost">应用</button>
         <button id="btn-phone-notif" class="btn-ghost">通知</button>
+      </div>
+
+      <div id="wireless-box" class="ld-send-box" hidden>
+        <div class="server-head">
+          <span>免数据线无线连接（同 Wi-Fi）</span>
+          <button id="btn-wl-close" class="btn-ghost btn-sm" type="button">收起</button>
+        </div>
+        <div class="ld-sub">Android：手机开「无线调试」后点自动发现或填 6 位配对码即可免线读文件/画面/内存；iPhone：在访达勾选「在 Wi-Fi 上显示此 iPhone」后自动识别。</div>
+        <div class="toolbar">
+          <button id="btn-wl-discover" class="btn-primary btn-sm" type="button">自动发现附近手机</button>
+          <button id="btn-wl-tcpip" class="btn-ghost btn-sm" type="button" title="当前插线时点此切换无线，随后可拔线">插线转无线</button>
+        </div>
+        <div id="wl-discovered-list" class="chip-bar"></div>
+        <div class="adb-wifi-row">
+          <input id="wl-pair-code" type="text" placeholder="6 位配对码（首次填写）" />
+          <input id="wl-pair-addr" type="text" placeholder="配对地址（自动发现可留空）" />
+          <input id="wl-connect-addr" type="text" placeholder="连接地址（可选，如 192.168.1.25:38421）" />
+          <button id="btn-wl-go" class="btn-primary btn-sm" type="button">配对并连接</button>
+        </div>
       </div>
 
       <div id="live-stage" class="live-stage" hidden>

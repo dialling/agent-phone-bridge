@@ -595,18 +595,86 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
     # ------------------------------------------------------------------
     @mcp.tool(
         name="phone_detect_usb",
-        title="检测 Type-C 连接的手机",
-        description="Detect Android (ADB) and iPhone/iPad (usbmux) devices currently connected over USB Type-C.",
+        title="检测已连接的手机（支持数据线与 Wi-Fi 无线）",
+        description="Detect Android (USB ADB / Wi-Fi Wireless ADB / USB MTP) and iPhone/iPad (USB / Wi-Fi Sync usbmux) devices.",
     )
     async def phone_detect_usb() -> types.CallToolResult:
         devices_dicts = await _refresh_devices_singleflight()
         payload = {"connected": len(devices_dicts) > 0, "count": len(devices_dicts), "devices": devices_dicts}
         if not devices_dicts:
-            txt = "未检测到通过 Type-C 连接的手机。请插入数据线并解锁手机（Android 开 USB 调试 / iPhone 点信任此电脑）。"
+            txt = "未检测到已连接的手机。可插入数据线，或在同 Wi-Fi 下使用无线连接（Android 无线调试 / iPhone Wi-Fi 同步）。"
         else:
-            desc = "；".join(f"{d['model']} [{d['platform']}/{d['state']}] ({d['serial']})" for d in devices_dicts)
-            txt = f"检测到 {len(devices_dicts)} 台 Type-C 手机：{desc}"
+            desc = "；".join(f"{d['model']} [{d['platform']}/{d.get('connection','usb')}/{d['state']}] ({d['serial']})" for d in devices_dicts)
+            txt = f"检测到 {len(devices_dicts)} 台已连接手机：{desc}"
         return _result(txt, payload)
+
+    @mcp.tool(
+        name="phone_connect_wireless",
+        title="免数据线无线连接手机（Android 无线调试 / iPhone Wi-Fi）",
+        description=(
+            "Connect to Android (Wireless Debugging over Wi-Fi with mDNS auto-discovery or 6-digit pairing code) "
+            "or discover Wi-Fi Sync iPhone/iPad without any USB Type-C cable. "
+            "action: 'discover' | 'pair' | 'connect' | 'tcpip_upgrade'."
+        ),
+    )
+    async def phone_connect_wireless(
+        action: str = "discover",
+        connect_addr: str = "",
+        pair_addr: str = "",
+        pair_code: str = "",
+        serial: Optional[str] = None,
+    ) -> types.CallToolResult:
+        act = (action or "discover").strip().lower()
+        try:
+            if act == "discover":
+                res = await phone.discover_wireless_devices(auto_connect=True)
+                device_cache["devices"] = res.get("devices") or []
+                device_cache["ts"] = time.monotonic()
+                file_list_cache.clear()
+                filter_cache.clear()
+                w_cnt = int(res.get("wireless_ready_count") or 0)
+                p_cnt = len(res.get("pairing_services") or [])
+                txt = (
+                    f"已自动无线连接 {w_cnt} 台手机。"
+                    if w_cnt
+                    else (
+                        f"发现 {p_cnt} 台等待输入 6 位配对码的 Android 手机。"
+                        if p_cnt
+                        else "未自动发现无线手机，请确认手机与电脑在同一 Wi-Fi，且 Android 已开启「无线调试」或 iPhone 已开启「在 Wi-Fi 上显示此 iPhone」。"
+                    )
+                )
+                return _result(txt, res)
+            if act == "tcpip_upgrade":
+                res = await phone.enable_adb_tcpip(serial=serial)
+            else:
+                res = await phone.pair_wireless_adb(
+                    connect_addr=connect_addr,
+                    pair_addr=pair_addr,
+                    pair_code=pair_code,
+                )
+            device_cache["devices"] = res.get("devices") or []
+            device_cache["ts"] = time.monotonic()
+            file_list_cache.clear()
+            filter_cache.clear()
+            return _result(f"无线手机已连接就绪（{res.get('connected_addr') or 'Wi-Fi'}），现在可免数据线读取手机数据。", res)
+        except USBPhoneError as exc:
+            return _result(str(exc), {"ok": False, "error": str(exc)}, is_error=True)
+
+    @mcp.tool(name="app_phone_wireless_action", meta=APP_ONLY_META)
+    async def app_phone_wireless_action(
+        action: str = "discover",
+        connect_addr: str = "",
+        pair_addr: str = "",
+        pair_code: str = "",
+        serial: Optional[str] = None,
+    ) -> types.CallToolResult:
+        return await phone_connect_wireless(
+            action=action,
+            connect_addr=connect_addr,
+            pair_addr=pair_addr,
+            pair_code=pair_code,
+            serial=serial,
+        )
 
     @mcp.tool(
         name="phone_list_apps",

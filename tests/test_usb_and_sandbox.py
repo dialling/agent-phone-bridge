@@ -374,6 +374,60 @@ def test_mtp_dir_handle_cache_and_zero_reflow_panel_assets() -> None:
     assert "data-row-idx" in panel_html
     assert "data-sub-idx" in panel_html
     assert "data-tags-idx" in panel_html
+    assert "btn-phone-wireless" in panel_html
+    assert "app_phone_wireless_action" in panel_html
+
+
+@pytest.mark.asyncio
+async def test_wireless_mdns_auto_discovery_and_code_only_pairing() -> None:
+    """Verify zero-cable Android mDNS discovery & 6-digit-code auto-fill pairing."""
+    parsed = USBPhoneBridge.parse_adb_mdns_services(
+        "List of discovered mdns services\n"
+        "adb-SER123-abc\t_adb-tls-connect._tcp\t192.168.1.42:37891\n"
+        "studio-PAIR1\t_adb-tls-pairing._tcp\t192.168.1.42:41234\n"
+    )
+    assert parsed["connect_services"][0]["address"] == "192.168.1.42:37891"
+    assert parsed["pairing_services"][0]["address"] == "192.168.1.42:41234"
+
+    ub = USBPhoneBridge()
+    cmds = []
+
+    async def _fake_adb(args, serial=None, timeout=15.0):
+        cmds.append(list(args))
+        if args == ["mdns", "services"]:
+            return (
+                0,
+                b"List of discovered mdns services\n"
+                b"adb-SER123\t_adb-tls-connect._tcp\t192.168.1.42:37891\n"
+                b"pair-SER123\t_adb-tls-pairing._tcp\t192.168.1.42:41234\n",
+                b"",
+            )
+        if args[:2] == ["pair", "192.168.1.42:41234"] and args[2] == "654321":
+            return 0, b"Successfully paired to 192.168.1.42:41234", b""
+        if args == ["connect", "192.168.1.42:37891"]:
+            return 0, b"connected to 192.168.1.42:37891", b""
+        if args == ["devices", "-l"]:
+            return 0, b"List of devices attached\n192.168.1.42:37891 device model:REDMI_K90\n", b""
+        if args[:2] == ["shell", "getprop"]:
+            return 0, b"15\n", b""
+        return 0, b"", b""
+
+    async def _fake_ios():
+        return []
+
+    ub._run_adb = _fake_adb  # type: ignore[method-assign]
+    ub._detect_ios = _fake_ios  # type: ignore[method-assign]
+
+    disc = await ub.discover_wireless_devices(auto_connect=True)
+    assert disc["ok"] is True
+    assert "192.168.1.42:37891" in disc["auto_connected"]
+    assert disc["wireless_ready_count"] == 1
+
+    paired = await ub.pair_wireless_adb(pair_code="654 321")
+    assert paired["ok"] is True
+    assert paired["connected_addr"] == "192.168.1.42:37891"
+    assert any(c == ["pair", "192.168.1.42:41234", "654321"] for c in cmds)
+
 
 
 
