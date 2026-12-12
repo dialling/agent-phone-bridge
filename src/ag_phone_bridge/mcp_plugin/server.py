@@ -472,12 +472,12 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         last_mt = -1
         last_hb = 0.0
         try:
-            br.register_desktop_bridge(available=True, pid=os.getpid())
+            br.register_desktop_bridge(available=True, pid=os.getpid(), capabilities=["antigravity", "workbuddy"])
             last_hb = time.monotonic()
             while True:
                 now_m = time.monotonic()
                 if (now_m - last_hb) >= 8.0:
-                    br.register_desktop_bridge(available=True, pid=os.getpid())
+                    br.register_desktop_bridge(available=True, pid=os.getpid(), capabilities=["antigravity", "workbuddy"])
                     last_hb = now_m
                 try:
                     cur_mt = int(q_path.stat().st_mtime_ns) if q_path.exists() else 0

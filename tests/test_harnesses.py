@@ -6,6 +6,7 @@ import stat
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ag_phone_bridge.harness_installer import (
@@ -291,3 +292,70 @@ def test_harness_mcp_installer_non_destructive_and_idempotent(tmp_path: Path, mo
     assert "phone_bridge" in snips["json"]
     assert "[mcp_servers.phone_bridge]" in snips["codex_toml"]
     assert "@deepseek-ai/dsh-mcp-client" in snips["dsh_yaml"]
+
+
+@pytest.mark.asyncio
+async def test_workbuddy_desktop_dispatch_jsonl_and_cli_auth_stderr_rejection(tmp_path: Path, monkeypatch) -> None:
+    """Verify (1) WorkBuddy desktop dispatch reads real JSONL reply & (2) CLI exit-0 stderr auth failure never fakes OK."""
+    import asyncio
+    from ag_phone_bridge.remote.harnesses import HarnessRunRequest, WorkBuddyHarnessAdapter
+
+    proj_dir = tmp_path / "wb_projects" / "Users-test-proj"
+    proj_dir.mkdir(parents=True)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    inb_dir = work_dir / "inbound"
+    inb_dir.mkdir()
+
+    dispatched: dict = {}
+
+    async def _fake_desktop_dispatch(*, prompt: str, new_chat: bool = True, title: str = "") -> dict:
+        dispatched["prompt"] = prompt
+        dispatched["new_chat"] = new_chat
+        # Simulate WorkBuddy AI desktop app writing a real JSONL conversation + terminal state
+        jsonl = proj_dir / "sess-wb-1234.jsonl"
+        entries = [
+            {"type": "message", "role": "user", "sessionId": "sess-wb-1234", "content": [{"type": "input_text", "text": prompt}]},
+            {"type": "message", "role": "assistant", "sessionId": "sess-wb-1234", "content": [{"type": "output_text", "text": "已收到交接，这是 WorkBuddy AI 桌面端的真实回复！"}]},
+            {"type": "acp-terminal-state", "stopReason": "end_turn", "sessionId": "sess-wb-1234"},
+        ]
+        jsonl.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n", encoding="utf-8")
+        return {"ok": True, "method": "workbuddy_ax_btn"}
+
+    wb = WorkBuddyHarnessAdapter(desktop_dispatch=_fake_desktop_dispatch, projects_dirs=[tmp_path / "wb_projects"])
+    req = HarnessRunRequest(
+        prompt="请帮我分析这份代码并修复 bug",
+        short_title="WorkBuddy 桌面测试",
+        folder_path=work_dir,
+        folder_rel_path="work",
+        inbound_dir=inb_dir,
+        is_existing_project=True,
+        model="default",
+        thinking_effort="medium",
+        security_level="proceed-in-sandbox",
+        source="test",
+    )
+    res = await wb.execute(req)
+    assert res.ok is True
+    assert res.conversation_id == "wb:sess-wb-1234"
+    assert "WorkBuddy AI 桌面端的真实回复" in res.summary
+    assert dispatched["new_chat"] is True
+
+    # 2. Verify CLI fallback printing "Authentication required" on stderr with exit code 0 FAILS cleanly (never fakes exit 0!)
+    fake_cli = tmp_path / "fake_codebuddy"
+    fake_cli.write_text(
+        "#!/bin/sh\necho 'Authentication required. Please use /login command to sign in to your account' >&2\nexit 0\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+    monkeypatch.setenv("WORKBUDDY_CLI_BIN", str(fake_cli))
+
+    async def _unavailable_desktop(*, prompt: str, new_chat: bool = True, title: str = "") -> dict:
+        return {"ok": False, "error": "workbuddy_desktop_bridge_not_ready"}
+
+    wb_cli = WorkBuddyHarnessAdapter(desktop_dispatch=_unavailable_desktop, projects_dirs=[tmp_path / "empty_projects"])
+    res_cli = await wb_cli.execute(req)
+    assert res_cli.ok is False
+    assert res_cli.run_state == "DISPATCH_FAILED"
+    assert "未" in res_cli.error or "登录" in res_cli.error
+    await asyncio.sleep(0)

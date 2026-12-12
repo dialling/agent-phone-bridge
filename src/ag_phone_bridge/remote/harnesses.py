@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -319,8 +320,28 @@ class _SubprocessCLIHarness(AgentHarness):
         if not final_output:
             final_output = stdout_txt
 
+        clean_err = self._clean_stderr(stderr_txt)
+        if not final_output and clean_err:
+            low_err = clean_err.lower()
+            if proc.returncode != 0 or any(
+                k in low_err
+                for k in (
+                    "authentication required",
+                    "please use /login",
+                    "not logged in",
+                    "unauthorized",
+                    "invalid api key",
+                    "error:",
+                )
+            ):
+                return HarnessRunResult(
+                    ok=False,
+                    run_state="DISPATCH_FAILED",
+                    error=f"{self.name} 执行失败：{clean_err[:300]}",
+                )
+
         if proc.returncode != 0 and not final_output:
-            err_msg = self._clean_stderr(stderr_txt)[:300] or f"退出码 {proc.returncode}"
+            err_msg = clean_err[:300] or f"退出码 {proc.returncode}"
             return HarnessRunResult(
                 ok=False,
                 run_state="DISPATCH_FAILED",
@@ -332,13 +353,13 @@ class _SubprocessCLIHarness(AgentHarness):
             inbound_dir=req.inbound_dir,
             is_existing_project=req.is_existing_project,
             harness_name=self.name,
-            raw_output=final_output or f"（{self.name} 已执行完毕，退出码 {proc.returncode}）",
+            raw_output=final_output or clean_err or f"（{self.name} 已执行完毕，退出码 {proc.returncode}）",
         )
         return HarnessRunResult(
             ok=proc.returncode == 0,
             run_state="RUN_STATE_IDLE" if proc.returncode == 0 else "DISPATCH_FAILED",
             summary=summary,
-            error="" if proc.returncode == 0 else self._clean_stderr(stderr_txt)[:240],
+            error="" if proc.returncode == 0 else clean_err[:240],
             response_file=str(resp_file),
         )
 
@@ -430,7 +451,13 @@ class CodexHarnessAdapter(_SubprocessCLIHarness):
 
 
 class WorkBuddyHarnessAdapter(_SubprocessCLIHarness):
-    """Tencent WorkBuddy AI / CodeBuddy CLI runner (`codebuddy -p`)."""
+    """Tencent WorkBuddy AI / CodeBuddy runner.
+
+    Prefers native macOS WorkBuddy AI.app desktop dispatch (so the user sees the real conversation
+    right inside WorkBuddy AI using their already-logged-in account, and we stream WorkBuddy's real
+    JSONL reply from `~/.workbuddy-ai/projects/*/*.jsonl` back to the phone!), with headless
+    `codebuddy -p` CLI fallback when running headless or when `CODEBUDDY_API_KEY` / `/login` is set.
+    """
 
     harness_id = "workbuddy"
     name = "WorkBuddy AI / CodeBuddy"
@@ -446,17 +473,39 @@ class WorkBuddyHarnessAdapter(_SubprocessCLIHarness):
         HarnessModelOption("custom", "自定义模型 ID…"),
     ]
 
+    _APP_BUNDLES = [
+        "/Applications/WorkBuddy AI.app",
+        "/Applications/WorkBuddy.app",
+    ]
     _APP_CLIS = [
         "/Applications/WorkBuddy AI.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy",
         "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy",
     ]
 
+    def __init__(
+        self,
+        *,
+        desktop_dispatch: Optional[Any] = None,
+        projects_dirs: Optional[List[Path]] = None,
+    ) -> None:
+        self._desktop_dispatch = desktop_dispatch
+        self._projects_dirs = projects_dirs or [
+            Path.home() / ".workbuddy-ai" / "projects",
+            Path.home() / ".workbuddy" / "projects",
+        ]
+
+    @classmethod
+    def _has_desktop_app(cls) -> bool:
+        return any(Path(p).exists() for p in cls._APP_BUNDLES)
+
     def detect(self) -> Tuple[bool, Optional[str], str]:
         binary = _find_binary(["codebuddy", "cbc", *self._APP_CLIS], env_var="WORKBUDDY_CLI_BIN")
         if binary:
             is_app_bundled = ".app/Contents/Resources" in binary
-            note = "已检测到 WorkBuddy AI 内置 CLI" if is_app_bundled else "已检测到 CodeBuddy CLI"
+            note = "已检测到 WorkBuddy AI 桌面端（原生直连）" if is_app_bundled else "已检测到 CodeBuddy CLI"
             return True, binary, note
+        if self._has_desktop_app():
+            return True, self._APP_BUNDLES[0], "已检测到 WorkBuddy AI 桌面端（原生直连）"
         return False, None, "未找到 WorkBuddy AI / CodeBuddy CLI"
 
     def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
@@ -490,13 +539,249 @@ class WorkBuddyHarnessAdapter(_SubprocessCLIHarness):
         cmd.extend(["--", req.prompt])
         return cmd, extra_env, None
 
+    def _snapshot_workbuddy_jsonls(self) -> Dict[Path, Tuple[int, int]]:
+        snap: Dict[Path, Tuple[int, int]] = {}
+        for root in self._projects_dirs:
+            if not root.is_dir():
+                continue
+            try:
+                for p in root.glob("*/*.jsonl"):
+                    try:
+                        st = p.stat()
+                        snap[p] = (int(st.st_mtime_ns), int(st.st_size))
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+        return snap
+
+    @staticmethod
+    def _extract_content_text(content: Any) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: List[str] = []
+            for item in content:
+                if isinstance(item, dict):
+                    t = item.get("text")
+                    if isinstance(t, str) and t:
+                        parts.append(t)
+            return "\n".join(parts)
+        return ""
+
+    @classmethod
+    def _parse_workbuddy_jsonl_after_prompt(
+        cls,
+        jsonl_path: Path,
+        prompt_needle: str,
+    ) -> Tuple[bool, str, str, bool]:
+        """Parse a WorkBuddy AI JSONL file and return `(matched_prompt, session_id, assistant_text, finished)`."""
+        try:
+            raw_lines = jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return False, "", "", False
+
+        matched_idx = -1
+        session_id = jsonl_path.stem
+        needle_clean = (prompt_needle or "").strip()
+        for idx, ln in enumerate(raw_lines):
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            if obj.get("sessionId"):
+                session_id = str(obj["sessionId"])
+            if obj.get("type") == "message" and obj.get("role") == "user":
+                utxt = cls._extract_content_text(obj.get("content"))
+                if not needle_clean or needle_clean in utxt:
+                    matched_idx = idx
+
+        if matched_idx < 0:
+            return False, session_id, "", False
+
+        assistant_parts: List[str] = []
+        finished = False
+        for ln in raw_lines[matched_idx + 1 :]:
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            otype = obj.get("type")
+            if otype == "message" and obj.get("role") == "assistant":
+                atxt = cls._extract_content_text(obj.get("content")).strip()
+                if atxt:
+                    assistant_parts.append(atxt)
+            elif otype == "acp-terminal-state":
+                finished = True
+
+        return True, session_id, "\n\n".join(assistant_parts).strip(), finished
+
+    async def _execute_via_desktop_app(self, req: HarnessRunRequest) -> Optional[HarnessRunResult]:
+        """Send prompt straight into WorkBuddy AI.app so it shows up in WorkBuddy's UI and stream back its reply."""
+        dispatcher = self._desktop_dispatch
+        if dispatcher is None:
+            if os.getenv("PYTEST_CURRENT_TEST") or not self._has_desktop_app():
+                return None
+            from ag_phone_bridge.remote.desktop_sender import AntigravityDesktopSender
+
+            sender = AntigravityDesktopSender()
+            if not sender.is_available():
+                return None
+
+            async def _direct_dispatch(prompt: str, new_chat: bool = True, title: str = "") -> Dict[str, Any]:
+                return await sender.send_to_workbuddy(text=prompt, new_chat=new_chat, title=title)
+
+            dispatcher = _direct_dispatch
+
+        before_snap = self._snapshot_workbuddy_jsonls()
+        desktop_prompt = req.prompt
+        if req.folder_path and str(req.folder_path) not in desktop_prompt:
+            desktop_prompt = f"工作目录：`{req.folder_path}`\n\n{desktop_prompt}"
+
+        send_res = await dispatcher(prompt=desktop_prompt, new_chat=True, title="")
+        if not isinstance(send_res, dict) or not send_res.get("ok"):
+            return None
+
+        # Match WorkBuddy's newly written JSONL transcript using the first non-empty line of the prompt
+        first_lines = [ln.strip() for ln in desktop_prompt.splitlines() if ln.strip()]
+        probe_needle = (first_lines[-1] if first_lines else desktop_prompt)[:40]
+        if len(probe_needle) < 4 and first_lines:
+            probe_needle = first_lines[0][:40]
+
+        deadline = time.monotonic() + min(240.0, float(self.timeout_seconds))
+        matched_path: Optional[Path] = None
+        session_id = ""
+        last_reply = ""
+        last_change_ts = time.monotonic()
+
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.55)
+            cur_snap = self._snapshot_workbuddy_jsonls()
+            candidates: List[Path] = []
+            if matched_path is not None and matched_path.exists():
+                candidates.append(matched_path)
+            else:
+                changed = [
+                    p
+                    for p, meta in cur_snap.items()
+                    if before_snap.get(p) != meta
+                ]
+                changed.sort(key=lambda p: cur_snap[p][0], reverse=True)
+                candidates.extend(changed[:6])
+
+            for cand in candidates:
+                matched, sid, reply_txt, finished = self._parse_workbuddy_jsonl_after_prompt(cand, probe_needle)
+                if not matched:
+                    # Fallback: if a brand-new JSONL appeared after send with any user message, accept it
+                    if cand not in before_snap:
+                        matched2, sid2, reply_txt2, finished2 = self._parse_workbuddy_jsonl_after_prompt(cand, "")
+                        if matched2:
+                            matched, sid, reply_txt, finished = matched2, sid2, reply_txt2, finished2
+                if not matched:
+                    continue
+                matched_path = cand
+                session_id = sid or cand.stem
+                if reply_txt and reply_txt != last_reply:
+                    last_reply = reply_txt
+                    last_change_ts = time.monotonic()
+                    _persist_harness_output(
+                        folder_path=req.folder_path,
+                        inbound_dir=req.inbound_dir,
+                        is_existing_project=req.is_existing_project,
+                        harness_name=self.name,
+                        raw_output=last_reply,
+                    )
+                if finished:
+                    final_txt = last_reply or "（WorkBuddy AI 桌面端已执行完毕，请在 WorkBuddy AI 窗口查看完整详情）"
+                    summary, resp_file = _persist_harness_output(
+                        folder_path=req.folder_path,
+                        inbound_dir=req.inbound_dir,
+                        is_existing_project=req.is_existing_project,
+                        harness_name=self.name,
+                        raw_output=final_txt,
+                    )
+                    return HarnessRunResult(
+                        ok=True,
+                        run_state="RUN_STATE_IDLE",
+                        summary=summary,
+                        conversation_id=f"wb:{session_id}",
+                        response_file=str(resp_file),
+                    )
+                # If we already have non-empty assistant output and it stayed idle for 8s, treat as completed
+                if last_reply and (time.monotonic() - last_change_ts) >= 8.0:
+                    summary, resp_file = _persist_harness_output(
+                        folder_path=req.folder_path,
+                        inbound_dir=req.inbound_dir,
+                        is_existing_project=req.is_existing_project,
+                        harness_name=self.name,
+                        raw_output=last_reply,
+                    )
+                    return HarnessRunResult(
+                        ok=True,
+                        run_state="RUN_STATE_IDLE",
+                        summary=summary,
+                        conversation_id=f"wb:{session_id}",
+                        response_file=str(resp_file),
+                    )
+                break
+
+            # If sent cleanly into WorkBuddy AI.app but no JSONL appeared within 12s, return honest confirmation
+            if matched_path is None and (time.monotonic() - last_change_ts) >= 12.0:
+                msg = "已将任务直接发送至 WorkBuddy AI 桌面端新对话并开始执行，请直接在 WorkBuddy AI 窗口查看实时进度。"
+                summary, resp_file = _persist_harness_output(
+                    folder_path=req.folder_path,
+                    inbound_dir=req.inbound_dir,
+                    is_existing_project=req.is_existing_project,
+                    harness_name=self.name,
+                    raw_output=msg,
+                )
+                return HarnessRunResult(
+                    ok=True,
+                    run_state="RUN_STATE_IDLE",
+                    summary=summary,
+                    conversation_id="wb:desktop",
+                    response_file=str(resp_file),
+                )
+
+        final_txt = last_reply or "WorkBuddy AI 桌面端仍在处理中，请在 WorkBuddy AI 窗口查看最新进展。"
+        summary, resp_file = _persist_harness_output(
+            folder_path=req.folder_path,
+            inbound_dir=req.inbound_dir,
+            is_existing_project=req.is_existing_project,
+            harness_name=self.name,
+            raw_output=final_txt,
+        )
+        return HarnessRunResult(
+            ok=True,
+            run_state="RUN_STATE_IDLE",
+            summary=summary,
+            conversation_id=f"wb:{session_id}" if session_id else "wb:desktop",
+            response_file=str(resp_file),
+        )
+
     async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
+        # Prefer WorkBuddy AI Desktop App when installed (visible in WorkBuddy AI history & reuses desktop login!)
+        if self._has_desktop_app() or self._desktop_dispatch is not None:
+            desktop_res = await self._execute_via_desktop_app(req)
+            if desktop_res is not None:
+                return desktop_res
+
+        # Fallback: headless `codebuddy -p` CLI
         res = await super().execute(req)
-        if res.ok and "authentication required" in (res.summary or "").lower():
+        combined_err = f"{res.summary or ''}\n{res.error or ''}".lower()
+        if "authentication required" in combined_err or "please use /login" in combined_err:
             return HarnessRunResult(
                 ok=False,
                 run_state="DISPATCH_FAILED",
-                error="WorkBuddy CLI 尚未登录：请在终端运行一次 codebuddy 并执行 /login 完成账号授权（或设置 CODEBUDDY_API_KEY）。",
+                error=(
+                    "WorkBuddy AI 未能执行：桌面端直连未就绪且 CLI 未登录。"
+                    "请重载一次 Antigravity 激活 WorkBuddy AI 桌面直连（可直接在 WorkBuddy AI 窗口里干活并留存记录），"
+                    "或在终端运行一次 codebuddy 并执行 /login。"
+                ),
                 response_file=res.response_file,
             )
         return res
@@ -1144,12 +1429,13 @@ class HarnessRegistry:
         ag_client: AntigravityClient,
         get_custom_cmd: Optional[Any] = None,
         approval_mgr: Optional[Any] = None,
+        workbuddy_desktop_dispatch: Optional[Any] = None,
     ) -> None:
         self._adapters: Dict[str, AgentHarness] = {}
         for adapter in (
             AntigravityHarness(ag_client),
             DeepSeekHarnessAdapter(),
-            WorkBuddyHarnessAdapter(),
+            WorkBuddyHarnessAdapter(desktop_dispatch=workbuddy_desktop_dispatch),
             CodexHarnessAdapter(),
             ClaudeCodeHarnessAdapter(),
             GeminiCLIHarnessAdapter(),

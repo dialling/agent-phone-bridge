@@ -482,6 +482,7 @@ class RemoteAntigravityBridge:
             ag_client=self.ag_client,
             get_custom_cmd=lambda: self.custom_harness_cmd,
             approval_mgr=self.approval_mgr,
+            workbuddy_desktop_dispatch=self.send_to_workbuddy_desktop,
         )
         self.power_mgr = KeepAwakeManager(self.workspace_root)
         preferred_harness = (
@@ -1320,29 +1321,86 @@ class RemoteAntigravityBridge:
             return False
         return cid in self.get_connected_pane_convs(max_age_sec=max_age_sec)
 
-    def register_desktop_bridge(self, *, available: bool = True, pid: int = 0) -> Dict[str, Any]:
+    def register_desktop_bridge(
+        self,
+        *,
+        available: bool = True,
+        pid: int = 0,
+        capabilities: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         """Record a live heartbeat from an Antigravity-hosted MCP worker that holds macOS Accessibility trust."""
         entry = {
             "available": bool(available),
             "pid": int(pid or os.getpid()),
+            "capabilities": list(capabilities or ["antigravity"]),
             "ts": time.time(),
         }
         self._atomic_write_json(self.desktop_bridge_path, entry)
         return entry
 
-    def is_desktop_bridge_alive(self, max_age_sec: float = 25.0) -> bool:
+    def is_desktop_bridge_alive(self, max_age_sec: float = 25.0, capability: Optional[str] = None) -> bool:
         if os.getenv("PYTEST_CURRENT_TEST"):
             return False
         data = self._load_json_safe(self.desktop_bridge_path, {})
         if not isinstance(data, dict) or not data.get("available"):
             return False
-        return (time.time() - float(data.get("ts") or 0.0)) <= max_age_sec
+        if (time.time() - float(data.get("ts") or 0.0)) > max_age_sec:
+            return False
+        if capability:
+            caps = data.get("capabilities")
+            if not isinstance(caps, list) or capability not in caps:
+                return False
+        return True
 
     def is_desktop_direct_available(self) -> bool:
         return self.desktop_sender.is_available() or self.is_desktop_bridge_alive()
 
     def can_direct_deliver(self, conv_id: str) -> bool:
         return self.is_aux_pane_connected(conv_id) or self.is_desktop_direct_available()
+
+    async def send_to_workbuddy_desktop(
+        self,
+        *,
+        prompt: str,
+        new_chat: bool = True,
+        title: str = "",
+        timeout: float = 14.0,
+    ) -> Dict[str, Any]:
+        """Deliver a prompt straight into the native macOS WorkBuddy AI.app window (direct AX or via Antigravity MCP worker)."""
+        clean_prompt = (prompt or "").strip()
+        if not clean_prompt:
+            return {"ok": False, "error": "empty_prompt"}
+        if self.desktop_sender.is_available():
+            return await self.desktop_sender.send_to_workbuddy(
+                text=clean_prompt,
+                new_chat=new_chat,
+                title=title,
+                timeout=timeout,
+            )
+        if not self.is_desktop_bridge_alive(capability="workbuddy"):
+            return {"ok": False, "error": "workbuddy_desktop_bridge_not_ready"}
+
+        item = self.enqueue_pending_reply(
+            conv_id="wb:new" if new_chat else f"wb:{title or 'current'}",
+            user_text=clean_prompt[:120],
+            delivery_text=clean_prompt,
+            title="" if new_chat else title,
+            send_mode="new" if new_chat else "continue",
+            action="workbuddy_send",
+        )
+        rid = str(item.get("reply_id") or "")
+        deadline = time.monotonic() + max(4.0, float(timeout))
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.08)
+            st = self.get_reply_status(rid)
+            if not st:
+                break
+            status = str(st.get("status") or "")
+            if status == "delivered":
+                return {"ok": True, "method": st.get("delivery_via") or "workbuddy_ax_bridge"}
+            if status == "failed":
+                return {"ok": False, "error": str(st.get("error") or "workbuddy_desktop_failed")}
+        return {"ok": False, "error": "workbuddy_desktop_bridge_timeout"}
 
     def _load_reply_queue(self) -> List[Dict[str, Any]]:
         raw = self._load_json_safe(self.reply_queue_path, [])
@@ -1480,7 +1538,7 @@ class RemoteAntigravityBridge:
                         if "send_now_triggered" in meta:
                             it["send_now_triggered"] = bool(meta["send_now_triggered"])
                 else:
-                    it["status"] = "queued"
+                    it["status"] = "failed" if str(it.get("action") or "").lower() == "workbuddy_send" else "queued"
                     it["error"] = str(error or "")[:240]
                 self._save_reply_queue(items)
                 return dict(it)

@@ -286,37 +286,7 @@ if !AXIsProcessTrusted() {
     emit(SendResp(ok: false, error: "accessibility_not_trusted", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
 }
 
-let agApps = NSWorkspace.shared.runningApplications.filter {
-    $0.bundleIdentifier == "com.google.antigravity" || $0.localizedName == "Antigravity"
-}
-guard let agApp = agApps.first else {
-    emit(SendResp(ok: false, error: "antigravity_not_running", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
-}
-
-let prevFront = NSWorkspace.shared.frontmostApplication
-let axApp = AXUIElementCreateApplication(agApp.processIdentifier)
-AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-
-var wins = getAttr(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []
-if wins.isEmpty {
-    agApp.unhide()
-    usleep(120_000)
-    wins = getAttr(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []
-}
-guard let win = wins.first else {
-    emit(SendResp(ok: false, error: "antigravity_no_window", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
-}
-
-var curURL = getCurrentWebAreaURL(win)
-if curURL.isEmpty {
-    for _ in 0..<12 {
-        usleep(40_000)
-        curURL = getCurrentWebAreaURL(win)
-        if !curURL.isEmpty { break }
-    }
-}
-
-// Save clipboard so we never overwrite user's copied content
+// Save clipboard early so BOTH Antigravity & WorkBuddy branches never overwrite user's copied content
 let pb = NSPasteboard.general
 var savedClipboard: [[NSPasteboard.PasteboardType: Data]] = []
 if let items = pb.pasteboardItems {
@@ -338,6 +308,276 @@ func restoreClipboard() {
             newItems.append(ni)
         }
         pb.writeObjects(newItems)
+    }
+}
+
+let prevFront = NSWorkspace.shared.frontmostApplication
+
+// ------------------------------------------------------------------
+// Branch A: Native WorkBuddy AI Desktop App delivery (`action == "workbuddy_send"`)
+// ------------------------------------------------------------------
+if actionKind == "workbuddy_send" {
+    func findWorkBuddyApp() -> NSRunningApplication? {
+        let running = NSWorkspace.shared.runningApplications
+        if let exact = running.first(where: { ($0.localizedName ?? "") == "WorkBuddy AI" }) { return exact }
+        if let exact2 = running.first(where: { ($0.localizedName ?? "") == "WorkBuddy" }) { return exact2 }
+        return running.first(where: {
+            let n = $0.localizedName ?? ""
+            return n.hasPrefix("WorkBuddy") && !n.contains("Helper") && !n.contains("Networking") && !n.contains("Computer Use")
+        })
+    }
+
+    var wbApp = findWorkBuddyApp()
+    if wbApp == nil {
+        for appPath in ["/Applications/WorkBuddy AI.app", "/Applications/WorkBuddy.app"] {
+            if FileManager.default.fileExists(atPath: appPath) {
+                _ = NSWorkspace.shared.open(URL(fileURLWithPath: appPath))
+                for _ in 0..<40 {
+                    usleep(120_000)
+                    wbApp = findWorkBuddyApp()
+                    if wbApp != nil { break }
+                }
+                break
+            }
+        }
+    }
+    guard let targetWb = wbApp else {
+        restoreClipboard()
+        emit(SendResp(ok: false, error: "workbuddy_not_running", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
+    }
+
+    let wbAx = AXUIElementCreateApplication(targetWb.processIdentifier)
+    AXUIElementSetAttributeValue(wbAx, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+
+    var wbWins = getAttr(wbAx, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    if wbWins.isEmpty {
+        targetWb.unhide()
+        targetWb.activate(options: [.activateIgnoringOtherApps])
+        for _ in 0..<25 {
+            usleep(120_000)
+            wbWins = getAttr(wbAx, kAXWindowsAttribute) as? [AXUIElement] ?? []
+            if !wbWins.isEmpty { break }
+        }
+    }
+    guard let wbWin = wbWins.first else {
+        restoreClipboard()
+        emit(SendResp(ok: false, error: "workbuddy_no_window", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
+    }
+
+    let wantNewChat = (sendMode == "new") || convId == "new" || titleHint.isEmpty
+    if wantNewChat {
+        var newBtn: AXUIElement? = nil
+        walkTree(wbWin, maxDepth: 22, maxNodes: 6000) { el, _, role in
+            if role == "AXRadioButton" || role == "AXButton" {
+                let t = getStringAttr(el, kAXTitleAttribute)
+                let d = getStringAttr(el, kAXDescriptionAttribute)
+                if t == "新建任务" || d == "新建任务" || t == "新建对话" || d == "新建对话" || t == "New Task" {
+                    newBtn = el
+                    return false
+                }
+            }
+            return true
+        }
+        if let nb = newBtn {
+            _ = AXUIElementPerformAction(nb, kAXPressAction as CFString)
+            usleep(280_000)
+        }
+    } else {
+        let needleTitle = String(titleHint.prefix(24))
+        var convBtn: AXUIElement? = nil
+        walkTree(wbWin, maxDepth: 22, maxNodes: 6000) { el, _, role in
+            if role == "AXButton" {
+                let t = getStringAttr(el, kAXTitleAttribute)
+                if !needleTitle.isEmpty && t.contains(needleTitle) {
+                    convBtn = el
+                    return false
+                }
+            }
+            return true
+        }
+        if let cb = convBtn {
+            _ = AXUIElementPerformAction(cb, kAXPressAction as CFString)
+            usleep(260_000)
+        }
+    }
+
+    var wbInput: AXUIElement? = nil
+    for _ in 0..<24 {
+        var best: AXUIElement? = nil
+        var bestScore: CGFloat = -1
+        walkTree(wbWin, maxDepth: 32, maxNodes: 10000) { el, _, role in
+            if role == "AXTextArea" {
+                let pt = getPoint(el) ?? CGPoint.zero
+                let sz = getSize(el) ?? CGSize.zero
+                let score = pt.y * 2.0 + sz.width
+                if score > bestScore {
+                    bestScore = score
+                    best = el
+                }
+            }
+            return true
+        }
+        if best != nil {
+            wbInput = best
+            break
+        }
+        usleep(50_000)
+    }
+
+    guard let chatBox = wbInput else {
+        restoreClipboard()
+        emit(SendResp(ok: false, error: "workbuddy_input_not_found", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
+    }
+
+    let savedMouse = CGEvent(source: nil)?.location
+    targetWb.unhide()
+    _ = AXUIElementPerformAction(wbWin, kAXRaiseAction as CFString)
+    targetWb.activate(options: [.activateIgnoringOtherApps])
+    for _ in 0..<25 {
+        if targetWb.isActive { break }
+        usleep(40_000)
+    }
+    usleep(120_000)
+
+    func findWbSendBtn() -> (AXUIElement?, Bool) {
+        var foundBtn: AXUIElement? = nil
+        var bestSendY: CGFloat = -1
+        var isEnabled = false
+        walkTree(wbWin, maxDepth: 32, maxNodes: 10000) { el, _, role in
+            if role == "AXButton" {
+                let t = getStringAttr(el, kAXTitleAttribute)
+                let d = getStringAttr(el, kAXDescriptionAttribute)
+                let dl = d.lowercased()
+                let tl = t.lowercased()
+                if d == "发送" || t == "发送" || dl == "send" || tl == "send" || d.hasPrefix("发送") {
+                    let y = (getPoint(el) ?? CGPoint.zero).y
+                    if y >= bestSendY {
+                        bestSendY = y
+                        foundBtn = el
+                        if let en = getAttr(el, kAXEnabledAttribute) as? Bool {
+                            isEnabled = en
+                        } else if let enNum = getAttr(el, kAXEnabledAttribute) as? NSNumber {
+                            isEnabled = enNum.boolValue
+                        }
+                    }
+                }
+            }
+            return true
+        }
+        return (foundBtn, isEnabled)
+    }
+
+    pb.clearContents()
+    pb.setString(msgText, forType: .string)
+    usleep(30_000)
+
+    var pasteConfirmed = false
+    for attempt in 0..<2 {
+        _ = AXUIElementPerformAction(chatBox, kAXPressAction as CFString)
+        _ = AXUIElementSetAttributeValue(chatBox, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if let pt = getPoint(chatBox), let sz = getSize(chatBox), sz.width > 10, sz.height > 10 {
+            let clickX = pt.x + min(80, sz.width * (attempt == 0 ? 0.25 : 0.5))
+            let clickY = pt.y + sz.height * 0.5
+            postClick(at: CGPoint(x: clickX, y: clickY))
+        }
+        usleep(90_000)
+        postKey(keyCode: 9, flags: .maskCommand) // Cmd+V
+        for _ in 0..<10 {
+            usleep(60_000)
+            let (_, en) = findWbSendBtn()
+            if en {
+                pasteConfirmed = true
+                break
+            }
+        }
+        if pasteConfirmed { break }
+    }
+
+    if !pasteConfirmed {
+        restoreClipboard()
+        if let sm = savedMouse { CGWarpMouseCursorPosition(sm) }
+        if restoreFocus, let pf = prevFront, pf.processIdentifier != targetWb.processIdentifier {
+            pf.activate(options: [])
+        }
+        emit(SendResp(ok: false, error: "workbuddy_paste_not_accepted", method: nil, conv_id: convId, was_already_open: !wantNewChat, queued_with_send_now: false, send_now_triggered: false, elapsed_ms: elapsedMs()))
+    }
+
+    var methodUsed = "workbuddy_ax_enter"
+    let (sb0, _) = findWbSendBtn()
+    if let sb = sb0 {
+        if AXUIElementPerformAction(sb, kAXPressAction as CFString) == .success {
+            methodUsed = "workbuddy_ax_btn"
+        }
+        usleep(180_000)
+        let (sbAfter, stillEnabled) = findWbSendBtn()
+        if stillEnabled, let sba = sbAfter, let pt = getPoint(sba), let sz = getSize(sba), sz.width > 4, sz.height > 4 {
+            postClick(at: CGPoint(x: pt.x + sz.width * 0.5, y: pt.y + sz.height * 0.5))
+            methodUsed = "workbuddy_ax_click"
+            usleep(180_000)
+        }
+    } else {
+        postKey(keyCode: 36)
+        usleep(180_000)
+    }
+
+    let (_, stillEnabledFinal) = findWbSendBtn()
+    var submitted = !stillEnabledFinal
+    if !submitted {
+        // Fallback: press Return inside focused editor
+        postKey(keyCode: 36)
+        usleep(220_000)
+        let (_, stillEn2) = findWbSendBtn()
+        submitted = !stillEn2
+        if submitted { methodUsed = "workbuddy_ax_enter" }
+    }
+
+    restoreClipboard()
+    if let sm = savedMouse {
+        CGWarpMouseCursorPosition(sm)
+    }
+    if restoreFocus, let pf = prevFront, pf.processIdentifier != targetWb.processIdentifier {
+        pf.activate(options: [])
+    }
+    emit(SendResp(
+        ok: submitted,
+        error: submitted ? nil : "workbuddy_submit_not_confirmed",
+        method: methodUsed,
+        conv_id: convId,
+        was_already_open: !wantNewChat,
+        queued_with_send_now: false,
+        send_now_triggered: false,
+        elapsed_ms: elapsedMs()
+    ))
+}
+
+let agApps = NSWorkspace.shared.runningApplications.filter {
+    $0.bundleIdentifier == "com.google.antigravity" || $0.localizedName == "Antigravity"
+}
+guard let agApp = agApps.first else {
+    restoreClipboard()
+    emit(SendResp(ok: false, error: "antigravity_not_running", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
+}
+
+let axApp = AXUIElementCreateApplication(agApp.processIdentifier)
+AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+
+var wins = getAttr(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []
+if wins.isEmpty {
+    agApp.unhide()
+    usleep(120_000)
+    wins = getAttr(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []
+}
+guard let win = wins.first else {
+    restoreClipboard()
+    emit(SendResp(ok: false, error: "antigravity_no_window", method: nil, conv_id: convId, was_already_open: nil, queued_with_send_now: nil, send_now_triggered: nil, elapsed_ms: elapsedMs()))
+}
+
+var curURL = getCurrentWebAreaURL(win)
+if curURL.isEmpty {
+    for _ in 0..<12 {
+        usleep(40_000)
+        curURL = getCurrentWebAreaURL(win)
+        if !curURL.isEmpty { break }
     }
 }
 
@@ -642,3 +882,23 @@ class AntigravityDesktopSender:
                     pass
             err = stderr_b.decode("utf-8", errors="replace").strip()
             return {"ok": False, "error": err or raw or f"exit_{proc.returncode}"}
+
+    async def send_to_workbuddy(
+        self,
+        *,
+        text: str,
+        new_chat: bool = True,
+        title: str = "",
+        restore_focus: bool = True,
+        timeout: float = 15.0,
+    ) -> Dict[str, Any]:
+        """Deliver `text` directly into the native macOS WorkBuddy AI.app window via Accessibility."""
+        return await self.send_to_conversation(
+            conv_id="new" if new_chat else (title or "current"),
+            text=text,
+            title="" if new_chat else title,
+            send_mode="new" if new_chat else "continue",
+            action="workbuddy_send",
+            restore_focus=restore_focus,
+            timeout=timeout,
+        )
