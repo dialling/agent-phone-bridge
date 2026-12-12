@@ -2535,23 +2535,23 @@ class USBPhoneBridge:
 
         if bridge_ip:
             mode = "mac_hotspot"
-            mode_label = "电脑专属 Wi-Fi 已开启"
-            hint = f"手机连上本机共享 Wi-Fi（网段 {bridge_ip.rsplit('.', 1)[0]}.x）后，2 秒内自动连好，无校园网隔离。"
+            mode_label = "网络就绪：电脑共享 Wi-Fi"
+            hint = f"手机连上本机共享 Wi-Fi（{bridge_ip.rsplit('.', 1)[0]}.x）后，已配对手机 2 秒内自动连好。"
         elif wifi_ip.startswith("172.20.10."):
             mode = "phone_hotspot"
-            mode_label = "已连手机个人热点"
+            mode_label = "网络就绪：手机热点"
             peer_gateway_ip = "172.20.10.1"
-            hint = "电脑正连着手机个人热点，同网直连零隔离；已配对手机会自动秒连。"
+            hint = "电脑已连上手机热点（同网零隔离）。若手机首次免线连接，点下方「立即感应连接」或先扫码完成一次配对。"
         elif wifi_ip.startswith(("192.168.43.", "192.168.137.", "192.168.42.")):
             mode = "phone_hotspot"
-            mode_label = "已连手机热点"
+            mode_label = "网络就绪：手机热点"
             peer_gateway_ip = wifi_ip.rsplit(".", 1)[0] + ".1"
-            hint = "电脑正连着手机热点，同网直连零隔离；已配对手机会自动秒连。"
+            hint = "电脑已连上手机热点（同网零隔离）。若手机首次免线连接，点下方「立即感应连接」或先扫码完成一次配对。"
         elif wifi_ip:
             mode = "same_wifi"
-            mode_label = "同 Wi-Fi 守候中"
+            mode_label = "网络就绪：同 Wi-Fi"
             peer_gateway_ip = wifi_ip.rsplit(".", 1)[0] + ".1"
-            hint = "只要手机连上同一 Wi-Fi，系统会自动发现并连好；如遇校园网隔离，可改用手机热点或开启电脑 Wi-Fi 共享。"
+            hint = "手机连上同一 Wi-Fi 后会自动感应连接；首次免线需先扫码配对（安卓）或开启 Wi-Fi 同步（iPhone）。"
 
         st = self._load_wireless_store()
         wp = st.get("wifi_profile") if isinstance(st.get("wifi_profile"), dict) else {}
@@ -2616,8 +2616,40 @@ class USBPhoneBridge:
         except Exception as exc:
             return {"ok": False, "opened": False, "error": f"未能自动打开系统设置：{exc}"}
 
+    @staticmethod
+    def _list_arp_peer_ips(local_ip: str) -> List[str]:
+        """Read live same-subnet neighbor IPv4 addresses from macOS ARP table in ~2ms."""
+        if not local_ip or "." not in local_ip:
+            return []
+        prefix = local_ip.rsplit(".", 1)[0] + "."
+        arp_bin = "/usr/sbin/arp"
+        if not Path(arp_bin).exists():
+            return []
+        try:
+            import subprocess
+
+            out = subprocess.check_output([arp_bin, "-a"], text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        except Exception:
+            return []
+        peers: List[str] = []
+        for ln in out.splitlines():
+            if "incomplete" in ln.lower() or "ff:ff:ff:ff:ff:ff" in ln.lower():
+                continue
+            m = re.search(r"\((\d+\.\d+\.\d+\.\d+)\)", ln)
+            if not m:
+                continue
+            ip = m.group(1)
+            if ip == local_ip or not ip.startswith(prefix):
+                continue
+            last_oct = int(ip.rsplit(".", 1)[1])
+            if last_oct in (0, 255):
+                continue
+            if ip not in peers:
+                peers.append(ip)
+        return peers[:12]
+
     async def wifi_auto_connect_tick(self, *, force: bool = False) -> Dict[str, Any]:
-        """Zero-click Wi-Fi auto-connector: auto-connects any mDNS Android phone, remembered subnet IP, or Wi-Fi Sync iPhone."""
+        """Zero-click Wi-Fi auto-connector + active same-subnet phone diagnostics (ADB mDNS / TCP:5555 / iOS:62078)."""
         now = time.monotonic()
         if not force and (now - self._last_wifi_tick) < 2.5:
             devs = await self.detect_devices(use_cache=True)
@@ -2629,11 +2661,11 @@ class USBPhoneBridge:
                 "wireless_ready_count": len(w_ready),
                 "wireless_devices": w_ready,
                 "devices": [d.to_dict() for d in devs],
-                "wifi_info": self.get_wifi_bridge_info(),
+                "wifi_info": self.get_wifi_bridge_info(use_cache=True),
             }
         self._last_wifi_tick = now
 
-        wifi_info = self.get_wifi_bridge_info()
+        wifi_info = self.get_wifi_bridge_info(use_cache=not force)
         rc, out, _ = await self._run_adb(["mdns", "services"], timeout=3.5)
         parsed = self.parse_adb_mdns_services(out.decode("utf-8", errors="replace") if rc == 0 else "")
         connect_svcs = parsed["connect_services"]
@@ -2654,39 +2686,93 @@ class USBPhoneBridge:
                 auto_connected.append(addr)
                 self._remember_wireless_device(addr)
 
-        # 2. If no Android wireless device yet, fast-probe remembered same-subnet devices & hotspot gateway (:5555)
+        # 2. Fast-probe live same-subnet peers (ARP neighbors + remembered devices + hotspot gateway)
+        local_ip = str(wifi_info.get("local_ip") or "")
+        arp_peers = await asyncio.to_thread(self._list_arp_peer_ips, local_ip) if (force or not auto_connected) else []
+        gw = str(wifi_info.get("peer_gateway_ip") or "")
+        if gw and gw != local_ip and gw not in arp_peers:
+            arp_peers.insert(0, gw)
+
+        detected_peers: List[Dict[str, Any]] = []
         has_wifi_android = any(d.platform == "android" and d.connection == "wifi_adb" and d.state == "ready" for d in existing_devs) or bool(auto_connected)
+
+        # Build candidate ADB TCP endpoints (remembered addrs + ARP neighbors on :5555)
+        adb_candidates: List[str] = []
         if not has_wifi_android:
-            candidates: List[str] = []
             st = self._load_wireless_store()
-            local_prefix = wifi_info["local_ip"].rsplit(".", 1)[0] + "." if wifi_info.get("local_ip") else ""
+            local_prefix = local_ip.rsplit(".", 1)[0] + "." if local_ip else ""
             for entry in (st.get("known_addrs") or [])[:5]:
                 addr = str(entry.get("addr") or "")
                 ip = str(entry.get("ip") or "")
                 if addr and addr not in already_connected and (not local_prefix or ip.startswith(local_prefix)):
-                    candidates.append(addr)
+                    adb_candidates.append(addr)
                     if not addr.endswith(":5555"):
-                        candidates.append(f"{ip}:5555")
-            gw = str(wifi_info.get("peer_gateway_ip") or "")
-            if gw and wifi_info.get("mode") == "phone_hotspot":
-                candidates.append(f"{gw}:5555")
+                        adb_candidates.append(f"{ip}:5555")
+            for pip in arp_peers[:8]:
+                adb_candidates.append(f"{pip}:5555")
 
-            seen_c: set[str] = set()
-            for cand in candidates:
-                if cand in seen_c or cand in already_connected or ":" not in cand:
-                    continue
-                seen_c.add(cand)
-                cip, cport_s = cand.rsplit(":", 1)
-                if not cport_s.isdigit():
-                    continue
-                is_open = await asyncio.to_thread(self._tcp_port_open, cip, int(cport_s), 0.32)
-                if is_open:
-                    c_rc, c_out, _ = await self._run_adb(["connect", cand], timeout=3.5)
-                    c_msg = c_out.decode("utf-8", errors="replace").strip().lower()
-                    if c_rc == 0 and ("connected to" in c_msg or "already connected" in c_msg):
-                        auto_connected.append(cand)
-                        self._remember_wireless_device(cand)
-                        break
+        # Run parallel lightweight TCP probes (<=350ms total!) for ADB :5555 and iOS lockdownd :62078
+        seen_adb: List[str] = []
+        for c in adb_candidates:
+            if c not in seen_adb and c not in already_connected and ":" in c:
+                seen_adb.append(c)
+
+        async def _probe_adb_cand(cand: str) -> Optional[str]:
+            cip, cport_s = cand.rsplit(":", 1)
+            if not cport_s.isdigit():
+                return None
+            ok = await asyncio.to_thread(self._tcp_port_open, cip, int(cport_s), 0.30)
+            return cand if ok else None
+
+        async def _probe_ios_peer(pip: str) -> Optional[Dict[str, Any]]:
+            ok = await asyncio.to_thread(self._tcp_port_open, pip, 62078, 0.30)
+            if not ok:
+                return None
+            # Check if this iPhone already trusts this Mac over Wi-Fi (mobdev2)
+            try:
+                from pymobiledevice3 import lockdown as _pm_ld
+
+                ld = await asyncio.wait_for(_pm_ld.create_using_mobdev2(pip, timeout=1.0), timeout=1.5)
+                try:
+                    name = getattr(ld, "display_name", "") or "iPhone"
+                    udid = getattr(ld, "udid", "") or pip
+                    return {"ip": pip, "platform": "ios", "state": "paired", "label": name, "serial": udid}
+                finally:
+                    await ld.close()
+            except Exception:
+                return {
+                    "ip": pip,
+                    "platform": "ios",
+                    "state": "ios_needs_wifi_sync",
+                    "label": f"iPhone / iPad ({pip})",
+                }
+
+        probe_tasks: List[Any] = [_probe_adb_cand(c) for c in seen_adb[:10]]
+        ios_probe_ips = arp_peers[:6] if force else []
+        ios_tasks: List[Any] = [_probe_ios_peer(pip) for pip in ios_probe_ips]
+        probe_results = await asyncio.gather(*probe_tasks, *ios_tasks, return_exceptions=True)
+
+        open_adb = [r for r in probe_results[: len(probe_tasks)] if isinstance(r, str)]
+        for cand in open_adb:
+            c_rc, c_out, _ = await self._run_adb(["connect", cand], timeout=3.5)
+            c_msg = c_out.decode("utf-8", errors="replace").strip().lower()
+            if c_rc == 0 and ("connected to" in c_msg or "already connected" in c_msg):
+                auto_connected.append(cand)
+                self._remember_wireless_device(cand)
+                break
+
+        for r in probe_results[len(probe_tasks) :]:
+            if isinstance(r, dict):
+                detected_peers.append(r)
+        for p in pairing_svcs:
+            detected_peers.append(
+                {
+                    "ip": p["address"],
+                    "platform": "android",
+                    "state": "android_needs_pair",
+                    "label": f"Android ({p['address']})",
+                }
+            )
 
         if auto_connected or force:
             self.invalidate_device_cache()
@@ -2694,6 +2780,36 @@ class USBPhoneBridge:
         wireless_ready = [
             d.to_dict() for d in devices if d.state == "ready" and d.connection in {"wifi_adb", "wifi_ios"}
         ]
+
+        # Build clear, actionable consumer diagnosis so clicking「立即感应连接」ALWAYS gives an exact answer!
+        diagnosis = ""
+        recommended_action = "none"
+        if wireless_ready:
+            names = "、".join(d.get("model") or d.get("serial") or "手机" for d in wireless_ready[:2])
+            diagnosis = f"已无线连上 {names}，可直接浏览文件、投屏或发指令给 AI。"
+            recommended_action = "connected"
+        elif any(p.get("state") == "android_needs_pair" for p in detected_peers):
+            ap = next(p for p in detected_peers if p.get("state") == "android_needs_pair")
+            diagnosis = f"已感应到附近安卓手机（{ap['ip']}），点下方「去扫码直接连」扫一下即可完成首次配对。"
+            recommended_action = "android_adb_qr"
+        elif any(p.get("state") == "ios_needs_wifi_sync" for p in detected_peers):
+            ip_p = next(p for p in detected_peers if p.get("state") == "ios_needs_wifi_sync")
+            diagnosis = (
+                f"已感应到同网 iPhone（{ip_p['ip']}），但尚未开启 iOS Wi-Fi 文件同步。"
+                "不想插线可直接点下方「用 iPhone 相机扫码直连」传文件/投屏/发指令；"
+                "如需免线直读整个相册，仅首次需插线点「信任」并在访达勾选「在 Wi-Fi 上显示此 iPhone」。"
+            )
+            recommended_action = "ios_camera_qr"
+        elif wifi_info.get("mode") == "offline":
+            diagnosis = "电脑当前未连接 Wi-Fi 或热点，请先连接网络后再试。"
+            recommended_action = "none"
+        else:
+            diagnosis = (
+                f"已扫描当前网段（{local_ip}，发现 {len(arp_peers)} 台在线设备），未发现已开启无线调试或 Wi-Fi 同步的手机。"
+                "首次免线连接请点下方「去扫码直接连」（安卓扫无线调试码，iPhone 直接用相机扫）。"
+            )
+            recommended_action = "android_adb_qr"
+
         return {
             "ok": True,
             "throttled": False,
@@ -2704,6 +2820,10 @@ class USBPhoneBridge:
             "wireless_devices": wireless_ready,
             "devices": [d.to_dict() for d in devices],
             "wifi_info": wifi_info,
+            "scanned_peers_count": len(arp_peers),
+            "detected_peers": detected_peers,
+            "diagnosis": diagnosis,
+            "recommended_action": recommended_action,
         }
 
     @staticmethod

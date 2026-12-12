@@ -927,6 +927,21 @@ const html = `<!doctype html>
       border: 1px solid var(--line);
     }
     .wl-wifi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .wl-wifi-result {
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-1);
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--ink-1);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .wl-wifi-result[hidden] { display: none; }
+    .wl-wifi-result[data-tone="ok"] { border-color: rgba(74, 194, 107, 0.45); background: rgba(74, 194, 107, 0.08); }
+    .wl-wifi-result[data-tone="warn"] { border-color: rgba(212, 167, 44, 0.45); background: rgba(212, 167, 44, 0.08); }
     .wl-wifi-qr-top { display: flex; gap: 10px; align-items: center; }
     .wl-advanced { font-size: 12px; color: var(--ink-2); }
     .wl-advanced summary { cursor: pointer; user-select: none; padding: 2px 0; }
@@ -1203,6 +1218,7 @@ const html = `<!doctype html>
               <button id="btn-wl-wifi-now" class="btn-primary btn-sm" type="button">立即感应连接</button>
               <button id="btn-wl-open-sharing" class="btn-ghost btn-sm" type="button">开启电脑专属 Wi-Fi</button>
             </div>
+            <div id="wl-wifi-result" class="wl-wifi-result" hidden></div>
           </div>
 
           <div class="wl-wifi-qr-card">

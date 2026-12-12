@@ -1747,9 +1747,59 @@ async function startWirelessQrFlow(forceRefresh = false) {
   }, 700);
 }
 
+function renderWifiScanResult(sc: Record<string, unknown>, showAlways = false) {
+  const box = document.getElementById('wl-wifi-result') as HTMLDivElement | null;
+  if (!box) return;
+  const diag = String(sc.diagnosis || '').trim();
+  const rec = String(sc.recommended_action || 'none');
+  const wCnt = Number(sc.wireless_ready_count || 0);
+  if (!diag && !showAlways) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.setAttribute('data-tone', wCnt > 0 ? 'ok' : 'warn');
+  let actionsHtml = '';
+  if (rec === 'ios_camera_qr') {
+    actionsHtml = `<div class="row-actions" style="flex-wrap:wrap">
+      <button id="btn-wl-jump-cam" class="btn-primary btn-sm" type="button">用 iPhone 相机扫码直连（免插线）</button>
+      <button id="btn-wl-jump-adb" class="btn-ghost btn-sm" type="button">安卓扫码配对</button>
+    </div>`;
+  } else if (rec === 'android_adb_qr') {
+    actionsHtml = `<div class="row-actions" style="flex-wrap:wrap">
+      <button id="btn-wl-jump-adb" class="btn-primary btn-sm" type="button">去扫码直接连（安卓全能力）</button>
+      <button id="btn-wl-jump-cam" class="btn-ghost btn-sm" type="button">iPhone / 相机直接扫</button>
+    </div>`;
+  }
+  box.innerHTML = `<div>${escapeHtml(diag || '已扫描当前网段，未发现已配对手机。')}</div>${actionsHtml}`;
+  document.getElementById('btn-wl-jump-cam')?.addEventListener('click', () => {
+    wlQrKind = 'cam';
+    switchWirelessTab('qr');
+    renderWlQrCard();
+  });
+  document.getElementById('btn-wl-jump-adb')?.addEventListener('click', () => {
+    wlQrKind = 'adb';
+    switchWirelessTab('qr');
+    renderWlQrCard();
+  });
+}
+
 async function runWifiSync(force = false, silent = false) {
   if (!mcpConnected) return;
-  if (!silent) setFeedback('正在感应同 Wi-Fi 手机…', 'neutral');
+  const btnNow = document.getElementById('btn-wl-wifi-now') as HTMLButtonElement | null;
+  const resBox = document.getElementById('wl-wifi-result') as HTMLDivElement | null;
+  if (!silent) {
+    setFeedback('正在感应周围手机…', 'neutral');
+    if (btnNow) {
+      btnNow.disabled = true;
+      btnNow.textContent = '感应中…';
+    }
+    if (resBox) {
+      resBox.hidden = false;
+      resBox.setAttribute('data-tone', 'neutral');
+      resBox.textContent = '正在扫描当前 Wi-Fi / 热点下的手机…';
+    }
+  }
   try {
     const res = await callWirelessApi('wifi_sync', { force });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
@@ -1758,19 +1808,36 @@ async function runWifiSync(force = false, silent = false) {
     if (Array.isArray(sc.devices) && (wCnt > 0 || !silent)) {
       applyWirelessDevices(sc.devices, '已通过 Wi-Fi 自动连上手机！');
     }
+    if (!silent || wCnt > 0) {
+      renderWifiScanResult(sc, !silent);
+    }
     if (!silent) {
       if (wCnt > 0) {
         setFeedback('已通过 Wi-Fi 自动连上手机，免数据线直接可用', 'ok');
+        const box = document.getElementById('wireless-box') as HTMLDivElement | null;
+        window.setTimeout(() => {
+          if (box) box.hidden = true;
+        }, 1200);
       } else {
-        setFeedback('已开启 Wi-Fi 守候：手机连上同一 Wi-Fi 后 2 秒内自动连好', 'neutral');
+        setFeedback(String(sc.diagnosis || '未发现已配对手机，请点卡片内按钮扫码直连'), 'warn');
       }
     }
-  } catch {
+  } catch (err) {
     const ipEl = document.getElementById('wl-wifi-ip');
     if (ipEl && ipEl.textContent?.includes('正在检测')) {
       ipEl.textContent = '暂未检测到网络，请点「立即感应连接」重试';
     }
+    if (!silent && resBox) {
+      resBox.hidden = false;
+      resBox.setAttribute('data-tone', 'warn');
+      resBox.textContent = `感应请求失败：${String(err)}`;
+    }
     if (!silent) setFeedback('Wi-Fi 感应暂不可用', 'warn');
+  } finally {
+    if (!silent && btnNow) {
+      btnNow.disabled = false;
+      btnNow.textContent = '立即感应连接';
+    }
   }
 }
 
