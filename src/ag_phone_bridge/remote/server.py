@@ -1317,11 +1317,16 @@ def create_remote_app(
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
         body = await request.json()
-        return lan_drop.update_settings(
-            alias=body.get("alias") if "alias" in body else None,
-            quick_save=bool(body["quick_save"]) if "quick_save" in body and body["quick_save"] is not None else None,
-            pin=str(body["pin"]) if "pin" in body and body["pin"] is not None else None,
-        )
+        try:
+            return lan_drop.update_settings(
+                alias=body.get("alias") if "alias" in body else None,
+                quick_save=bool(body["quick_save"]) if "quick_save" in body and body["quick_save"] is not None else None,
+                pin=str(body["pin"]) if "pin" in body and body["pin"] is not None else None,
+                receive_root=str(body["receive_root"]) if "receive_root" in body and body["receive_root"] is not None else None,
+                receive_preset=str(body["receive_preset"]) if "receive_preset" in body and body["receive_preset"] is not None else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/remote/landrop/send")
     async def send_landrop_items(
@@ -1404,6 +1409,29 @@ def create_remote_app(
             return []
         return [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip() and Path(ln.strip()).exists()]
 
+    def _pick_mac_folder_via_finder() -> str:
+        if not shutil.which("osascript"):
+            return ""
+        script = (
+            'try\n'
+            '  set picked to choose folder with prompt "选择手机快传默认保存到电脑的文件夹"\n'
+            '  return POSIX path of picked\n'
+            'on error number -128\n'
+            '  return ""\n'
+            'end try\n'
+        )
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return ""
+        out = (proc.stdout or "").strip()
+        return out if out and Path(out).is_dir() else ""
+
     @app.post("/api/remote/landrop/share")
     async def manage_landrop_share(
         request: Request,
@@ -1418,10 +1446,26 @@ def create_remote_app(
         raw_paths = body.get("file_paths") or []
         file_paths = [str(p) for p in raw_paths] if isinstance(raw_paths, list) else []
 
-        # Zero-restart sidecar compatibility helpers for Finder reveal & native file picker
+        # Zero-restart sidecar compatibility helpers for Finder reveal, file picker & save folder chooser
         if act == "reveal" or text == "__reveal__":
             res_open = await asyncio.to_thread(_open_finder_target, file_paths[0] if file_paths else "", True)
             return {**res_open, "status": lan_drop.status()}
+        if act == "pick_recv_dir" or text == "__pick_recv_dir__":
+            picked_dir = await asyncio.to_thread(_pick_mac_folder_via_finder)
+            if not picked_dir:
+                return {"ok": True, "cancelled": True, "status": lan_drop.status()}
+            try:
+                st = lan_drop.update_settings(receive_root=picked_dir)
+                return {"ok": True, "picked_dir": picked_dir, "status": st}
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if text.startswith("__set_recv_preset__:"):
+            preset = text.split(":", 1)[1].strip()
+            try:
+                st = lan_drop.update_settings(receive_preset=preset)
+                return {"ok": True, "preset": preset, "status": st}
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         if act in {"pick", "pick_share"} or text == "__pick_share__":
             picked = await asyncio.to_thread(_pick_mac_files_via_finder)
             if not picked:
@@ -1441,11 +1485,29 @@ def create_remote_app(
         except LanDropError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/remote/landrop/pick-receive-dir")
+    async def pick_landrop_receive_dir(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        picked_dir = await asyncio.to_thread(_pick_mac_folder_via_finder)
+        if not picked_dir:
+            return {"ok": True, "cancelled": True, "status": lan_drop.status()}
+        try:
+            st = lan_drop.update_settings(receive_root=picked_dir)
+            return {"ok": True, "picked_dir": picked_dir, "status": st}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/remote/landrop/fast-upload")
     async def fast_upload_landrop_file(
         request: Request,
         name: str = Query(default="upload.bin"),
         batch: str = Query(default=""),
+        dest: str = Query(default=""),
+        dest_sub: str = Query(default=""),
         compute_hash: bool = Query(default=False, alias="hash"),
         token: Optional[str] = Query(default=None),
         authorization: Optional[str] = Header(default=None),
@@ -1453,7 +1515,7 @@ def create_remote_app(
         x_file_type: Optional[str] = Header(default=None),
         x_sender_alias: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
-        """Single-RTT streaming upload straight to receive_root (50–140 MB/s on LAN)."""
+        """Single-RTT streaming upload straight to user-selected Mac folder (50–250 MB/s on LAN)."""
         _require_auth(token, authorization, x_vh_token)
         sender_alias = urllib.parse.unquote(x_sender_alias or "手机浏览器").strip() or "手机浏览器"
         client_ip = request.client.host if request.client else "127.0.0.1"
@@ -1465,8 +1527,12 @@ def create_remote_app(
                 sender_alias=sender_alias,
                 sender_ip=client_ip,
                 batch_id=batch,
+                dest_scope=dest,
+                dest_subpath=dest_sub,
                 compute_hash=compute_hash,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LanDropError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 

@@ -2443,6 +2443,11 @@ function renderLanDrop() {
     recvPathEl.textContent = dp;
     recvPathEl.title = String(st.receive_root || dp);
   }
+  const destList = (st.save_destinations as Array<Record<string, unknown>>) || [];
+  const activeDefId = String((destList.find((d) => Boolean(d.is_default)) || {}).id || '');
+  document.querySelectorAll<HTMLButtonElement>('#ld-dest-presets [data-ld-preset]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.ldPreset === activeDefId);
+  });
   const remoteUrl = String(st.remote_web_url || '');
   const remoteQr = String(st.remote_web_qr_svg || '');
   const lanUrl = String(st.lan_auth_url || st.lan_web_url || st.http_web_url || st.web_url || '');
@@ -2854,6 +2859,10 @@ async function loadLanDropState(action: string, extra: Record<string, unknown> =
     if (!silent) {
       if (extra.text === '__reveal__') {
         setFeedback('已在访达中定位该文件', 'ok');
+      } else if (extra.text === '__pick_recv_dir__') {
+        setFeedback(sc.cancelled ? '已取消更改保存位置' : `默认保存位置已更新为 ${String(lanDropState.receive_root_display || '')}`, sc.cancelled ? 'neutral' : 'ok');
+      } else if (typeof extra.text === 'string' && extra.text.startsWith('__set_recv_preset__:')) {
+        setFeedback(`默认保存位置已切换为 ${String(lanDropState.receive_root_display || '')}`, 'ok');
       } else if (extra.text === '__pick_share__') {
         const cnt = Number(sc.picked_count || 0);
         setFeedback(cnt > 0 ? `已选 ${cnt} 个电脑文件，手机扫码即可极速下载` : '已取消选择', cnt > 0 ? 'ok' : 'neutral');
@@ -2885,7 +2894,23 @@ function bindUI() {
     };
   }
   const btnLdInbox = document.getElementById('btn-ld-inbox');
-  if (btnLdInbox) btnLdInbox.onclick = () => void loadLanDropState('open_inbox');
+  if (btnLdInbox) {
+    btnLdInbox.onclick = () => void loadLanDropState('share_start', { file_paths: [], text: '__reveal__' }, false);
+  }
+  const btnLdPickDir = document.getElementById('btn-ld-pick-dir');
+  if (btnLdPickDir) {
+    btnLdPickDir.onclick = () => {
+      setFeedback('请在弹出的访达窗口选择默认保存文件夹…', 'neutral');
+      void loadLanDropState('share_start', { text: '__pick_recv_dir__' }, false);
+    };
+  }
+  document.querySelectorAll<HTMLButtonElement>('#ld-dest-presets [data-ld-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const preset = btn.dataset.ldPreset || '';
+      if (!preset) return;
+      void loadLanDropState('share_start', { text: `__set_recv_preset__:${preset}` }, false);
+    };
+  });
   const btnLdQrToggle = document.getElementById('btn-ld-qr-toggle');
   if (btnLdQrToggle) {
     btnLdQrToggle.onclick = () => {

@@ -1,0 +1,1017 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>局域网快传 · __ALIAS__</title>
+<style>
+  :root{--bg:#0f1115;--s1:#171a21;--s2:#212631;--ink:#f0f2f6;--ink2:#939ba8;--line:#282e3b;--ok:#3fb950;--blue:#58a6ff;--warn:#e3b341;--err:#f85149;--accent:#f0f2f6;}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-size:14.5px;line-height:1.45}
+  main{max-width:540px;margin:0 auto;padding:14px 14px 48px;display:flex;flex-direction:column;gap:12px}
+  .hdr{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  h1{margin:0;font-size:17px;font-weight:700;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  h2{margin:0;font-size:14px;font-weight:600;color:var(--ink)}
+  .back{font-size:12.5px;color:var(--ink);text-decoration:none;padding:6px 11px;border:1px solid var(--line);border-radius:9px;background:var(--s1);white-space:nowrap}
+  .speed-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:11px;border:1px solid var(--line);background:var(--s1);font-size:12.5px}
+  .speed-bar[data-mode="lan"]{border-color:rgba(63,185,80,.45);background:rgba(63,185,80,.1)}
+  .speed-bar[data-mode="relay"]{border-color:rgba(227,179,65,.45);background:rgba(227,179,65,.09)}
+  .speed-left{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .speed-left b{font-size:12.5px;color:var(--ink)}
+  .speed-left span{font-size:11.5px;color:var(--ink2)}
+  .turbo-btn{flex-shrink:0;padding:6px 11px;border-radius:8px;background:var(--ok);color:#08120a;font-weight:700;font-size:12px;text-decoration:none;white-space:nowrap;border:none;cursor:pointer}
+  .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--s1);border:1px solid var(--line)}
+  .seg button{border:none;background:transparent;color:var(--ink2);font-size:13.5px;font-weight:600;padding:9px 8px;border-radius:9px;cursor:pointer;transition:all .14s ease}
+  .seg button.active{background:var(--accent);color:#0f1115}
+  .pane{display:flex;flex-direction:column;gap:12px}
+  .pane[hidden],[hidden]{display:none !important}
+  .card{background:var(--s1);border:1px solid var(--line);border-radius:13px;padding:13px;display:flex;flex-direction:column;gap:10px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .step-tag{font-size:11.5px;font-weight:700;color:var(--ink2);letter-spacing:.02em}
+  .muted{font-size:12px;color:var(--ink2)}
+  .drop-zone{position:relative;border:1.5px dashed #3a4457;border-radius:12px;padding:15px 12px;text-align:center;background:#12151c;cursor:pointer;transition:border-color .15s}
+  .drop-zone:active{border-color:var(--ok)}
+  .drop-zone input[type=file]{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+  .drop-title{font-size:14.5px;font-weight:600;color:var(--ink)}
+  .drop-sub{font-size:11.5px;color:var(--ink2);margin-top:3px}
+  .preview-strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+  .p-item{position:relative;flex:0 0 auto;width:68px;display:flex;flex-direction:column;gap:3px;align-items:center}
+  .p-item img,.p-file-ico{width:64px;height:64px;border-radius:8px;object-fit:cover;border:1px solid var(--line);background:var(--s2);display:flex;align-items:center;justify-content:center;font-size:20px}
+  .p-item span{font-size:10.5px;color:var(--ink2);max-width:66px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* Two big destination intent cards: AI vs Mac Folder */
+  .dest-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .dest-card{text-align:left;padding:11px;border-radius:11px;border:1.5px solid var(--line);background:#12151c;color:var(--ink);cursor:pointer;display:flex;flex-direction:column;gap:4px;transition:all .14s ease}
+  .dest-card b{font-size:13.5px;display:flex;align-items:center;gap:5px}
+  .dest-card span{font-size:11.5px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dest-card.active-ai{border-color:var(--ok);background:rgba(63,185,80,.11)}
+  .dest-card.active-mac{border-color:var(--blue);background:rgba(88,166,255,.11)}
+
+  /* Folder destination chips */
+  .folder-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:7px}
+  .folder-opt{padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#12151c;color:var(--ink);cursor:pointer;text-align:left;display:flex;flex-direction:column;gap:2px;transition:all .12s}
+  .folder-opt b{font-size:13px;font-weight:600}
+  .folder-opt span{font-size:11px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .folder-opt.active{border-color:var(--blue);background:rgba(88,166,255,.14)}
+  .dest-preview{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;background:#0c0e12;border:1px solid var(--line)}
+  .dest-preview code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#cde3ff;word-break:break-all;min-width:0}
+  .sub-picker{border:1px solid var(--line);border-radius:10px;background:#11141a;padding:10px;display:flex;flex-direction:column;gap:8px}
+  .sub-list{max-height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+  .sub-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border-radius:8px;background:var(--s1);border:1px solid var(--line);cursor:pointer}
+  .sub-row:active{border-color:var(--blue)}
+
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:var(--s2);color:var(--ink);font-size:12px;cursor:pointer;white-space:nowrap}
+  .chip.active{background:var(--accent);color:#0f1115;border-color:transparent;font-weight:600}
+  input[type=text],input[type=search],textarea,select{width:100%;background:#11141a;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 10px;font-size:14px;font-family:inherit}
+  .grid2{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}
+  .toggle-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--ink2);padding:2px}
+  .toggle-row label{display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--ink)}
+  .toggle-row input[type=checkbox]{width:17px;height:17px;accent-color:var(--ok);margin:0}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--s2);color:var(--ink);text-decoration:none;font-size:13.5px;font-weight:600;cursor:pointer}
+  .btn.primary{background:var(--accent);color:#0f1115;border-color:transparent}
+  .btn.ok{background:var(--ok);color:#08120a;border-color:transparent}
+  .btn.blue{background:var(--blue);color:#08121f;border-color:transparent}
+  .btn.sm{padding:6px 10px;font-size:12px;border-radius:8px;white-space:nowrap}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .prog-wrap{display:flex;flex-direction:column;gap:5px}
+  .prog-head{display:flex;justify-content:space-between;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
+  .prog-track{height:6px;border-radius:999px;background:var(--s2);overflow:hidden}
+  .prog-fill{height:100%;width:0%;background:var(--ok);transition:width .12s linear}
+  .result-card{padding:11px 12px;border-radius:11px;border:1px solid rgba(63,185,80,.45);background:rgba(63,185,80,.08);display:flex;flex-direction:column;gap:8px}
+  .result-card[data-tone="err"]{border-color:rgba(248,81,73,.5);background:rgba(248,81,73,.1)}
+  .path-box{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;padding:7px 9px;border-radius:8px;background:#0c0e12;border:1px solid var(--line);color:#cde3ff;word-break:break-all;white-space:pre-wrap}
+  .btn-row{display:flex;gap:8px;flex-wrap:wrap}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+  .row:last-child{border-bottom:none}
+  .file-l{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+  .f-thumb{width:40px;height:40px;border-radius:7px;object-fit:cover;background:var(--s2);border:1px solid var(--line);flex-shrink:0}
+  .f-ico{width:40px;height:40px;border-radius:7px;background:var(--s2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
+  .meta{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .meta b{font-size:13.5px;word-break:break-all;font-weight:500}
+  .meta span{font-size:11.5px;color:var(--ink2)}
+  .crumb{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink2)}
+  .scope-bar{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+  .empty{padding:16px 4px;text-align:center;color:var(--ink2);font-size:12.5px}
+</style>
+</head>
+<body>
+<main>
+  <div class="hdr">
+    <h1>⚡ 局域网快传 · __ALIAS__</h1>
+    <a id="back-mobile-link" class="back" href="/mobile" hidden>← 返回对话</a>
+  </div>
+
+  <div id="speed-bar" class="speed-bar" data-mode="lan">
+    <div class="speed-left">
+      <b id="speed-title">⚡ 正在检测通道速度…</b>
+      <span id="speed-sub">发送前可自选保存到电脑哪个文件夹，或直接派给 AI 干活</span>
+    </div>
+    <a id="btn-turbo-lan" class="turbo-btn" href="#" hidden>切局域网提速 100×</a>
+  </div>
+
+  <nav class="seg" role="tablist">
+    <button id="tab-send" class="active" type="button" onclick="switchTopTab('send')">📤 手机发文件</button>
+    <button id="tab-pull" type="button" onclick="switchTopTab('pull')">📥 电脑 → 手机下载</button>
+  </nav>
+
+  <!-- Tab 1: Unified Send (Pick files ONCE -> Choose Target: AI vs Exact Mac Folder) -->
+  <section id="pane-send" class="pane">
+    <div class="card">
+      <div class="card-head">
+        <span class="step-tag">第 1 步 · 选择照片或文件</span>
+        <button id="btn-clear-files" class="btn sm" type="button" onclick="clearPickedFiles()" hidden>清空重选</button>
+      </div>
+      <label class="drop-zone">
+        <input id="u-files" type="file" multiple onchange="onFilesPicked()" />
+        <div class="drop-title" id="u-drop-title">📷 点此选照片 / 拍照 / 选文件</div>
+        <div class="drop-sub">支持一次多选；选完在下方决定「交给 AI」还是「存到电脑哪个文件夹」</div>
+      </label>
+      <div id="u-previews" class="preview-strip" hidden></div>
+    </div>
+
+    <div class="card">
+      <span class="step-tag">第 2 步 · 要把它们送到哪里？</span>
+      <div class="dest-grid">
+        <button id="dest-card-ai" class="dest-card active-ai" type="button" onclick="selectTarget('ai')">
+          <b>🤖 直接给 AI 干活</b>
+          <span>直达当前对话，立刻处理</span>
+        </button>
+        <button id="dest-card-mac" class="dest-card" type="button" onclick="selectTarget('mac')">
+          <b>💾 存到电脑文件夹</b>
+          <span id="dest-card-mac-sub">自选桌面 / 下载 / 文稿…</span>
+        </button>
+      </div>
+
+      <!-- Target A: Send to AI -->
+      <div id="cfg-ai" style="display:flex;flex-direction:column;gap:9px">
+        <div class="toggle-row">
+          <label><input id="ai-compress" type="checkbox" checked /> ⚡ AI 极速压缩照片（3MB → ~120KB，5G 也 1 秒发完）</label>
+        </div>
+        <div class="chips">
+          <button class="chip" type="button" onclick="fillAiPrompt('请识别这张图片里的全部文字并整理成清晰要点。')">识别文字</button>
+          <button class="chip" type="button" onclick="fillAiPrompt('请看这张图片的内容，直接帮我解答并给出具体建议。')">看图解答</button>
+          <button class="chip" type="button" onclick="fillAiPrompt('请阅读并分析我发来的文件，总结核心结论与下一步行动。')">分析文件</button>
+          <button class="chip" type="button" onclick="fillAiPrompt('请看图里的报错或需求，直接帮我写代码修复。')">看图写代码</button>
+        </div>
+        <textarea id="ai-text" rows="2" placeholder="告诉 AI 怎么处理这些照片/文件…（留空则自动识别并整理）"></textarea>
+        <div class="grid2">
+          <select id="ai-conv-sel" aria-label="目标对话">
+            <option value="__auto__">当前活跃对话（自动直达）</option>
+            <option value="__new__">+ 新建独立任务对话</option>
+          </select>
+          <select id="ai-send-mode" aria-label="发送方式" style="width:auto">
+            <option value="auto">智能发送</option>
+            <option value="immediate">立刻发送</option>
+            <option value="queue">排队发送</option>
+          </select>
+        </div>
+        <button id="btn-ai-go" class="btn ok" type="button" onclick="sendToAi()">🚀 发给 AI 干活</button>
+      </div>
+
+      <!-- Target B: Save to Specific Mac Folder -->
+      <div id="cfg-mac" style="display:flex;flex-direction:column;gap:9px" hidden>
+        <div class="muted">选一个电脑文件夹，文件会按原文件名直接保存进去（不套隐藏日期目录）：</div>
+        <div id="dest-folder-grid" class="folder-grid"></div>
+
+        <div class="dest-preview">
+          <code id="dest-preview-path">将保存到：~/Downloads</code>
+          <button id="btn-toggle-subpicker" class="btn sm" type="button" onclick="toggleSubfolderPicker()">📂 选子文件夹</button>
+        </div>
+
+        <div id="dest-sub-picker" class="sub-picker" hidden>
+          <div class="card-head">
+            <span id="sub-picker-title" class="muted">选择子文件夹</span>
+            <div class="btn-row">
+              <button id="btn-sub-up" class="btn sm" type="button" onclick="browseSubfolder(subParentPath)" hidden>↑ 上一级</button>
+              <button class="btn sm blue" type="button" onclick="confirmSubfolder()">✓ 就存这里</button>
+            </div>
+          </div>
+          <div id="sub-folder-list" class="sub-list"><div class="empty">加载中…</div></div>
+        </div>
+
+        <textarea id="t" rows="2" placeholder="或者不选文件，直接传一段文字/链接到该文件夹…"></textarea>
+        <input id="pin" type="text" placeholder="口令（未设置留空）" style="display:none" />
+        <button id="btn-mac-go" class="btn blue" type="button" onclick="sendDrop()">⚡ 原图无损存到「电脑下载」</button>
+      </div>
+
+      <div id="send-prog" class="prog-wrap" hidden>
+        <div class="prog-head"><span id="prog-lbl">发送中…</span><span id="prog-stat">0%</span></div>
+        <div class="prog-track"><div id="prog-fill" class="prog-fill"></div></div>
+      </div>
+
+      <div id="send-res" class="result-card" hidden>
+        <div id="res-msg" style="font-weight:600"></div>
+        <div id="res-path" class="path-box" hidden></div>
+        <div id="res-sub" class="muted"></div>
+        <div class="btn-row">
+          <a id="res-chat-btn" class="btn ok sm" href="/mobile" hidden>← 去对话看 AI 回复</a>
+          <button id="res-finder-btn" class="btn primary sm" type="button" onclick="openMacFolder(lastSavedPaths[0] || '')" hidden>📂 在电脑访达高亮显示</button>
+          <button id="res-handoff-btn" class="btn ok sm" type="button" onclick="handOffSavedToAi()" hidden>🤖 顺便交给 AI 处理</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 2: Mac -> Phone Browser & Download -->
+  <section id="pane-pull" class="pane" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2>📥 从电脑拿文件到手机</h2>
+        <button class="btn sm" type="button" onclick="loadMacFiles(currentScope, currentSubpath)">刷新</button>
+      </div>
+      <div class="scope-bar" id="mac-scopes">
+        <button class="chip" type="button" data-scope="shared" onclick="loadMacFiles('shared','')">电脑分享 (__SHARE_COUNT__)</button>
+        <button class="chip active" type="button" data-scope="desktop" onclick="loadMacFiles('desktop','')">桌面</button>
+        <button class="chip" type="button" data-scope="downloads" onclick="loadMacFiles('downloads','')">下载</button>
+        <button class="chip" type="button" data-scope="inbox" onclick="loadMacFiles('inbox','')">快传收件箱</button>
+        <button class="chip" type="button" data-scope="documents" onclick="loadMacFiles('documents','')">文稿</button>
+        <button class="chip" type="button" data-scope="sandbox" onclick="loadMacFiles('sandbox','')">AI 产物</button>
+      </div>
+      <input id="mac-q" type="search" placeholder="搜索电脑里的文件名…" oninput="debouncedMacSearch()" />
+      <div id="mac-crumb" class="crumb" hidden>
+        <button class="btn sm" type="button" onclick="goParentDir()">↑ 上一级</button>
+        <span id="mac-crumb-path"></span>
+      </div>
+      <div id="mac-file-list"><div class="empty">正在读取电脑文件列表…</div></div>
+    </div>
+  </section>
+</main>
+<script>
+const LD_BASE = location.pathname.replace(/\/landrop\/?$/, '').replace(/\/$/, '');
+const LAN_DIRECT_BASE = '__LAN_DIRECT_BASE__';
+const IS_HOTSPOT = __IS_HOTSPOT__;
+const INITIAL_SHARE_COUNT = __SHARE_COUNT__;
+const SAVE_DESTS = __SAVE_DESTS_JSON__;
+
+function resolveVhToken(){
+  const qTok = new URLSearchParams(location.search).get('token') || '';
+  if(qTok) return qTok;
+  try{
+    const list = JSON.parse(localStorage.getItem('ag_machines_v1') || '[]');
+    const active = localStorage.getItem('ag_active_machine_base') || '';
+    const selfBase = (location.origin + LD_BASE).replace(/\/$/, '');
+    const hit = (Array.isArray(list) ? list : []).find((m) => m && m.token && (m.base === active || m.base === selfBase))
+      || (Array.isArray(list) ? list : []).find((m) => m && m.token);
+    if(hit && hit.token) return String(hit.token);
+    return localStorage.getItem('vh_remote_token') || '';
+  }catch{ return ''; }
+}
+const VH_TOK = resolveVhToken();
+const AUTH_HDR = VH_TOK ? {'X-VH-Token': VH_TOK} : {};
+const TOK_Q = VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK)) : '';
+const FROM_URL = new URLSearchParams(location.search).get('from') || '';
+
+function isPrivateHost(host){
+  return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host || '') || /\.local$/i.test(host || '');
+}
+const ON_LAN = isPrivateHost(location.hostname);
+
+const backEl = document.getElementById('back-mobile-link');
+const chatBackHref = FROM_URL
+  ? FROM_URL
+  : (LD_BASE + '/mobile' + (VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK)) : ''));
+if(backEl && (VH_TOK || FROM_URL)){
+  backEl.hidden = false;
+  backEl.setAttribute('href', chatBackHref);
+}
+document.getElementById('res-chat-btn').setAttribute('href', chatBackHref);
+
+(function initSpeedBar(){
+  const bar = document.getElementById('speed-bar');
+  const ttl = document.getElementById('speed-title');
+  const sub = document.getElementById('speed-sub');
+  const btn = document.getElementById('btn-turbo-lan');
+  if(ON_LAN){
+    bar.dataset.mode = 'lan';
+    ttl.textContent = '⚡ 局域网极速直连中（50–250 MB/s · 原图秒传）';
+    sub.textContent = '发之前可直接选「给 AI 干活」或「存到桌面 / 下载 / 自定义文件夹」';
+    if(FROM_URL){
+      btn.hidden = false;
+      btn.textContent = '返回云端';
+      btn.style.background = '#2b3240';
+      btn.style.color = '#f0f2f6';
+      btn.href = FROM_URL;
+    }
+  } else {
+    bar.dataset.mode = 'relay';
+    ttl.textContent = IS_HOTSPOT
+      ? '🐢 当前走云端中继（约 0.1MB/s）· 同热点点右侧提速 100×'
+      : '☁️ 当前走云端中继（5G 可用 · 发 AI 自动压缩秒传）';
+    sub.textContent = LAN_DIRECT_BASE
+      ? '同 Wi-Fi / 热点下点右侧切局域网直连，原图传输提速 100 倍以上'
+      : '发之前可直接选「给 AI 干活」或「存到桌面 / 下载 / 自定义文件夹」';
+    if(LAN_DIRECT_BASE){
+      const backParam = '&from=' + encodeURIComponent(location.origin + LD_BASE + '/mobile' + (VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK)) : ''));
+      btn.href = LAN_DIRECT_BASE + '/landrop' + (VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK) + backParam) : ('?lan=1' + backParam));
+      btn.hidden = false;
+    }
+  }
+})();
+
+function escHtml(s){
+  return String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtSize(b){
+  const n = Number(b || 0);
+  if(n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+  if(n >= 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
+  return n + ' B';
+}
+
+// State
+const DEST_ICONS = {desktop:'🖥️', downloads:'📥', documents:'📄', inbox:'📁', custom:'⭐'};
+let activeTarget = 'ai'; // 'ai' | 'mac'
+let selectedDestId = '';
+let selectedDestSub = '';
+let subPickerOpen = false;
+let subBrowsePath = '';
+let subParentPath = '';
+let currentScope = INITIAL_SHARE_COUNT > 0 ? 'shared' : 'desktop';
+let currentSubpath = '';
+let currentParentSub = '';
+let macLoadedOnce = false;
+let lastSavedPaths = [];
+let macSearchTimer = null;
+
+// Restore user's last chosen Mac save destination (or Mac's configured default, or Desktop/Downloads)
+(function initDefaultDest(){
+  const savedId = (localStorage.getItem('ag_ld_dest_id') || '').trim();
+  const savedSub = (localStorage.getItem('ag_ld_dest_sub') || '').trim();
+  const hasSaved = SAVE_DESTS.some((d) => d.id === savedId);
+  if(hasSaved){
+    selectedDestId = savedId;
+    selectedDestSub = savedSub;
+  } else {
+    const defItem = SAVE_DESTS.find((d) => d.is_default && d.id !== 'inbox') || SAVE_DESTS.find((d) => d.id === 'desktop') || SAVE_DESTS[0];
+    selectedDestId = defItem ? defItem.id : 'desktop';
+    selectedDestSub = '';
+  }
+  const savedTarget = localStorage.getItem('ag_ld_target');
+  if(savedTarget === 'mac' || new URLSearchParams(location.search).get('mode') === 'xfer'){
+    activeTarget = 'mac';
+  }
+})();
+
+function getActiveDestObj(){
+  return SAVE_DESTS.find((d) => d.id === selectedDestId) || SAVE_DESTS[0] || {id:'desktop', label:'电脑桌面', display_path:'~/Desktop'};
+}
+
+function renderDestOptions(){
+  const grid = document.getElementById('dest-folder-grid');
+  grid.innerHTML = SAVE_DESTS.map((d) => {
+    const on = d.id === selectedDestId;
+    const ico = DEST_ICONS[d.id] || '📂';
+    const defBadge = d.is_default ? ' · 默认' : '';
+    return `<button class="folder-opt${on ? ' active' : ''}" type="button" data-dest-id="${escHtml(d.id)}">
+      <b>${ico} ${escHtml(d.label)}${defBadge}</b>
+      <span>${escHtml(d.display_path)}</span>
+    </button>`;
+  }).join('');
+  grid.querySelectorAll('[data-dest-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedDestId = btn.dataset.destId || 'desktop';
+      selectedDestSub = '';
+      localStorage.setItem('ag_ld_dest_id', selectedDestId);
+      localStorage.setItem('ag_ld_dest_sub', '');
+      renderDestOptions();
+      if(subPickerOpen) browseSubfolder('');
+    });
+  });
+
+  const cur = getActiveDestObj();
+  const files = document.getElementById('u-files').files;
+  const sampleFile = files && files.length === 1 ? ('/' + files[0].name) : (files && files.length > 1 ? ('/（共 ' + files.length + ' 个文件）') : '');
+  const fullDisplay = cur.display_path + (selectedDestSub ? ('/' + selectedDestSub) : '') + sampleFile;
+  const labelShort = cur.label + (selectedDestSub ? (' / ' + selectedDestSub) : '');
+
+  document.getElementById('dest-preview-path').textContent = '将保存到：' + fullDisplay;
+  document.getElementById('dest-card-mac-sub').textContent = '存到：' + labelShort;
+  document.getElementById('btn-mac-go').textContent = '⚡ 原图无损存到「' + labelShort + '」';
+}
+
+function selectTarget(t){
+  activeTarget = (t === 'mac') ? 'mac' : 'ai';
+  localStorage.setItem('ag_ld_target', activeTarget);
+  document.getElementById('dest-card-ai').className = 'dest-card' + (activeTarget === 'ai' ? ' active-ai' : '');
+  document.getElementById('dest-card-mac').className = 'dest-card' + (activeTarget === 'mac' ? ' active-mac' : '');
+  document.getElementById('cfg-ai').hidden = (activeTarget !== 'ai');
+  document.getElementById('cfg-mac').hidden = (activeTarget !== 'mac');
+  renderDestOptions();
+}
+
+function switchTopTab(tab){
+  const isSend = tab === 'send';
+  document.getElementById('tab-send').classList.toggle('active', isSend);
+  document.getElementById('tab-pull').classList.toggle('active', !isSend);
+  document.getElementById('pane-send').hidden = !isSend;
+  document.getElementById('pane-pull').hidden = isSend;
+  if(!isSend && !macLoadedOnce){
+    macLoadedOnce = true;
+    loadMacFiles(currentScope, '');
+  }
+}
+
+function fillAiPrompt(txt){
+  const el = document.getElementById('ai-text');
+  el.value = txt;
+  el.focus();
+}
+
+function clearPickedFiles(){
+  document.getElementById('u-files').value = '';
+  onFilesPicked();
+}
+
+function onFilesPicked(){
+  const files = document.getElementById('u-files').files;
+  const strip = document.getElementById('u-previews');
+  const ttl = document.getElementById('u-drop-title');
+  const clrBtn = document.getElementById('btn-clear-files');
+  if(!files || !files.length){
+    strip.hidden = true;
+    strip.innerHTML = '';
+    clrBtn.hidden = true;
+    ttl.textContent = '📷 点此选照片 / 拍照 / 选文件';
+    renderDestOptions();
+    return;
+  }
+  let total = 0;
+  for(const f of files) total += f.size;
+  ttl.textContent = `已选 ${files.length} 个文件（共 ${fmtSize(total)}）· 点此重选`;
+  clrBtn.hidden = false;
+  strip.innerHTML = '';
+  for(let i = 0; i < Math.min(files.length, 12); i++){
+    const f = files[i];
+    const div = document.createElement('div');
+    div.className = 'p-item';
+    if((f.type || '').startsWith('image/')){
+      const img = document.createElement('img');
+      img.src = URL.createObjectURL(f);
+      img.onload = () => URL.revokeObjectURL(img.src);
+      div.appendChild(img);
+    } else {
+      const ico = document.createElement('div');
+      ico.className = 'p-file-ico';
+      ico.textContent = '📄';
+      div.appendChild(ico);
+    }
+    const sp = document.createElement('span');
+    sp.textContent = f.name;
+    div.appendChild(sp);
+    strip.appendChild(div);
+  }
+  strip.hidden = false;
+  renderDestOptions();
+}
+
+// Inline subfolder browser for Target B
+function toggleSubfolderPicker(){
+  subPickerOpen = !subPickerOpen;
+  document.getElementById('dest-sub-picker').hidden = !subPickerOpen;
+  if(subPickerOpen){
+    browseSubfolder(selectedDestSub || '');
+  }
+}
+async function browseSubfolder(sub){
+  subBrowsePath = sub || '';
+  const cur = getActiveDestObj();
+  const titleEl = document.getElementById('sub-picker-title');
+  const listEl = document.getElementById('sub-folder-list');
+  const upBtn = document.getElementById('btn-sub-up');
+  titleEl.textContent = '当前浏览：' + cur.label + (subBrowsePath ? (' / ' + subBrowsePath) : '');
+  upBtn.hidden = !subBrowsePath;
+  if(!VH_TOK){
+    listEl.innerHTML = '<div class="empty">扫码或带配对凭证打开后可浏览电脑子文件夹</div>';
+    return;
+  }
+  listEl.innerHTML = '<div class="empty">读取子文件夹中…</div>';
+  try{
+    const url = LD_BASE + '/api/remote/landrop/mac-files' + TOK_Q
+      + '&scope=' + encodeURIComponent(cur.id)
+      + '&subpath=' + encodeURIComponent(subBrowsePath);
+    const r = await fetch(url, {headers: AUTH_HDR});
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.detail || ('HTTP ' + r.status));
+    subParentPath = d.parent_subpath || '';
+    const dirs = (Array.isArray(d.items) ? d.items : []).filter((x) => x.is_dir);
+    if(!dirs.length){
+      listEl.innerHTML = '<div class="empty">当前目录下没有更深的子文件夹，直接点右上角「✓ 就存这里」即可</div>';
+      return;
+    }
+    listEl.innerHTML = dirs.map((it) => `
+      <div class="sub-row" data-sub-enter="${escHtml(it.rel_path)}">
+        <span>📁 ${escHtml(it.name)}</span>
+        <span class="muted">进入 ›</span>
+      </div>
+    `).join('');
+    listEl.querySelectorAll('[data-sub-enter]').forEach((row) => {
+      row.addEventListener('click', () => browseSubfolder(row.dataset.subEnter || ''));
+    });
+  }catch(err){
+    listEl.innerHTML = '<div class="empty">读取失败：' + escHtml(err && err.message ? err.message : String(err)) + '</div>';
+  }
+}
+function confirmSubfolder(){
+  selectedDestSub = subBrowsePath;
+  localStorage.setItem('ag_ld_dest_id', selectedDestId);
+  localStorage.setItem('ag_ld_dest_sub', selectedDestSub);
+  subPickerOpen = false;
+  document.getElementById('dest-sub-picker').hidden = true;
+  renderDestOptions();
+}
+
+async function compressPhotoForAi(file){
+  if(!file || !(file.type || '').startsWith('image/') || file.type === 'image/gif' || file.size < 180 * 1024){
+    return {blob: file, name: file.name, type: file.type || 'application/octet-stream'};
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    const u = URL.createObjectURL(file);
+    img.onload = () => {
+      try{
+        const maxD = 1600;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if(w > maxD || h > maxD){
+          const s = maxD / Math.max(w, h);
+          w = Math.max(1, Math.round(w * s));
+          h = Math.max(1, Math.round(h * s));
+        }
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        c.toBlob((blob) => {
+          URL.revokeObjectURL(u);
+          if(blob && blob.size > 0 && blob.size < file.size){
+            const base = file.name.replace(/\.[^.]+$/, '');
+            resolve({blob, name: base + '.jpg', type: 'image/jpeg'});
+          } else {
+            resolve({blob: file, name: file.name, type: file.type || 'application/octet-stream'});
+          }
+        }, 'image/jpeg', 0.80);
+      }catch{
+        URL.revokeObjectURL(u);
+        resolve({blob: file, name: file.name, type: file.type || 'application/octet-stream'});
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(u);
+      resolve({blob: file, name: file.name, type: file.type || 'application/octet-stream'});
+    };
+    img.src = u;
+  });
+}
+
+function xhrSend(url, body, headers, onProgress){
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.timeout = 180000;
+    for(const [k, v] of Object.entries(headers || {})){
+      if(v) xhr.setRequestHeader(k, v);
+    }
+    xhr.upload.onprogress = (e) => {
+      if(e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+    };
+    xhr.onload = () => resolve({ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, text: xhr.responseText});
+    xhr.onerror = () => reject(new Error('网络中断，请重试'));
+    xhr.ontimeout = () => reject(new Error('传输超时'));
+    xhr.send(body);
+  });
+}
+
+async function loadActiveConversations(){
+  if(!VH_TOK) return;
+  try{
+    const r = await fetch(LD_BASE + '/api/remote/conversations?limit=12&token=' + encodeURIComponent(VH_TOK), {headers: AUTH_HDR});
+    if(!r.ok) return;
+    const d = await r.json();
+    const convs = Array.isArray(d.conversations) ? d.conversations : [];
+    const sel = document.getElementById('ai-conv-sel');
+    if(!sel || !convs.length) return;
+    const opts = ['<option value="__auto__">当前活跃对话（自动：' + escHtml((convs[0].title || '最近对话').slice(0, 22)) + '）</option>'];
+    for(const c of convs.slice(0, 10)){
+      const tag = c.running ? ' [工作中]' : '';
+      opts.push('<option value="' + escHtml(c.id) + '">' + escHtml((c.title || c.id).slice(0, 28)) + tag + '</option>');
+    }
+    opts.push('<option value="__new__">+ 新建独立任务对话</option>');
+    sel.innerHTML = opts.join('');
+  }catch{}
+}
+loadActiveConversations();
+
+function showResult(opts){
+  const card = document.getElementById('send-res');
+  card.hidden = false;
+  card.dataset.tone = opts.tone || 'ok';
+  document.getElementById('res-msg').textContent = opts.msg || '';
+  const pathBox = document.getElementById('res-path');
+  if(opts.pathText){
+    pathBox.hidden = false;
+    pathBox.textContent = opts.pathText;
+  } else {
+    pathBox.hidden = true;
+  }
+  document.getElementById('res-sub').textContent = opts.sub || '';
+  document.getElementById('res-chat-btn').hidden = !opts.showChat;
+  document.getElementById('res-finder-btn').hidden = !opts.showFinder;
+  document.getElementById('res-handoff-btn').hidden = !opts.showHandoff;
+}
+
+// Send to AI
+async function sendToAi(){
+  const files = document.getElementById('u-files').files;
+  const txt = document.getElementById('ai-text').value.trim();
+  const compress = document.getElementById('ai-compress').checked;
+  const convId = document.getElementById('ai-conv-sel').value || '__auto__';
+  const sendMode = document.getElementById('ai-send-mode').value || 'auto';
+  const btn = document.getElementById('btn-ai-go');
+  const prog = document.getElementById('send-prog');
+  const pLbl = document.getElementById('prog-lbl');
+  const pStat = document.getElementById('prog-stat');
+  const pFill = document.getElementById('prog-fill');
+
+  if((!files || !files.length) && !txt){
+    showResult({tone:'err', msg:'请先在上方选一张照片/文件，或输入给 AI 的指令'});
+    return;
+  }
+  if(!VH_TOK){
+    showResult({tone:'err', msg:'缺少配对凭证，请从「万物协同」主页点「快传」或重新扫码'});
+    return;
+  }
+
+  btn.disabled = true;
+  document.getElementById('send-res').hidden = true;
+  prog.hidden = false;
+  pFill.style.width = '6%';
+  pLbl.textContent = (files && files.length && compress) ? '正在极速压缩照片…' : '准备直发给 AI…';
+  pStat.textContent = '0%';
+  const t0 = performance.now();
+
+  try{
+    const fd = new FormData();
+    fd.append('instruction', txt);
+    fd.append('conv_id', convId);
+    fd.append('send_mode', sendMode);
+    let origTotal = 0, sendTotal = 0;
+    if(files && files.length){
+      const prepared = await Promise.all(
+        Array.from(files).map((f) => compress ? compressPhotoForAi(f) : Promise.resolve({blob: f, name: f.name, type: f.type}))
+      );
+      for(let i = 0; i < files.length; i++){
+        origTotal += files[i].size;
+        sendTotal += prepared[i].blob.size;
+        fd.append('files', prepared[i].blob, prepared[i].name);
+      }
+    }
+    const compNote = (origTotal > 0 && sendTotal < origTotal * 0.8)
+      ? `（已压缩 ${fmtSize(origTotal)} → ${fmtSize(sendTotal)}）` : '';
+    pLbl.textContent = '正在直发电脑 AI' + compNote + '…';
+
+    const resp = await xhrSend(
+      LD_BASE + '/api/remote/landrop/send-to-ai' + TOK_Q,
+      fd,
+      AUTH_HDR,
+      (loaded, total) => {
+        const pct = Math.min(99, Math.round((loaded / Math.max(1, total)) * 100));
+        const sec = Math.max(0.05, (performance.now() - t0) / 1000);
+        const mbps = (loaded / 1048576 / sec).toFixed(1);
+        pFill.style.width = pct + '%';
+        pStat.textContent = pct + '% · ' + mbps + ' MB/s';
+      }
+    );
+    const dt = Math.round(performance.now() - t0);
+    let data = {};
+    try{ data = JSON.parse(resp.text || '{}'); }catch{}
+    if(!resp.ok || data.ok === false){
+      throw new Error(data.detail || data.error || ('HTTP ' + resp.status));
+    }
+    pFill.style.width = '100%';
+    pStat.textContent = '100% · ' + (dt >= 1000 ? (dt/1000).toFixed(1)+'s' : dt+'ms');
+    pLbl.textContent = '✓ 已送达电脑 AI！';
+    const saved = Array.isArray(data.saved_files) ? data.saved_files : [];
+    lastSavedPaths = saved.map((x) => x.saved_path).filter(Boolean);
+    showResult({
+      tone: 'ok',
+      msg: '✓ ' + (data.message || '已发送给 AI 开始干活！'),
+      pathText: saved.length ? ('已同步留档：' + saved.map((x) => x.display_path).join('\n')) : '',
+      sub: '耗时 ' + (dt >= 1000 ? (dt/1000).toFixed(2)+' 秒' : dt+' 毫秒') + compNote,
+      showChat: true,
+      showFinder: lastSavedPaths.length > 0,
+      showHandoff: false,
+    });
+    document.getElementById('u-files').value = '';
+    document.getElementById('ai-text').value = '';
+    onFilesPicked();
+  }catch(err){
+    showResult({
+      tone: 'err',
+      msg: '发送失败：' + (err && err.message ? err.message : String(err)),
+      sub: '若文件很大，建议点顶部「切局域网提速 100×」后重试。',
+    });
+  }finally{
+    btn.disabled = false;
+  }
+}
+
+// Save to Selected Mac Folder (4-way parallel single-RTT upload)
+async function sendDrop(){
+  const files = document.getElementById('u-files').files;
+  const txt = document.getElementById('t').value.trim();
+  const pin = document.getElementById('pin').value.trim();
+  const btn = document.getElementById('btn-mac-go');
+  const prog = document.getElementById('send-prog');
+  const pLbl = document.getElementById('prog-lbl');
+  const pStat = document.getElementById('prog-stat');
+  const pFill = document.getElementById('prog-fill');
+
+  if((!files || !files.length) && !txt){
+    showResult({tone:'err', msg:'请先在上方选照片/文件，或在下方输入要传的文字'});
+    return;
+  }
+
+  const destObj = getActiveDestObj();
+  btn.disabled = true;
+  document.getElementById('send-res').hidden = true;
+  prog.hidden = false;
+  pFill.style.width = '4%';
+  const t0 = performance.now();
+
+  try{
+    // Text-only drop straight into chosen folder
+    if(txt && (!files || !files.length)){
+      pLbl.textContent = '正在保存文字到「' + destObj.label + '」…';
+      if(VH_TOK){
+        const fname = '手机快传文字_' + new Date().toISOString().replace(/[-:T]/g,'').slice(0,15) + '.txt';
+        const url = LD_BASE + '/api/remote/landrop/fast-upload' + TOK_Q
+          + '&name=' + encodeURIComponent(fname)
+          + '&dest=' + encodeURIComponent(destObj.id)
+          + '&dest_sub=' + encodeURIComponent(selectedDestSub || '');
+        const r = await xhrSend(url, new Blob([txt], {type:'text/plain;charset=utf-8'}), {
+          ...AUTH_HDR,
+          'Content-Type': 'application/octet-stream',
+          'X-File-Type': 'text/plain',
+          'X-Sender-Alias': encodeURIComponent('手机浏览器'),
+        });
+        if(!r.ok) throw new Error('HTTP ' + r.status);
+        const d = JSON.parse(r.text || '{}');
+        lastSavedPaths = d.saved_path ? [d.saved_path] : [];
+        document.getElementById('t').value = '';
+        pFill.style.width = '100%';
+        pLbl.textContent = '✓ 已保存文字';
+        pStat.textContent = Math.round(performance.now() - t0) + ' ms';
+        showResult({
+          tone: 'ok',
+          msg: '✓ 文字已保存到「' + (d.dest_label || destObj.label) + '」',
+          pathText: d.display_path || fname,
+          showFinder: lastSavedPaths.length > 0,
+          showHandoff: lastSavedPaths.length > 0,
+        });
+        return;
+      }
+      const b = new TextEncoder().encode(txt);
+      const q = pin ? '?pin=' + encodeURIComponent(pin) : '';
+      const prep = await fetch(LD_BASE + '/api/localsend/v2/prepare-upload' + q, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({info:{alias:'手机浏览器',version:'2.1',deviceModel:navigator.platform||'Browser',deviceType:'web',fingerprint:'web_'+Date.now(),port:0,protocol:'http'},files:{m1:{id:'m1',fileName:'message.txt',size:b.length,fileType:'text/plain',preview:txt}}})
+      });
+      if(prep.status === 204 || prep.ok){
+        document.getElementById('t').value = '';
+        pFill.style.width = '100%';
+        showResult({tone:'ok', msg:'✓ 文字已发送到电脑！'});
+        return;
+      }
+      throw new Error('HTTP ' + prep.status);
+    }
+
+    const fileList = Array.from(files);
+    const totalBytes = fileList.reduce((acc, f) => acc + f.size, 0);
+    const loadedPerFile = new Array(fileList.length).fill(0);
+    const savedResults = [];
+
+    const updateProg = () => {
+      const doneBytes = loadedPerFile.reduce((a, b) => a + b, 0);
+      const pct = Math.min(99, Math.round((doneBytes / Math.max(1, totalBytes)) * 100));
+      const sec = Math.max(0.02, (performance.now() - t0) / 1000);
+      const mbps = (doneBytes / 1048576 / sec).toFixed(1);
+      pFill.style.width = pct + '%';
+      pLbl.textContent = `并发存到「${destObj.label}」(${savedResults.length}/${fileList.length})…`;
+      pStat.textContent = `${pct}% · ${mbps} MB/s`;
+    };
+
+    if(VH_TOK){
+      let nextIdx = 0;
+      const concurrency = Math.min(4, fileList.length);
+      const worker = async () => {
+        while(nextIdx < fileList.length){
+          const idx = nextIdx++;
+          const file = fileList[idx];
+          const url = LD_BASE + '/api/remote/landrop/fast-upload' + TOK_Q
+            + '&name=' + encodeURIComponent(file.name)
+            + '&dest=' + encodeURIComponent(destObj.id)
+            + '&dest_sub=' + encodeURIComponent(selectedDestSub || '');
+          const r = await xhrSend(
+            url,
+            file,
+            {
+              ...AUTH_HDR,
+              'Content-Type': 'application/octet-stream',
+              'X-File-Type': file.type || 'application/octet-stream',
+              'X-Sender-Alias': encodeURIComponent('手机浏览器'),
+            },
+            (loaded) => { loadedPerFile[idx] = loaded; updateProg(); }
+          );
+          if(!r.ok){
+            let errD = {};
+            try{ errD = JSON.parse(r.text || '{}'); }catch{}
+            throw new Error(errD.detail || ('HTTP ' + r.status));
+          }
+          const d = JSON.parse(r.text || '{}');
+          loadedPerFile[idx] = file.size;
+          savedResults.push(d);
+          updateProg();
+        }
+      };
+      await Promise.all(Array.from({length: concurrency}, () => worker()));
+    } else {
+      const manifest = {};
+      fileList.forEach((f, i) => { manifest['f'+i] = {id:'f'+i, fileName:f.name, size:f.size, fileType:f.type||'application/octet-stream'}; });
+      const q = pin ? '?pin=' + encodeURIComponent(pin) : '';
+      const prep = await fetch(LD_BASE + '/api/localsend/v2/prepare-upload' + q, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({info:{alias:'手机浏览器',version:'2.1',deviceModel:navigator.platform||'Browser',deviceType:'web',fingerprint:'web_'+Date.now(),port:0,protocol:'http'}, files:manifest})
+      });
+      if(!prep.ok) throw new Error('HTTP ' + prep.status);
+      const pd = await prep.json();
+      for(let i = 0; i < fileList.length; i++){
+        const fid = 'f' + i;
+        const r = await xhrSend(
+          LD_BASE + '/api/localsend/v2/upload?sessionId=' + encodeURIComponent(pd.sessionId) + '&fileId=' + encodeURIComponent(fid) + '&token=' + encodeURIComponent(pd.files[fid]),
+          fileList[i],
+          {'Content-Type': 'application/octet-stream'},
+          (loaded) => { loadedPerFile[i] = loaded; updateProg(); }
+        );
+        if(!r.ok) throw new Error('HTTP ' + r.status);
+        loadedPerFile[i] = fileList[i].size;
+        savedResults.push({file_name: fileList[i].name, display_path: destObj.display_path + '/' + fileList[i].name, saved_path: '', dest_label: destObj.label});
+      }
+    }
+
+    const dtMs = Math.max(1, Math.round(performance.now() - t0));
+    const speedMbps = ((totalBytes / 1048576) / (dtMs / 1000)).toFixed(1);
+    pFill.style.width = '100%';
+    pLbl.textContent = '✓ 保存完成';
+    pStat.textContent = `${fmtSize(totalBytes)} · ${dtMs >= 1000 ? (dtMs/1000).toFixed(2)+'s' : dtMs+'ms'} · ${speedMbps} MB/s`;
+
+    lastSavedPaths = savedResults.map((x) => x.saved_path).filter(Boolean);
+    const whereLbl = savedResults[0]?.dest_label || destObj.label;
+    showResult({
+      tone: 'ok',
+      msg: `✓ 已保存到「${whereLbl}」（共 ${savedResults.length} 个 · ${fmtSize(totalBytes)} · ${speedMbps} MB/s）`,
+      pathText: savedResults.map((x) => x.display_path || x.file_name).join('\n'),
+      sub: '点下方按钮可直接让电脑访达高亮弹开该文件，或顺手交给 AI 处理。',
+      showChat: false,
+      showFinder: lastSavedPaths.length > 0,
+      showHandoff: lastSavedPaths.length > 0,
+    });
+    document.getElementById('u-files').value = '';
+    onFilesPicked();
+    if(macLoadedOnce && currentScope === destObj.id){
+      loadMacFiles(currentScope, currentSubpath);
+    }
+  }catch(err){
+    showResult({
+      tone: 'err',
+      msg: '保存失败：' + (err && err.message ? err.message : String(err)),
+      sub: '若写入桌面/下载被系统拦截，请在电脑端给终端/Python 放行文件访问权限，或先存到「快传收件箱」。',
+    });
+  }finally{
+    btn.disabled = false;
+  }
+}
+
+async function openMacFolder(filePath){
+  if(!VH_TOK) return;
+  try{
+    const r = await fetch(LD_BASE + '/api/remote/landrop/open-folder' + TOK_Q, {
+      method:'POST',
+      headers:{'Content-Type':'application/json', ...AUTH_HDR},
+      body: JSON.stringify({path: filePath || '', reveal: Boolean(filePath)})
+    });
+    if(r.ok){
+      document.getElementById('res-sub').textContent = '✓ 已在电脑访达中弹开并高亮该文件！';
+    }
+  }catch{}
+}
+
+async function handOffSavedToAi(){
+  if(!lastSavedPaths.length){ selectTarget('ai'); return; }
+  const ask = prompt('告诉 AI 怎么处理刚保存的文件？（留空则自动识别并总结）', '请直接查看我刚刚传到电脑的图片/文件，识别内容并帮我处理。');
+  if(ask === null) return;
+  document.getElementById('res-sub').textContent = '正在交给电脑 AI 执行…';
+  try{
+    const r = await fetch(LD_BASE + '/api/remote/landrop/send-to-ai' + TOK_Q, {
+      method:'POST',
+      headers:{'Content-Type':'application/json', ...AUTH_HDR},
+      body: JSON.stringify({
+        local_paths: lastSavedPaths,
+        instruction: ask.trim() || '请查看我刚刚传到电脑的文件并整理重点。',
+        conv_id: document.getElementById('ai-conv-sel')?.value || '__auto__',
+        send_mode: document.getElementById('ai-send-mode')?.value || 'auto'
+      })
+    });
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.detail || ('HTTP ' + r.status));
+    document.getElementById('res-sub').textContent = '✓ ' + (d.message || '已交给 AI 开始干活！');
+    document.getElementById('res-chat-btn').hidden = false;
+  }catch(err){
+    document.getElementById('res-sub').textContent = '派发 AI 失败：' + (err && err.message ? err.message : String(err));
+  }
+}
+
+// Tab 2: Mac -> Phone File Browser & Download
+function debouncedMacSearch(){
+  if(macSearchTimer) clearTimeout(macSearchTimer);
+  macSearchTimer = setTimeout(() => loadMacFiles(currentScope, currentSubpath), 220);
+}
+function goParentDir(){
+  loadMacFiles(currentScope, currentParentSub || '');
+}
+async function loadMacFiles(scope, subpath){
+  currentScope = scope || 'desktop';
+  currentSubpath = subpath || '';
+  document.querySelectorAll('#mac-scopes .chip').forEach((c) => {
+    c.classList.toggle('active', c.dataset.scope === currentScope);
+  });
+  const listEl = document.getElementById('mac-file-list');
+  const crumb = document.getElementById('mac-crumb');
+  const crumbP = document.getElementById('mac-crumb-path');
+  if(!VH_TOK){
+    listEl.innerHTML = '<div class="empty">通过「万物协同」扫码或带凭证打开后即可浏览下载电脑文件。</div>';
+    return;
+  }
+  listEl.innerHTML = '<div class="empty">正在读取电脑文件…</div>';
+  const qVal = (document.getElementById('mac-q')?.value || '').trim();
+  try{
+    const url = LD_BASE + '/api/remote/landrop/mac-files' + TOK_Q
+      + '&scope=' + encodeURIComponent(currentScope)
+      + '&subpath=' + encodeURIComponent(currentSubpath)
+      + '&q=' + encodeURIComponent(qVal);
+    const r = await fetch(url, {headers: AUTH_HDR});
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.detail || ('HTTP ' + r.status));
+    currentParentSub = d.parent_subpath || '';
+    if(currentSubpath){
+      crumb.hidden = false;
+      crumbP.textContent = (d.root_label || currentScope) + ' / ' + currentSubpath;
+    } else {
+      crumb.hidden = true;
+    }
+    const items = Array.isArray(d.items) ? d.items : [];
+    if(!items.length){
+      listEl.innerHTML = '<div class="empty">' + (currentScope === 'shared'
+        ? '当前暂无手动分享的文件，点上方「桌面 / 下载 / 快传收件箱」可直接下载电脑文件。'
+        : '这个文件夹里暂时没有匹配的文件。') + '</div>';
+      return;
+    }
+    listEl.innerHTML = items.map((it) => {
+      if(it.is_dir){
+        return `<div class="row">
+          <div class="file-l" style="cursor:pointer" data-dir-scope="${escHtml(currentScope)}" data-dir-path="${escHtml(it.rel_path)}">
+            <div class="f-ico">📁</div>
+            <div class="meta"><b>${escHtml(it.name)}</b><span>文件夹 · ${escHtml(it.modified_label || '')}</span></div>
+          </div>
+          <button class="btn sm" type="button" data-dir-scope="${escHtml(currentScope)}" data-dir-path="${escHtml(it.rel_path)}">打开</button>
+        </div>`;
+      }
+      const dlHref = it.download_url
+        ? (LD_BASE + it.download_url + (VH_TOK ? '&token=' + encodeURIComponent(VH_TOK) : ''))
+        : (LD_BASE + '/api/remote/landrop/mac-download' + TOK_Q + '&scope=' + encodeURIComponent(currentScope) + '&path=' + encodeURIComponent(it.rel_path));
+      const thumbHtml = it.is_image && !it.download_url
+        ? `<img class="f-thumb" loading="lazy" src="${dlHref}&inline=1" alt="" />`
+        : `<div class="f-ico">${it.is_image ? '🖼️' : '📄'}</div>`;
+      return `<div class="row">
+        <div class="file-l">
+          ${thumbHtml}
+          <div class="meta"><b>${escHtml(it.name)}</b><span>${fmtSize(it.size_bytes)} · ${escHtml(it.modified_label || '')}</span></div>
+        </div>
+        <a class="btn primary sm" href="${dlHref}" download="${escHtml(it.name)}">下载</a>
+      </div>`;
+    }).join('');
+    listEl.querySelectorAll('[data-dir-path]').forEach((el) => {
+      el.addEventListener('click', () => loadMacFiles(el.dataset.dirScope || currentScope, el.dataset.dirPath || ''));
+    });
+  }catch(err){
+    listEl.innerHTML = '<div class="empty">读取失败：' + escHtml(err && err.message ? err.message : String(err)) + '</div>';
+  }
+}
+
+// Initial paint
+selectTarget(activeTarget);
+</script>
+</body>
+</html>

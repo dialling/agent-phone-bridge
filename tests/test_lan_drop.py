@@ -297,11 +297,53 @@ def test_landrop_fast_upload_send_to_ai_and_mac_browse_download(tmp_path: Path) 
     assert r_ai2.status_code == 200
     assert len(r_ai2.json()["saved_files"]) == 1
 
-    # 5. Status includes lan_auth_url & receive_root_display
+    # 5. Selectable destination folder (`dest` + `dest_sub`) & custom default receive_root persistence
+    sub_dir = tmp_path / "custom_save_dir"
+    r_cfg = client.post("/api/remote/landrop/settings", headers=hdrs, json={"receive_root": str(sub_dir)})
+    assert r_cfg.status_code == 200
+    assert Path(r_cfg.json()["receive_root"]).resolve() == sub_dir.resolve()
+    assert any(d["id"] == "custom" and d["is_default"] for d in r_cfg.json()["save_destinations"])
+
+    r_up_custom = client.post(
+        "/api/remote/landrop/fast-upload?name=exact_name.jpg&dest=custom&dest_sub=trip_photos",
+        headers={**hdrs, "Content-Type": "application/octet-stream", "X-File-Type": "image/jpeg"},
+        content=b"CUSTOM_PHOTO",
+    )
+    assert r_up_custom.status_code == 200
+    dc = r_up_custom.json()
+    assert Path(dc["saved_path"]).resolve() == (sub_dir / "trip_photos" / "exact_name.jpg").resolve()
+    assert Path(dc["saved_path"]).read_bytes() == b"CUSTOM_PHOTO"
+    assert "trip_photos" in dc["dest_label"]
+
+    # Reject traversal in dest_sub & invalid dest scope
+    assert client.post(
+        "/api/remote/landrop/fast-upload?name=x.bin&dest=inbox&dest_sub=../../tmp",
+        headers=hdrs,
+        content=b"bad",
+    ).status_code == 400
+    assert client.post(
+        "/api/remote/landrop/fast-upload?name=x.bin&dest=invalid_scope",
+        headers=hdrs,
+        content=b"bad",
+    ).status_code == 400
+
+    # Reloading LanDropService restores persisted custom receive_root
+    ld_reloaded = LanDropService(workspace_root=ws, sandbox_root=sb, port=0, enable_multicast=False)
+    assert ld_reloaded.receive_root.resolve() == sub_dir.resolve()
+
+    # 6. Status includes lan_auth_url, save_destinations & receive_root_display
     st = client.get("/api/remote/landrop/status", headers=hdrs).json()
     assert "tok_fast_999" in st["lan_auth_url"]
     assert st["lan_auth_qr_svg"].startswith("<svg")
-    assert "局域网快传" in st["receive_root_display"]
+    assert len(st["save_destinations"]) >= 4
+
+    # 7. Phone /landrop page includes unified AI vs Folder destination picker
+    ld_html = client.get("/landrop?token=tok_fast_999").text
+    assert "dest-card-ai" in ld_html
+    assert "dest-card-mac" in ld_html
+    assert "dest-folder-grid" in ld_html
+    assert "dest-preview-path" in ld_html
+    assert "toggleSubfolderPicker" in ld_html
 
 
 @pytest.mark.asyncio

@@ -1311,12 +1311,23 @@ const html = `<!doctype html>
           <span id="ld-alias-label">局域网快传</span>
           <span id="ld-status-badge" class="badge" data-tone="neutral">连接中</span>
         </div>
-        <div class="sandbox-bar" style="padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-0)">
-          <div style="min-width:0;overflow:hidden;text-overflow:ellipsis">
-            <span>收件目录</span>
-            <code id="ld-recv-path">~/Antigravity-Phone-Sandbox/局域网快传</code>
+        <div class="ld-send-box" style="gap:7px">
+          <div class="sandbox-bar">
+            <div style="min-width:0;overflow:hidden;text-overflow:ellipsis">
+              <span>默认保存位置</span>
+              <code id="ld-recv-path">~/Antigravity-Phone-Sandbox/局域网快传</code>
+            </div>
+            <div class="row-actions">
+              <button id="btn-ld-pick-dir" class="btn-ghost btn-sm" type="button">更改位置</button>
+              <button id="btn-ld-inbox" class="btn-primary btn-sm" type="button">打开文件夹</button>
+            </div>
           </div>
-          <button id="btn-ld-inbox" class="btn-primary btn-sm" type="button" style="flex-shrink:0">打开接收文件夹</button>
+          <div class="chip-bar" id="ld-dest-presets" role="group" aria-label="快捷切换保存位置">
+            <button class="chip" type="button" data-ld-preset="desktop">🖥️ 桌面</button>
+            <button class="chip" type="button" data-ld-preset="downloads">📥 下载</button>
+            <button class="chip" type="button" data-ld-preset="documents">📄 文稿</button>
+            <button class="chip" type="button" data-ld-preset="inbox">📁 快传收件箱</button>
+          </div>
         </div>
         <div class="ld-guide">
           <div id="ld-web-qr" class="ld-qr-box" aria-label="扫码互传二维码">

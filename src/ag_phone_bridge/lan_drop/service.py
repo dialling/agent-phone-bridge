@@ -202,11 +202,22 @@ class LanDropService:
 
         resolved_sb = sandbox_root or Path(os.getenv("AG_PHONE_SANDBOX_ROOT") or (Path.home() / "Antigravity-Phone-Sandbox"))
         self.sandbox_root = resolved_sb.expanduser().resolve()
-        self.receive_root = (self.sandbox_root / "局域网快传").resolve()
-        self.receive_root.mkdir(parents=True, exist_ok=True)
+        self.default_inbox_root = (self.sandbox_root / "局域网快传").resolve()
+        self.default_inbox_root.mkdir(parents=True, exist_ok=True)
 
         self.identity: LanDropIdentity = load_or_create_identity(self.state_dir)
         persisted = self._load_config()
+
+        custom_rx = str(persisted.get("custom_receive_root") or "").strip()
+        if custom_rx:
+            cand_rx = Path(custom_rx).expanduser().resolve()
+            if cand_rx.exists() and cand_rx.is_dir():
+                self.receive_root = cand_rx
+            else:
+                self.receive_root = self.default_inbox_root
+        else:
+            self.receive_root = self.default_inbox_root
+        self.custom_receive_root: str = str(self.receive_root) if self.receive_root != self.default_inbox_root else ""
 
         default_alias = f"万物协同 · {get_machine_name()}"
         self.alias: str = (alias or os.getenv("AG_PHONE_LANDROP_ALIAS") or str(persisted.get("alias") or default_alias)).strip()[:48]
@@ -269,6 +280,7 @@ class LanDropService:
             "pin": self.pin,
             "fingerprint": self.identity.fingerprint,
             "receive_root": str(self.receive_root),
+            "custom_receive_root": self.custom_receive_root,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         tmp = self.cfg_path.with_suffix(f".tmp.{secrets.token_hex(3)}")
@@ -322,6 +334,8 @@ class LanDropService:
         alias: Optional[str] = None,
         quick_save: Optional[bool] = None,
         pin: Optional[str] = None,
+        receive_root: Optional[str] = None,
+        receive_preset: Optional[str] = None,
     ) -> Dict[str, Any]:
         if alias is not None and alias.strip():
             self.alias = alias.strip()[:48]
@@ -329,6 +343,23 @@ class LanDropService:
             self.quick_save = bool(quick_save)
         if pin is not None:
             self.pin = pin.strip()[:16]
+        if receive_preset is not None and receive_preset.strip():
+            preset = receive_preset.strip().lower()
+            preset_map = self.save_destination_roots()
+            if preset in preset_map:
+                _, pdir = preset_map[preset]
+                pdir.mkdir(parents=True, exist_ok=True)
+                self.receive_root = pdir.resolve()
+                self.custom_receive_root = str(self.receive_root) if self.receive_root != self.default_inbox_root else ""
+            else:
+                raise ValueError(f"不支持的预设保存目录：{preset}")
+        elif receive_root is not None and receive_root.strip():
+            cand = Path(receive_root.strip()).expanduser().resolve()
+            if cand.exists() and not cand.is_dir():
+                raise ValueError(f"目标路径不是文件夹：{cand}")
+            cand.mkdir(parents=True, exist_ok=True)
+            self.receive_root = cand
+            self.custom_receive_root = str(self.receive_root) if self.receive_root != self.default_inbox_root else ""
         self._save_config()
         if self._running:
             self.announce_multicast(announce=True)
@@ -1259,15 +1290,73 @@ class LanDropService:
         return app
 
     # ------------------------------------------------------------------
-    # High-Speed Single-RTT Upload + Bidirectional Mac -> Phone Browser
+    # High-Speed Single-RTT Upload + Selectable Destinations + Mac Browser
     # ------------------------------------------------------------------
-    def _allocate_receive_path(
+    def save_destination_roots(self) -> Dict[str, Tuple[str, Path]]:
+        home = Path.home().resolve()
+        return {
+            "desktop": ("电脑桌面", (home / "Desktop").resolve()),
+            "downloads": ("电脑下载", (home / "Downloads").resolve()),
+            "documents": ("电脑文稿", (home / "Documents").resolve()),
+            "inbox": ("快传收件箱", self.default_inbox_root.resolve()),
+            "sandbox": ("AI 沙盘", self.sandbox_root.resolve()),
+            "custom": ("电脑默认位置", self.receive_root.resolve()),
+            "default": ("电脑默认位置", self.receive_root.resolve()),
+        }
+
+    def list_save_destinations(self) -> List[Dict[str, Any]]:
+        roots = self.save_destination_roots()
+        items: List[Dict[str, Any]] = []
+        for key in ("desktop", "downloads", "documents", "inbox"):
+            lbl, p = roots[key]
+            items.append(
+                {
+                    "id": key,
+                    "label": lbl,
+                    "path": str(p),
+                    "display_path": _display_home_path(p),
+                    "is_default": p.resolve() == self.receive_root.resolve(),
+                }
+            )
+        if self.receive_root.resolve() not in {roots[k][1].resolve() for k in ("desktop", "downloads", "documents", "inbox")}:
+            items.append(
+                {
+                    "id": "custom",
+                    "label": f"自定义（{self.receive_root.name}）",
+                    "path": str(self.receive_root),
+                    "display_path": _display_home_path(self.receive_root),
+                    "is_default": True,
+                }
+            )
+        return items
+
+    def resolve_upload_dest(
         self,
-        file_name: str,
         *,
+        dest_scope: str = "",
+        dest_subpath: str = "",
         sender_alias: str = "手机浏览器",
         batch_id: str = "",
-    ) -> Path:
+    ) -> Tuple[Path, str]:
+        """Resolve exact save folder & human-friendly label with strict path-traversal protection."""
+        clean_scope = (dest_scope or "").strip().lower()
+        clean_sub = (dest_subpath or "").replace("\\", "/").strip("/")
+        if clean_sub and any(part in {"", ".", ".."} or part.startswith(".") for part in clean_sub.split("/")):
+            raise ValueError("非法保存子路径")
+
+        if clean_scope:
+            roots = self.save_destination_roots()
+            if clean_scope not in roots:
+                raise ValueError(f"不支持的保存位置：{clean_scope}")
+            base_label, base_root = roots[clean_scope]
+            target_dir = (base_root / clean_sub).resolve() if clean_sub else base_root.resolve()
+            if not _is_within_dir(target_dir, base_root):
+                raise ValueError("保存目录超出允许范围")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            full_label = f"{base_label} / {clean_sub}" if clean_sub else base_label
+            return target_dir, full_label
+
+        # Legacy / no explicit dest_scope: keep batch folder under self.receive_root
         label = _sanitize_dir_label(sender_alias or "手机浏览器")
         if batch_id:
             dir_name = _sanitize_dir_label(batch_id)[:48]
@@ -1277,6 +1366,23 @@ class LanDropService:
         if not _is_within_dir(dest_dir, self.receive_root):
             dest_dir = (self.receive_root / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_drop").resolve()
         dest_dir.mkdir(parents=True, exist_ok=True)
+        return dest_dir, _display_home_path(dest_dir)
+
+    def _allocate_receive_path(
+        self,
+        file_name: str,
+        *,
+        sender_alias: str = "手机浏览器",
+        batch_id: str = "",
+        dest_scope: str = "",
+        dest_subpath: str = "",
+    ) -> Tuple[Path, str]:
+        dest_dir, dest_label = self.resolve_upload_dest(
+            dest_scope=dest_scope,
+            dest_subpath=dest_subpath,
+            sender_alias=sender_alias,
+            batch_id=batch_id,
+        )
         rel = _safe_rel_path(file_name)
         out_path = (dest_dir / rel).resolve()
         if not _is_within_dir(out_path, dest_dir):
@@ -1287,7 +1393,7 @@ class LanDropService:
             while out_path.exists():
                 out_path = out_path.with_name(f"{out_path.stem}_{idx}{out_path.suffix}")
                 idx += 1
-        return out_path
+        return out_path, dest_label
 
     def save_received_bytes(
         self,
@@ -1298,10 +1404,18 @@ class LanDropService:
         sender_alias: str = "手机浏览器",
         sender_ip: str = "127.0.0.1",
         batch_id: str = "",
+        dest_scope: str = "",
+        dest_subpath: str = "",
         compute_hash: bool = True,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
-        out_path = self._allocate_receive_path(file_name, sender_alias=sender_alias, batch_id=batch_id)
+        out_path, dest_label = self._allocate_receive_path(
+            file_name,
+            sender_alias=sender_alias,
+            batch_id=batch_id,
+            dest_scope=dest_scope,
+            dest_subpath=dest_subpath,
+        )
         with open(out_path, "wb", buffering=512 * 1024) as fh:
             fh.write(data)
         elapsed_ms = max(0.1, (time.perf_counter() - t0) * 1000.0)
@@ -1324,6 +1438,10 @@ class LanDropService:
         )
         self._record_history(entry)
         mbps = (len(data) / 1048576.0) / max(0.0005, elapsed_ms / 1000.0)
+        try:
+            rel_s = out_path.relative_to(self.receive_root).as_posix()
+        except ValueError:
+            rel_s = out_path.name
         return {
             "ok": True,
             "entry_id": entry.entry_id,
@@ -1333,9 +1451,11 @@ class LanDropService:
             "is_image": out_path.suffix.lower() in IMAGE_EXTS or ftype.lower().startswith("image/"),
             "saved_path": str(out_path),
             "display_path": _display_home_path(out_path),
+            "dest_label": dest_label,
+            "dest_dir_display": _display_home_path(out_path.parent),
             "receive_root": str(self.receive_root),
             "receive_root_display": _display_home_path(self.receive_root),
-            "rel_path": out_path.relative_to(self.receive_root).as_posix(),
+            "rel_path": rel_s,
             "sha256": sha,
             "duration_ms": round(elapsed_ms, 1),
             "speed_mbps": round(mbps, 2),
@@ -1350,11 +1470,19 @@ class LanDropService:
         sender_alias: str = "手机浏览器",
         sender_ip: str = "127.0.0.1",
         batch_id: str = "",
+        dest_scope: str = "",
+        dest_subpath: str = "",
         compute_hash: bool = False,
     ) -> Dict[str, Any]:
-        """Single-RTT 512KB buffered streaming upload directly to disk (50–140 MB/s on LAN)."""
+        """Single-RTT 512KB buffered streaming upload directly to disk (50–250 MB/s on LAN)."""
         t0 = time.perf_counter()
-        out_path = self._allocate_receive_path(file_name, sender_alias=sender_alias, batch_id=batch_id)
+        out_path, dest_label = self._allocate_receive_path(
+            file_name,
+            sender_alias=sender_alias,
+            batch_id=batch_id,
+            dest_scope=dest_scope,
+            dest_subpath=dest_subpath,
+        )
         hasher = hashlib.sha256() if compute_hash else None
         received_bytes = 0
         try:
@@ -1398,6 +1526,10 @@ class LanDropService:
         )
         self._record_history(entry)
         mbps = (received_bytes / 1048576.0) / max(0.0005, elapsed_ms / 1000.0)
+        try:
+            rel_s = out_path.relative_to(self.receive_root).as_posix()
+        except ValueError:
+            rel_s = out_path.name
         return {
             "ok": True,
             "entry_id": entry.entry_id,
@@ -1407,9 +1539,11 @@ class LanDropService:
             "is_image": out_path.suffix.lower() in IMAGE_EXTS or ftype.lower().startswith("image/"),
             "saved_path": str(out_path),
             "display_path": _display_home_path(out_path),
+            "dest_label": dest_label,
+            "dest_dir_display": _display_home_path(out_path.parent),
             "receive_root": str(self.receive_root),
             "receive_root_display": _display_home_path(self.receive_root),
-            "rel_path": out_path.relative_to(self.receive_root).as_posix(),
+            "rel_path": rel_s,
             "sha256": sha,
             "duration_ms": round(elapsed_ms, 1),
             "speed_mbps": round(mbps, 2),
@@ -1417,13 +1551,16 @@ class LanDropService:
 
     def mac_browse_roots(self) -> Dict[str, Tuple[str, Path]]:
         home = Path.home().resolve()
-        return {
-            "inbox": ("快传收件箱", self.receive_root.resolve()),
+        roots: Dict[str, Tuple[str, Path]] = {
+            "inbox": ("快传收件箱", self.default_inbox_root.resolve()),
             "desktop": ("电脑桌面", (home / "Desktop").resolve()),
             "downloads": ("电脑下载", (home / "Downloads").resolve()),
             "documents": ("电脑文稿", (home / "Documents").resolve()),
             "sandbox": ("AI 沙盘产物", self.sandbox_root.resolve()),
         }
+        if self.receive_root.resolve() != self.default_inbox_root.resolve():
+            roots["custom"] = (f"默认位置({self.receive_root.name})", self.receive_root.resolve())
+        return roots
 
     def list_mac_files(
         self,
@@ -1569,8 +1706,15 @@ class LanDropService:
             return None
         if not p.exists():
             return None
-        if _is_within_dir(p, self.receive_root) or _is_within_dir(p, self.sandbox_root):
+        if (
+            _is_within_dir(p, self.receive_root)
+            or _is_within_dir(p, self.default_inbox_root)
+            or _is_within_dir(p, self.sandbox_root)
+        ):
             return p
+        for _lbl, root_d in self.save_destination_roots().values():
+            if _is_within_dir(p, root_d):
+                return p
         for h in self._history:
             if h.local_path:
                 try:
@@ -1581,828 +1725,22 @@ class LanDropService:
         return None
 
     def render_websend_html(self, *, gateway_port: int = 8787) -> str:
-        """Self-contained dual-mode mobile Web UI: (1) Direct to AI, (2) 100x LAN Bidirectional Transfer."""
+        """Self-contained unified mobile Web UI: pick files once -> choose AI or exact Mac folder + Mac->Phone download."""
         share = self.get_share_status()
         alias_esc = html.escape(self.alias.replace("万物协同 · ", ""))
         lan_ip = get_lan_ip()
         lan_direct_base = f"http://{lan_ip}:{int(gateway_port)}" if (lan_ip and lan_ip != "127.0.0.1") else ""
-        recv_display = html.escape(_display_home_path(self.receive_root))
         hotspot_flag = "true" if _is_direct_hotspot_ip(lan_ip) else "false"
         share_count = len(share.get("files") or []) if share.get("active") else 0
-
-        tpl = r"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-<title>局域网快传 · __ALIAS__</title>
-<style>
-  :root{--bg:#0f1115;--s1:#171a21;--s2:#212631;--ink:#f0f2f6;--ink2:#939ba8;--line:#282e3b;--ok:#3fb950;--warn:#e3b341;--err:#f85149;--accent:#f0f2f6;}
-  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-size:14.5px;line-height:1.45}
-  main{max-width:540px;margin:0 auto;padding:14px 14px 44px;display:flex;flex-direction:column;gap:12px}
-  .hdr{display:flex;align-items:center;justify-content:space-between;gap:8px}
-  h1{margin:0;font-size:17px;font-weight:700;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  h2{margin:0;font-size:14px;font-weight:600;color:var(--ink)}
-  .back{font-size:12.5px;color:var(--ink);text-decoration:none;padding:6px 11px;border:1px solid var(--line);border-radius:9px;background:var(--s1);white-space:nowrap}
-  .speed-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:11px;border:1px solid var(--line);background:var(--s1);font-size:12.5px}
-  .speed-bar[data-mode="lan"]{border-color:rgba(63,185,80,.45);background:rgba(63,185,80,.1)}
-  .speed-bar[data-mode="relay"]{border-color:rgba(227,179,65,.45);background:rgba(227,179,65,.09)}
-  .speed-left{display:flex;flex-direction:column;gap:2px;min-width:0}
-  .speed-left b{font-size:12.5px;color:var(--ink)}
-  .speed-left span{font-size:11.5px;color:var(--ink2)}
-  .turbo-btn{flex-shrink:0;padding:6px 11px;border-radius:8px;background:var(--ok);color:#08120a;font-weight:700;font-size:12px;text-decoration:none;white-space:nowrap;border:none;cursor:pointer}
-  .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--s1);border:1px solid var(--line)}
-  .seg button{border:none;background:transparent;color:var(--ink2);font-size:13.5px;font-weight:600;padding:9px 8px;border-radius:9px;cursor:pointer;transition:all .14s ease}
-  .seg button.active{background:var(--accent);color:#0f1115}
-  .pane{display:flex;flex-direction:column;gap:12px}
-  .pane[hidden]{display:none !important}
-  .card{background:var(--s1);border:1px solid var(--line);border-radius:13px;padding:13px;display:flex;flex-direction:column;gap:10px}
-  .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-  .muted{font-size:12px;color:var(--ink2)}
-  .drop-zone{position:relative;border:1.5px dashed #374052;border-radius:11px;padding:14px 12px;text-align:center;background:#12151b;cursor:pointer;transition:border-color .15s}
-  .drop-zone:active{border-color:var(--ok)}
-  .drop-zone input[type=file]{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
-  .drop-title{font-size:14px;font-weight:600;color:var(--ink)}
-  .drop-sub{font-size:11.5px;color:var(--ink2);margin-top:3px}
-  .preview-strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
-  .preview-strip[hidden]{display:none !important}
-  .p-item{position:relative;flex:0 0 auto;width:68px;display:flex;flex-direction:column;gap:3px;align-items:center}
-  .p-item img,.p-file-ico{width:64px;height:64px;border-radius:8px;object-fit:cover;border:1px solid var(--line);background:var(--s2);display:flex;align-items:center;justify-content:center;font-size:20px}
-  .p-item span{font-size:10.5px;color:var(--ink2);max-width:66px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .chips{display:flex;gap:6px;flex-wrap:wrap}
-  .chip{padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:var(--s2);color:var(--ink);font-size:12px;cursor:pointer;white-space:nowrap}
-  .chip.active{background:var(--accent);color:#0f1115;border-color:transparent;font-weight:600}
-  input[type=text],input[type=search],textarea,select{width:100%;background:#11141a;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 10px;font-size:14px;font-family:inherit}
-  .grid2{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}
-  .toggle-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--ink2);padding:4px 2px}
-  .toggle-row label{display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--ink)}
-  .toggle-row input[type=checkbox]{width:17px;height:17px;accent-color:var(--ok);margin:0}
-  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--s2);color:var(--ink);text-decoration:none;font-size:13.5px;font-weight:600;cursor:pointer}
-  .btn.primary{background:var(--accent);color:#0f1115;border-color:transparent}
-  .btn.ok{background:var(--ok);color:#08120a;border-color:transparent}
-  .btn.sm{padding:6px 10px;font-size:12px;border-radius:8px}
-  .btn:disabled{opacity:.45;cursor:not-allowed}
-  .prog-wrap{display:flex;flex-direction:column;gap:5px}
-  .prog-wrap[hidden]{display:none !important}
-  .prog-head{display:flex;justify-content:space-between;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
-  .prog-track{height:6px;border-radius:999px;background:var(--s2);overflow:hidden}
-  .prog-fill{height:100%;width:0%;background:var(--ok);transition:width .12s linear}
-  .result-card{padding:11px 12px;border-radius:11px;border:1px solid rgba(63,185,80,.45);background:rgba(63,185,80,.08);display:flex;flex-direction:column;gap:8px}
-  .result-card[hidden]{display:none !important}
-  .result-card[data-tone="err"]{border-color:rgba(248,81,73,.5);background:rgba(248,81,73,.1)}
-  .path-box{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;padding:7px 9px;border-radius:8px;background:#0c0e12;border:1px solid var(--line);color:#cde3ff;word-break:break-all}
-  .btn-row{display:flex;gap:8px;flex-wrap:wrap}
-  .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
-  .row:last-child{border-bottom:none}
-  .file-l{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
-  .f-thumb{width:40px;height:40px;border-radius:7px;object-fit:cover;background:var(--s2);border:1px solid var(--line);flex-shrink:0}
-  .f-ico{width:40px;height:40px;border-radius:7px;background:var(--s2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
-  .meta{display:flex;flex-direction:column;gap:2px;min-width:0}
-  .meta b{font-size:13.5px;word-break:break-all;font-weight:500}
-  .meta span{font-size:11.5px;color:var(--ink2)}
-  .crumb{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink2)}
-  .crumb[hidden]{display:none !important}
-  .scope-bar{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
-  .empty{padding:16px 4px;text-align:center;color:var(--ink2);font-size:12.5px}
-</style>
-</head>
-<body>
-<main>
-  <div class="hdr">
-    <h1>⚡ 局域网快传 · __ALIAS__</h1>
-    <a id="back-mobile-link" class="back" href="/mobile" hidden>← 返回对话</a>
-  </div>
-
-  <div id="speed-bar" class="speed-bar" data-mode="lan">
-    <div class="speed-left">
-      <b id="speed-title">⚡ 正在检测通道速度…</b>
-      <span id="speed-sub">收件目录：__RECV_DISPLAY__</span>
-    </div>
-    <a id="btn-turbo-lan" class="turbo-btn" href="#" hidden>切局域网提速 100×</a>
-  </div>
-
-  <nav class="seg" role="tablist">
-    <button id="tab-ai" class="active" type="button" onclick="switchMode('ai')">🤖 发给 AI 干活</button>
-    <button id="tab-xfer" type="button" onclick="switchMode('xfer')">⇄ 电脑 ↔ 手机互传</button>
-  </nav>
-
-  <!-- Mode 1: Direct to AI -->
-  <section id="pane-ai" class="pane">
-    <div class="card">
-      <div class="card-head">
-        <h2>选照片或文件，直接派给 AI 执行</h2>
-        <span class="muted">不绕路 · 立刻开工</span>
-      </div>
-
-      <label class="drop-zone">
-        <input id="ai-files" type="file" multiple accept="image/*,*/*" onchange="onAiFilesChange()" />
-        <div class="drop-title" id="ai-drop-title">📷 点此选照片 / 拍照 / 选文件</div>
-        <div class="drop-sub">支持一次多选，发完直接进当前 AI 对话</div>
-      </label>
-      <div id="ai-previews" class="preview-strip" hidden></div>
-
-      <div class="toggle-row">
-        <label><input id="ai-compress" type="checkbox" checked /> ⚡ AI 极速压缩照片（3MB → ~120KB，5G 也秒传）</label>
-      </div>
-
-      <div class="chips">
-        <button class="chip" type="button" onclick="fillAiPrompt('请识别这张图片里的全部文字并整理成清晰要点。')">识别文字</button>
-        <button class="chip" type="button" onclick="fillAiPrompt('请看这张图片的内容，直接帮我解答并给出具体建议。')">看图解答</button>
-        <button class="chip" type="button" onclick="fillAiPrompt('请阅读并分析我发来的文件，总结核心结论与下一步行动。')">分析文件</button>
-        <button class="chip" type="button" onclick="fillAiPrompt('请看图里的报错或需求，直接帮我写代码修复。')">看图写代码</button>
-      </div>
-
-      <textarea id="ai-text" rows="3" placeholder="告诉 AI 要对这些照片/文件做什么…（留空则自动让 AI 识别并整理）"></textarea>
-
-      <div class="grid2">
-        <select id="ai-conv-sel" aria-label="目标对话">
-          <option value="__auto__">当前活跃对话（自动直达）</option>
-          <option value="__new__">+ 新建独立任务对话</option>
-        </select>
-        <select id="ai-send-mode" aria-label="发送方式" style="width:auto">
-          <option value="auto">智能发送</option>
-          <option value="immediate">立刻发送</option>
-          <option value="queue">排队发送</option>
-        </select>
-      </div>
-
-      <button id="btn-ai-go" class="btn ok" type="button" onclick="sendToAi()">🚀 发给 AI 干活</button>
-
-      <div id="ai-prog" class="prog-wrap" hidden>
-        <div class="prog-head"><span id="ai-prog-lbl">准备中…</span><span id="ai-prog-stat">0%</span></div>
-        <div class="prog-track"><div id="ai-prog-fill" class="prog-fill"></div></div>
-      </div>
-
-      <div id="ai-res" class="result-card" hidden>
-        <div id="ai-res-msg" style="font-weight:600"></div>
-        <div id="ai-res-sub" class="muted"></div>
-        <div class="btn-row">
-          <a id="ai-res-chat" class="btn ok sm" href="/mobile">← 返回对话看 AI 回复</a>
-          <button class="btn sm" type="button" onclick="openMacFolder(lastAiSavedPath)">📂 在电脑访达显示</button>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Mode 2: Bidirectional Mac <-> Phone Transfer -->
-  <section id="pane-xfer" class="pane" hidden>
-    <div class="card">
-      <div class="card-head">
-        <h2>📤 手机 → 电脑（原图无损保存）</h2>
-        <span class="muted">4 路并发直传</span>
-      </div>
-      <label class="drop-zone">
-        <input id="f" type="file" multiple onchange="onXferFilesChange()" />
-        <div class="drop-title" id="xfer-drop-title">📁 点此选择要传到电脑的照片 / 视频 / 文件</div>
-        <div class="drop-sub">保持 100% 原始画质与文件名，保存在电脑 __RECV_DISPLAY__</div>
-      </label>
-      <div id="xfer-previews" class="preview-strip" hidden></div>
-      <textarea id="t" rows="2" placeholder="或直接输入要传到电脑的文字 / 链接…"></textarea>
-      <input id="pin" type="text" placeholder="口令（未设置留空）" style="display:none" />
-      <button id="btn-xfer-go" class="btn primary" type="button" onclick="sendDrop()">⚡ 无损传到电脑</button>
-
-      <div id="xfer-prog" class="prog-wrap" hidden>
-        <div class="prog-head"><span id="xfer-prog-lbl">发送中…</span><span id="xfer-prog-stat">0%</span></div>
-        <div class="prog-track"><div id="xfer-prog-fill" class="prog-fill"></div></div>
-      </div>
-
-      <div id="st" class="muted">选择文件或输入文字后点击发送。</div>
-
-      <div id="xfer-res" class="result-card" hidden>
-        <div id="xfer-res-msg" style="font-weight:600"></div>
-        <div class="muted">电脑保存位置（点下方按钮可直接在电脑访达弹开）：</div>
-        <div id="xfer-res-path" class="path-box"></div>
-        <div class="btn-row">
-          <button class="btn sm primary" type="button" onclick="openMacFolder(lastSavedPaths[0] || '')">📂 在电脑访达中打开</button>
-          <button class="btn sm ok" type="button" onclick="handOffSavedToAi()">🤖 把刚传的文件交给 AI</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2>📥 电脑 → 手机（直接浏览下载）</h2>
-        <button class="btn sm" type="button" onclick="loadMacFiles(currentScope, currentSubpath)">刷新</button>
-      </div>
-      <div class="scope-bar" id="mac-scopes">
-        <button class="chip" type="button" data-scope="shared" onclick="loadMacFiles('shared','')">电脑分享 (__SHARE_COUNT__)</button>
-        <button class="chip active" type="button" data-scope="desktop" onclick="loadMacFiles('desktop','')">桌面</button>
-        <button class="chip" type="button" data-scope="downloads" onclick="loadMacFiles('downloads','')">下载</button>
-        <button class="chip" type="button" data-scope="inbox" onclick="loadMacFiles('inbox','')">快传收件箱</button>
-        <button class="chip" type="button" data-scope="documents" onclick="loadMacFiles('documents','')">文稿</button>
-        <button class="chip" type="button" data-scope="sandbox" onclick="loadMacFiles('sandbox','')">AI 产物</button>
-      </div>
-      <input id="mac-q" type="search" placeholder="搜索电脑里的文件名…" oninput="debouncedMacSearch()" />
-      <div id="mac-crumb" class="crumb" hidden>
-        <button class="btn sm" type="button" onclick="goParentDir()">↑ 上一级</button>
-        <span id="mac-crumb-path"></span>
-      </div>
-      <div id="mac-file-list"><div class="empty">正在读取电脑文件列表…</div></div>
-    </div>
-  </section>
-</main>
-<script>
-const LD_BASE = location.pathname.replace(/\/landrop\/?$/, '').replace(/\/$/, '');
-const LAN_DIRECT_BASE = '__LAN_DIRECT_BASE__';
-const IS_HOTSPOT = __IS_HOTSPOT__;
-const RECV_DISPLAY = '__RECV_DISPLAY__';
-const INITIAL_SHARE_COUNT = __SHARE_COUNT__;
-
-function resolveVhToken(){
-  const qTok = new URLSearchParams(location.search).get('token') || '';
-  if(qTok) return qTok;
-  try{
-    const list = JSON.parse(localStorage.getItem('ag_machines_v1') || '[]');
-    const active = localStorage.getItem('ag_active_machine_base') || '';
-    const selfBase = (location.origin + LD_BASE).replace(/\/$/, '');
-    const hit = (Array.isArray(list) ? list : []).find((m) => m && m.token && (m.base === active || m.base === selfBase))
-      || (Array.isArray(list) ? list : []).find((m) => m && m.token);
-    if(hit && hit.token) return String(hit.token);
-    return localStorage.getItem('vh_remote_token') || '';
-  }catch{ return ''; }
-}
-const VH_TOK = resolveVhToken();
-const AUTH_HDR = VH_TOK ? {'X-VH-Token': VH_TOK} : {};
-const TOK_Q = VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK)) : '';
-const FROM_URL = new URLSearchParams(location.search).get('from') || '';
-
-function isPrivateHost(host){
-  return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host || '') || /\.local$/i.test(host || '');
-}
-const ON_LAN = isPrivateHost(location.hostname);
-
-// Top navigation & LAN turbo speedup bar
-const backEl = document.getElementById('back-mobile-link');
-const chatBackHref = FROM_URL
-  ? FROM_URL
-  : (LD_BASE + '/mobile' + (VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK)) : ''));
-if(backEl && (VH_TOK || FROM_URL)){
-  backEl.hidden = false;
-  backEl.setAttribute('href', chatBackHref);
-}
-const aiResChat = document.getElementById('ai-res-chat');
-if(aiResChat) aiResChat.setAttribute('href', chatBackHref);
-
-(function initSpeedBar(){
-  const bar = document.getElementById('speed-bar');
-  const ttl = document.getElementById('speed-title');
-  const sub = document.getElementById('speed-sub');
-  const btn = document.getElementById('btn-turbo-lan');
-  if(!bar || !ttl || !sub || !btn) return;
-  if(ON_LAN){
-    bar.dataset.mode = 'lan';
-    ttl.textContent = '⚡ 局域网极速直连中（50–100 MB/s · 原图秒传）';
-    sub.textContent = '电脑保存目录：' + RECV_DISPLAY;
-    if(FROM_URL){
-      btn.hidden = false;
-      btn.textContent = '返回云端';
-      btn.style.background = '#2b3240';
-      btn.style.color = '#f0f2f6';
-      btn.href = FROM_URL;
-    }
-  } else {
-    bar.dataset.mode = 'relay';
-    ttl.textContent = IS_HOTSPOT
-      ? '🐢 当前走云端中继（约 0.1MB/s）· 检测到同热点，可一键提速 100×'
-      : '☁️ 当前走云端中继（支持 5G/跨网 · 传 AI 已开启自动压缩秒发）';
-    sub.textContent = LAN_DIRECT_BASE
-      ? '同一 Wi-Fi / 热点下点右侧切换局域网直连，原图快传提速 100 倍以上'
-      : ('电脑保存目录：' + RECV_DISPLAY);
-    if(LAN_DIRECT_BASE){
-      const backParam = '&from=' + encodeURIComponent(location.origin + LD_BASE + '/mobile' + (VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK)) : ''));
-      btn.href = LAN_DIRECT_BASE + '/landrop' + (VH_TOK ? ('?token=' + encodeURIComponent(VH_TOK) + backParam) : ('?lan=1' + backParam));
-      btn.hidden = false;
-    }
-  }
-})();
-
-function escHtml(s){
-  return String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-function fmtSize(b){
-  const n = Number(b || 0);
-  if(n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
-  if(n >= 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
-  return n + ' B';
-}
-
-let currentMode = 'ai';
-let currentScope = INITIAL_SHARE_COUNT > 0 ? 'shared' : 'desktop';
-let currentSubpath = '';
-let currentParentSub = '';
-let macLoadedOnce = false;
-let lastSavedPaths = [];
-let lastAiSavedPath = '';
-let macSearchTimer = null;
-
-function switchMode(mode){
-  currentMode = mode;
-  document.getElementById('tab-ai').classList.toggle('active', mode === 'ai');
-  document.getElementById('tab-xfer').classList.toggle('active', mode === 'xfer');
-  document.getElementById('pane-ai').hidden = (mode !== 'ai');
-  document.getElementById('pane-xfer').hidden = (mode !== 'xfer');
-  if(mode === 'xfer' && !macLoadedOnce){
-    macLoadedOnce = true;
-    loadMacFiles(currentScope, '');
-  }
-}
-
-// Check URL query ?mode=xfer
-if(new URLSearchParams(location.search).get('mode') === 'xfer'){
-  switchMode('xfer');
-}
-
-function fillAiPrompt(txt){
-  const el = document.getElementById('ai-text');
-  el.value = txt;
-  el.focus();
-}
-
-function renderFileStrip(inputId, stripId, titleId, emptyText){
-  const files = document.getElementById(inputId).files;
-  const strip = document.getElementById(stripId);
-  const ttl = document.getElementById(titleId);
-  if(!files || !files.length){
-    strip.hidden = true;
-    strip.innerHTML = '';
-    ttl.textContent = emptyText;
-    return;
-  }
-  let total = 0;
-  for(const f of files) total += f.size;
-  ttl.textContent = `已选 ${files.length} 个文件（共 ${fmtSize(total)}）· 点此重选`;
-  strip.innerHTML = '';
-  for(let i = 0; i < Math.min(files.length, 12); i++){
-    const f = files[i];
-    const div = document.createElement('div');
-    div.className = 'p-item';
-    if((f.type || '').startsWith('image/')){
-      const img = document.createElement('img');
-      img.src = URL.createObjectURL(f);
-      img.onload = () => URL.revokeObjectURL(img.src);
-      div.appendChild(img);
-    } else {
-      const ico = document.createElement('div');
-      ico.className = 'p-file-ico';
-      ico.textContent = '📄';
-      div.appendChild(ico);
-    }
-    const sp = document.createElement('span');
-    sp.textContent = f.name;
-    div.appendChild(sp);
-    strip.appendChild(div);
-  }
-  strip.hidden = false;
-}
-
-function onAiFilesChange(){
-  renderFileStrip('ai-files', 'ai-previews', 'ai-drop-title', '📷 点此选照片 / 拍照 / 选文件');
-}
-function onXferFilesChange(){
-  renderFileStrip('f', 'xfer-previews', 'xfer-drop-title', '📁 点此选择要传到电脑的照片 / 视频 / 文件');
-}
-
-async function compressPhotoForAi(file){
-  if(!file || !(file.type || '').startsWith('image/') || file.type === 'image/gif' || file.size < 180 * 1024){
-    return {blob: file, name: file.name, type: file.type || 'application/octet-stream'};
-  }
-  return new Promise((resolve) => {
-    const img = new Image();
-    const u = URL.createObjectURL(file);
-    img.onload = () => {
-      try{
-        const maxD = 1600;
-        let w = img.naturalWidth || img.width;
-        let h = img.naturalHeight || img.height;
-        if(w > maxD || h > maxD){
-          const s = maxD / Math.max(w, h);
-          w = Math.max(1, Math.round(w * s));
-          h = Math.max(1, Math.round(h * s));
-        }
-        const c = document.createElement('canvas');
-        c.width = w; c.height = h;
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        c.toBlob((blob) => {
-          URL.revokeObjectURL(u);
-          if(blob && blob.size > 0 && blob.size < file.size){
-            const base = file.name.replace(/\.[^.]+$/, '');
-            resolve({blob, name: base + '.jpg', type: 'image/jpeg'});
-          } else {
-            resolve({blob: file, name: file.name, type: file.type || 'application/octet-stream'});
-          }
-        }, 'image/jpeg', 0.80);
-      }catch{
-        URL.revokeObjectURL(u);
-        resolve({blob: file, name: file.name, type: file.type || 'application/octet-stream'});
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(u);
-      resolve({blob: file, name: file.name, type: file.type || 'application/octet-stream'});
-    };
-    img.src = u;
-  });
-}
-
-function xhrSend(url, body, headers, onProgress){
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', url, true);
-    xhr.timeout = 180000;
-    for(const [k, v] of Object.entries(headers || {})){
-      if(v) xhr.setRequestHeader(k, v);
-    }
-    xhr.upload.onprogress = (e) => {
-      if(e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
-    };
-    xhr.onload = () => resolve({ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, text: xhr.responseText});
-    xhr.onerror = () => reject(new Error('网络中断，请重试'));
-    xhr.ontimeout = () => reject(new Error('传输超时'));
-    xhr.send(body);
-  });
-}
-
-async function loadActiveConversations(){
-  if(!VH_TOK) return;
-  try{
-    const r = await fetch(LD_BASE + '/api/remote/conversations?limit=12&token=' + encodeURIComponent(VH_TOK), {headers: AUTH_HDR});
-    if(!r.ok) return;
-    const d = await r.json();
-    const convs = Array.isArray(d.conversations) ? d.conversations : [];
-    const sel = document.getElementById('ai-conv-sel');
-    if(!sel || !convs.length) return;
-    const opts = ['<option value="__auto__">当前活跃对话（自动：' + escHtml((convs[0].title || '最近对话').slice(0, 22)) + '）</option>'];
-    for(const c of convs.slice(0, 10)){
-      const tag = c.running ? ' [工作中]' : '';
-      opts.push('<option value="' + escHtml(c.id) + '">' + escHtml((c.title || c.id).slice(0, 28)) + tag + '</option>');
-    }
-    opts.push('<option value="__new__">+ 新建独立任务对话</option>');
-    sel.innerHTML = opts.join('');
-  }catch{}
-}
-loadActiveConversations();
-
-// Mode 1: Send directly to AI
-async function sendToAi(){
-  const files = document.getElementById('ai-files').files;
-  const txt = document.getElementById('ai-text').value.trim();
-  const compress = document.getElementById('ai-compress').checked;
-  const convId = document.getElementById('ai-conv-sel').value || '__auto__';
-  const sendMode = document.getElementById('ai-send-mode').value || 'auto';
-  const btn = document.getElementById('btn-ai-go');
-  const prog = document.getElementById('ai-prog');
-  const pLbl = document.getElementById('ai-prog-lbl');
-  const pStat = document.getElementById('ai-prog-stat');
-  const pFill = document.getElementById('ai-prog-fill');
-  const resCard = document.getElementById('ai-res');
-  const resMsg = document.getElementById('ai-res-msg');
-  const resSub = document.getElementById('ai-res-sub');
-
-  if((!files || !files.length) && !txt){
-    resCard.hidden = false; resCard.dataset.tone = 'err';
-    resMsg.textContent = '请先选一张照片/文件，或输入给 AI 的指令';
-    resSub.textContent = '';
-    return;
-  }
-  if(!VH_TOK){
-    resCard.hidden = false; resCard.dataset.tone = 'err';
-    resMsg.textContent = '缺少配对凭证，请从「万物协同」主页点「快传」进入或重新扫码';
-    resSub.textContent = '';
-    return;
-  }
-
-  btn.disabled = true;
-  resCard.hidden = true;
-  prog.hidden = false;
-  pFill.style.width = '6%';
-  pLbl.textContent = (files && files.length && compress) ? '正在极速压缩照片…' : '准备发送给 AI…';
-  pStat.textContent = '0%';
-  const t0 = performance.now();
-
-  try{
-    const fd = new FormData();
-    fd.append('instruction', txt);
-    fd.append('conv_id', convId);
-    fd.append('send_mode', sendMode);
-    let origTotal = 0, sendTotal = 0;
-    if(files && files.length){
-      const prepared = await Promise.all(
-        Array.from(files).map((f) => compress ? compressPhotoForAi(f) : Promise.resolve({blob: f, name: f.name, type: f.type}))
-      );
-      for(let i = 0; i < files.length; i++){
-        origTotal += files[i].size;
-        sendTotal += prepared[i].blob.size;
-        fd.append('files', prepared[i].blob, prepared[i].name);
-      }
-    }
-    const compNote = (origTotal > 0 && sendTotal < origTotal * 0.8)
-      ? `（已压缩 ${fmtSize(origTotal)} → ${fmtSize(sendTotal)}）` : '';
-    pLbl.textContent = '正在直发电脑 AI' + compNote + '…';
-
-    const resp = await xhrSend(
-      LD_BASE + '/api/remote/landrop/send-to-ai' + TOK_Q,
-      fd,
-      AUTH_HDR,
-      (loaded, total) => {
-        const pct = Math.min(99, Math.round((loaded / Math.max(1, total)) * 100));
-        const sec = Math.max(0.05, (performance.now() - t0) / 1000);
-        const mbps = (loaded / 1048576 / sec).toFixed(1);
-        pFill.style.width = pct + '%';
-        pStat.textContent = pct + '% · ' + mbps + ' MB/s';
-      }
-    );
-    const dt = Math.round(performance.now() - t0);
-    let data = {};
-    try{ data = JSON.parse(resp.text || '{}'); }catch{}
-    if(!resp.ok || data.ok === false){
-      throw new Error(data.detail || data.error || ('HTTP ' + resp.status));
-    }
-    pFill.style.width = '100%';
-    pStat.textContent = '100% · ' + (dt >= 1000 ? (dt/1000).toFixed(1)+'s' : dt+'ms');
-    pLbl.textContent = '✓ 已送达电脑 AI！';
-    const saved = Array.isArray(data.saved_files) ? data.saved_files : [];
-    lastAiSavedPath = saved[0]?.saved_path || '';
-    resCard.hidden = false;
-    resCard.dataset.tone = 'ok';
-    resMsg.textContent = '✓ ' + (data.message || '已发送给 AI 开始干活！');
-    resSub.textContent = (saved.length ? ('同时备份在：' + saved[0].display_path + ' · ') : '') + '耗时 ' + (dt >= 1000 ? (dt/1000).toFixed(2)+' 秒' : dt+' 毫秒') + compNote;
-    document.getElementById('ai-files').value = '';
-    document.getElementById('ai-text').value = '';
-    onAiFilesChange();
-  }catch(err){
-    resCard.hidden = false;
-    resCard.dataset.tone = 'err';
-    resMsg.textContent = '发送失败：' + (err && err.message ? err.message : String(err));
-    resSub.textContent = '若文件很大，建议切到顶部「局域网直连」后重试。';
-  }finally{
-    btn.disabled = false;
-  }
-}
-
-// Mode 2A: Phone -> Mac Lossless 4-way Parallel Fast Upload
-async function sendDrop(){
-  const files = document.getElementById('f').files;
-  const txt = document.getElementById('t').value.trim();
-  const pin = document.getElementById('pin').value.trim();
-  const st = document.getElementById('st');
-  const btn = document.getElementById('btn-xfer-go');
-  const prog = document.getElementById('xfer-prog');
-  const pLbl = document.getElementById('xfer-prog-lbl');
-  const pStat = document.getElementById('xfer-prog-stat');
-  const pFill = document.getElementById('xfer-prog-fill');
-  const resCard = document.getElementById('xfer-res');
-  if((!files || !files.length) && !txt){ st.textContent = '请先选择文件或输入文字'; return; }
-
-  btn.disabled = true;
-  resCard.hidden = true;
-  prog.hidden = false;
-  pFill.style.width = '4%';
-  const t0 = performance.now();
-
-  try{
-    // Pure text drop via instant LocalSend v2 (204)
-    if(txt && (!files || !files.length)){
-      pLbl.textContent = '正在发送文字…';
-      const b = new TextEncoder().encode(txt);
-      const q = pin ? '?pin=' + encodeURIComponent(pin) : '';
-      const prep = await fetch(LD_BASE + '/api/localsend/v2/prepare-upload' + q, {
-        method:'POST',
-        headers:{'Content-Type':'application/json', ...AUTH_HDR},
-        body: JSON.stringify({info:{alias:'手机浏览器',version:'2.1',deviceModel:navigator.platform||'Browser',deviceType:'web',fingerprint:'web_'+Date.now(),port:0,protocol:'http'},files:{m1:{id:'m1',fileName:'message.txt',size:b.length,fileType:'text/plain',preview:txt}}})
-      });
-      if(prep.status === 204 || prep.ok){
-        document.getElementById('t').value = '';
-        pFill.style.width = '100%';
-        pStat.textContent = Math.round(performance.now() - t0) + ' ms';
-        st.textContent = '✓ 文字已传到电脑（保存在 ' + RECV_DISPLAY + '）';
-        return;
-      }
-      throw new Error('HTTP ' + prep.status);
-    }
-
-    const fileList = Array.from(files);
-    const totalBytes = fileList.reduce((acc, f) => acc + f.size, 0);
-    const loadedPerFile = new Array(fileList.length).fill(0);
-    const batchId = new Date().toISOString().replace(/[-:T]/g,'').slice(0,15) + '_手机快传';
-    const savedResults = [];
-
-    const updateProg = () => {
-      const doneBytes = loadedPerFile.reduce((a, b) => a + b, 0);
-      const pct = Math.min(99, Math.round((doneBytes / Math.max(1, totalBytes)) * 100));
-      const sec = Math.max(0.02, (performance.now() - t0) / 1000);
-      const mbps = (doneBytes / 1048576 / sec).toFixed(1);
-      pFill.style.width = pct + '%';
-      pLbl.textContent = `并发传到电脑 (${savedResults.length}/${fileList.length})…`;
-      pStat.textContent = `${pct}% · ${mbps} MB/s`;
-    };
-
-    if(VH_TOK){
-      // Single-RTT 4-way parallel raw streaming upload (zero prepare-upload RTT overhead!)
-      let nextIdx = 0;
-      const concurrency = Math.min(4, fileList.length);
-      const worker = async () => {
-        while(nextIdx < fileList.length){
-          const idx = nextIdx++;
-          const file = fileList[idx];
-          const url = LD_BASE + '/api/remote/landrop/fast-upload' + TOK_Q
-            + '&name=' + encodeURIComponent(file.name)
-            + '&batch=' + encodeURIComponent(batchId);
-          const r = await xhrSend(
-            url,
-            file,
-            {
-              ...AUTH_HDR,
-              'Content-Type': 'application/octet-stream',
-              'X-File-Type': file.type || 'application/octet-stream',
-              'X-Sender-Alias': encodeURIComponent('手机浏览器'),
-            },
-            (loaded) => { loadedPerFile[idx] = loaded; updateProg(); }
-          );
-          if(!r.ok) throw new Error('上传失败：HTTP ' + r.status);
-          const d = JSON.parse(r.text || '{}');
-          loadedPerFile[idx] = file.size;
-          savedResults.push(d);
-          updateProg();
-        }
-      };
-      await Promise.all(Array.from({length: concurrency}, () => worker()));
-    } else {
-      // Standalone :53317 fallback (standard LocalSend v2.2 protocol)
-      const manifest = {};
-      fileList.forEach((f, i) => { manifest['f'+i] = {id:'f'+i, fileName:f.name, size:f.size, fileType:f.type||'application/octet-stream'}; });
-      const q = pin ? '?pin=' + encodeURIComponent(pin) : '';
-      const prep = await fetch(LD_BASE + '/api/localsend/v2/prepare-upload' + q, {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({info:{alias:'手机浏览器',version:'2.1',deviceModel:navigator.platform||'Browser',deviceType:'web',fingerprint:'web_'+Date.now(),port:0,protocol:'http'}, files:manifest})
-      });
-      if(!prep.ok) throw new Error('HTTP ' + prep.status);
-      const pd = await prep.json();
-      for(let i = 0; i < fileList.length; i++){
-        const fid = 'f' + i;
-        const r = await xhrSend(
-          LD_BASE + '/api/localsend/v2/upload?sessionId=' + encodeURIComponent(pd.sessionId) + '&fileId=' + encodeURIComponent(fid) + '&token=' + encodeURIComponent(pd.files[fid]),
-          fileList[i],
-          {'Content-Type': 'application/octet-stream'},
-          (loaded) => { loadedPerFile[i] = loaded; updateProg(); }
-        );
-        if(!r.ok) throw new Error('HTTP ' + r.status);
-        loadedPerFile[i] = fileList[i].size;
-        savedResults.push({file_name: fileList[i].name, display_path: RECV_DISPLAY + '/' + fileList[i].name, saved_path: ''});
-      }
-    }
-
-    const dtMs = Math.max(1, Math.round(performance.now() - t0));
-    const speedMbps = ((totalBytes / 1048576) / (dtMs / 1000)).toFixed(1);
-    pFill.style.width = '100%';
-    pLbl.textContent = '✓ 传输完成';
-    pStat.textContent = `${fmtSize(totalBytes)} · ${dtMs >= 1000 ? (dtMs/1000).toFixed(2)+'s' : dtMs+'ms'} · ${speedMbps} MB/s`;
-
-    lastSavedPaths = savedResults.map((x) => x.saved_path).filter(Boolean);
-    document.getElementById('f').value = '';
-    onXferFilesChange();
-    st.textContent = '';
-    resCard.hidden = false;
-    resCard.dataset.tone = 'ok';
-    document.getElementById('xfer-res-msg').textContent = `✓ 已将 ${savedResults.length} 个文件无损传到电脑（${fmtSize(totalBytes)} · ${speedMbps} MB/s）`;
-    document.getElementById('xfer-res-path').textContent = savedResults.map((x) => x.display_path || x.file_name).join('\n');
-    if(currentScope === 'inbox') loadMacFiles('inbox', '');
-  }catch(err){
-    st.textContent = '发送失败：' + (err && err.message ? err.message : String(err));
-  }finally{
-    btn.disabled = false;
-  }
-}
-
-async function openMacFolder(filePath){
-  if(!VH_TOK) return;
-  try{
-    const r = await fetch(LD_BASE + '/api/remote/landrop/open-folder' + TOK_Q, {
-      method:'POST',
-      headers:{'Content-Type':'application/json', ...AUTH_HDR},
-      body: JSON.stringify({path: filePath || '', reveal: Boolean(filePath)})
-    });
-    if(r.ok){
-      const el = document.getElementById('st');
-      if(el) el.textContent = '✓ 已在电脑访达中弹开文件位置！';
-    }
-  }catch{}
-}
-
-async function handOffSavedToAi(){
-  if(!lastSavedPaths.length){ switchMode('ai'); return; }
-  const ask = prompt('告诉 AI 怎么处理刚传的这些文件？（留空则自动识别并总结）', '请直接查看我刚刚传到电脑的图片/文件，识别内容并帮我处理。');
-  if(ask === null) return;
-  const st = document.getElementById('st');
-  st.textContent = '正在交给电脑 AI 执行…';
-  try{
-    const r = await fetch(LD_BASE + '/api/remote/landrop/send-to-ai' + TOK_Q, {
-      method:'POST',
-      headers:{'Content-Type':'application/json', ...AUTH_HDR},
-      body: JSON.stringify({
-        local_paths: lastSavedPaths,
-        instruction: ask.trim() || '请查看我刚刚传到电脑的文件并整理重点。',
-        conv_id: document.getElementById('ai-conv-sel')?.value || '__auto__',
-        send_mode: document.getElementById('ai-send-mode')?.value || 'auto'
-      })
-    });
-    const d = await r.json();
-    if(!r.ok || d.ok === false) throw new Error(d.detail || ('HTTP ' + r.status));
-    st.textContent = '✓ ' + (d.message || '已交给 AI 开始干活！点右上角「返回对话」查看进度。');
-  }catch(err){
-    st.textContent = '派发 AI 失败：' + (err && err.message ? err.message : String(err));
-  }
-}
-
-// Mode 2B: Mac -> Phone File Browser & 1-Tap Download
-function debouncedMacSearch(){
-  if(macSearchTimer) clearTimeout(macSearchTimer);
-  macSearchTimer = setTimeout(() => loadMacFiles(currentScope, currentSubpath), 220);
-}
-function goParentDir(){
-  loadMacFiles(currentScope, currentParentSub || '');
-}
-async function loadMacFiles(scope, subpath){
-  currentScope = scope || 'desktop';
-  currentSubpath = subpath || '';
-  document.querySelectorAll('#mac-scopes .chip').forEach((c) => {
-    c.classList.toggle('active', c.dataset.scope === currentScope);
-  });
-  const listEl = document.getElementById('mac-file-list');
-  const crumb = document.getElementById('mac-crumb');
-  const crumbP = document.getElementById('mac-crumb-path');
-  if(!VH_TOK){
-    listEl.innerHTML = '<div class="empty">通过「万物协同」扫码或打开页面后即可直接浏览下载电脑文件。</div>';
-    return;
-  }
-  listEl.innerHTML = '<div class="empty">正在读取电脑文件…</div>';
-  const qVal = (document.getElementById('mac-q')?.value || '').trim();
-  try{
-    const url = LD_BASE + '/api/remote/landrop/mac-files' + TOK_Q
-      + '&scope=' + encodeURIComponent(currentScope)
-      + '&subpath=' + encodeURIComponent(currentSubpath)
-      + '&q=' + encodeURIComponent(qVal);
-    const r = await fetch(url, {headers: AUTH_HDR});
-    const d = await r.json();
-    if(!r.ok || d.ok === false) throw new Error(d.detail || ('HTTP ' + r.status));
-    currentParentSub = d.parent_subpath || '';
-    if(currentSubpath){
-      crumb.hidden = false;
-      crumbP.textContent = (d.root_label || currentScope) + ' / ' + currentSubpath;
-    } else {
-      crumb.hidden = true;
-    }
-    const items = Array.isArray(d.items) ? d.items : [];
-    if(!items.length){
-      listEl.innerHTML = '<div class="empty">' + (currentScope === 'shared'
-        ? '当前暂无手动分享的文件，可点上方「桌面 / 下载 / 快传收件箱」直接下载电脑文件。'
-        : '这个文件夹里暂时没有匹配的文件。') + '</div>';
-      return;
-    }
-    listEl.innerHTML = items.map((it) => {
-      if(it.is_dir){
-        return `<div class="row">
-          <div class="file-l" style="cursor:pointer" data-dir-scope="${escHtml(currentScope)}" data-dir-path="${escHtml(it.rel_path)}">
-            <div class="f-ico">📁</div>
-            <div class="meta"><b>${escHtml(it.name)}</b><span>文件夹 · ${escHtml(it.modified_label || '')}</span></div>
-          </div>
-          <button class="btn sm" type="button" data-dir-scope="${escHtml(currentScope)}" data-dir-path="${escHtml(it.rel_path)}">打开</button>
-        </div>`;
-      }
-      const dlHref = it.download_url
-        ? (LD_BASE + it.download_url + (VH_TOK ? '&token=' + encodeURIComponent(VH_TOK) : ''))
-        : (LD_BASE + '/api/remote/landrop/mac-download' + TOK_Q + '&scope=' + encodeURIComponent(currentScope) + '&path=' + encodeURIComponent(it.rel_path));
-      const thumbHtml = it.is_image && !it.download_url
-        ? `<img class="f-thumb" loading="lazy" src="${dlHref}&inline=1" alt="" />`
-        : `<div class="f-ico">${it.is_image ? '🖼️' : '📄'}</div>`;
-      return `<div class="row">
-        <div class="file-l">
-          ${thumbHtml}
-          <div class="meta"><b>${escHtml(it.name)}</b><span>${fmtSize(it.size_bytes)} · ${escHtml(it.modified_label || '')}</span></div>
-        </div>
-        <a class="btn primary sm" href="${dlHref}" download="${escHtml(it.name)}">下载</a>
-      </div>`;
-    }).join('');
-    listEl.querySelectorAll('[data-dir-path]').forEach((el) => {
-      el.addEventListener('click', () => loadMacFiles(el.dataset.dirScope || currentScope, el.dataset.dirPath || ''));
-    });
-  }catch(err){
-    listEl.innerHTML = '<div class="empty">读取失败：' + escHtml(err && err.message ? err.message : String(err)) + '</div>';
-  }
-}
-</script>
-</body>
-</html>"""
-
+        dests_json = json.dumps(self.list_save_destinations(), ensure_ascii=False).replace("</", "<\\/")
+        tpl_path = Path(__file__).with_name("websend.html")
+        tpl = tpl_path.read_text(encoding="utf-8")
         return (
             tpl.replace("__ALIAS__", alias_esc)
             .replace("__LAN_DIRECT_BASE__", lan_direct_base)
             .replace("__IS_HOTSPOT__", hotspot_flag)
-            .replace("__RECV_DISPLAY__", recv_display)
             .replace("__SHARE_COUNT__", str(share_count))
+            .replace("__SAVE_DESTS_JSON__", dests_json)
         )
 
     # ------------------------------------------------------------------
@@ -2542,6 +1880,7 @@ async function loadMacFiles(scope, subpath){
             "pin_enabled": bool(self.pin),
             "receive_root": str(self.receive_root),
             "receive_root_display": _display_home_path(self.receive_root),
+            "save_destinations": self.list_save_destinations(),
             "hotspot_direct": _is_direct_hotspot_ip(lan_ip),
             "web_url": f"{self.protocol}://{lan_ip}:{self.bound_port}/",
             "peers": self.list_peers(),
