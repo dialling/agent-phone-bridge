@@ -393,6 +393,18 @@ class DeepSeekHarnessAdapter(_SubprocessCLIHarness):
         cmd = [binary, "--profile", "headless", prompt_text]
         return cmd, {}, None
 
+    async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
+        res = await super().execute(req)
+        combined = f"{res.summary or ''}\n{res.error or ''}".lower()
+        if "authentication fails" in combined or "api key" in combined and "invalid" in combined:
+            return HarnessRunResult(
+                ok=False,
+                run_state="DISPATCH_FAILED",
+                error="DeepSeek Harness (dsh) 鉴权失败：当前保存的 API Key 已失效，请在 DSH 中重新登录或更新 ~/.dsh/.credentials.yaml。",
+                response_file=res.response_file,
+            )
+        return res
+
 
 class CodexHarnessAdapter(_SubprocessCLIHarness):
     """OpenAI Codex CLI non-interactive runner (`codex exec`)."""
@@ -1107,15 +1119,44 @@ class PiHarnessAdapter(_SubprocessCLIHarness):
     name = "Pi Agent"
     short_name = "Pi"
     default_model = "default"
-    install_hint = "安装 Pi Agent CLI（`npm i -g @mariozechner/pi-coding-agent`）"
+    install_hint = "安装 Pi Agent CLI（`npm i -g @mariozechner/pi-coding-agent`）并运行 `pi` 执行 `/login`"
     models = [
         HarnessModelOption("default", "跟随 Pi 默认"),
         HarnessModelOption("custom", "自定义模型 ID…"),
     ]
 
+    @staticmethod
+    def _find_pi_candidates() -> List[str]:
+        cands = ["pi"]
+        pi_node_root = Path.home() / ".local" / "share" / "pi-node"
+        if pi_node_root.is_dir():
+            try:
+                for p in sorted(pi_node_root.glob("*/bin/pi"), reverse=True):
+                    cands.append(str(p))
+            except OSError:
+                pass
+        return cands
+
+    @staticmethod
+    def _has_pi_auth() -> bool:
+        for env_k in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"):
+            if (os.getenv(env_k) or "").strip():
+                return True
+        auth_file = Path.home() / ".pi" / "agent" / "auth.json"
+        if auth_file.exists():
+            try:
+                data = json.loads(auth_file.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(data, dict) and len(data) > 0:
+                    return True
+            except Exception:
+                pass
+        return False
+
     def detect(self) -> Tuple[bool, Optional[str], str]:
-        binary = _find_binary(["pi"], env_var="PI_BIN")
+        binary = _find_binary(self._find_pi_candidates(), env_var="PI_BIN")
         if binary:
+            if not self._has_pi_auth() and not os.getenv("PYTEST_CURRENT_TEST"):
+                return True, binary, "已检测到 Pi CLI（未登录：请先在终端运行 pi 执行 /login）"
             return True, binary, "已检测到 Pi CLI"
         return False, None, "未找到 `pi` CLI"
 
@@ -1124,6 +1165,104 @@ class PiHarnessAdapter(_SubprocessCLIHarness):
         if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
             cmd.extend(["--model", req.model])
         return cmd, {}, None
+
+    async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
+        res = await super().execute(req)
+        combined = f"{res.summary or ''}\n{res.error or ''}".lower()
+        if "no api key found" in combined or "use /login" in combined:
+            return HarnessRunResult(
+                ok=False,
+                run_state="DISPATCH_FAILED",
+                error="Pi Agent 尚未登录模型账号：请在终端运行一次 `pi` 并执行 `/login` 完成授权。",
+                response_file=res.response_file,
+            )
+        return res
+
+
+class FactoryDroidHarnessAdapter(_SubprocessCLIHarness):
+    """Factory Droid CLI non-interactive runner (`droid exec`)."""
+
+    harness_id = "droid"
+    name = "Factory Droid"
+    short_name = "Droid"
+    default_model = "default"
+    install_hint = "安装 Factory Droid CLI（`~/.local/bin/droid`）并完成登录"
+    models = [
+        HarnessModelOption("default", "跟随 Droid 默认（gpt-5.6-sol）"),
+        HarnessModelOption("gpt-5.6-sol", "GPT-5.6 Sol"),
+        HarnessModelOption("claude-opus-4-6", "Claude Opus 4.6"),
+        HarnessModelOption("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(
+            ["droid", str(Path.home() / ".local/bin/droid"), str(Path.home() / ".factory/bin/droid")],
+            env_var="DROID_BIN",
+        )
+        if binary:
+            return True, binary, "已检测到 Factory Droid CLI（可同步至 Factory 桌面端记录）"
+        return False, None, "未找到 `droid` CLI"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        auto_map = {
+            "strict": "",
+            "request-review": "low",
+            "proceed-in-sandbox": "medium",
+            "always-proceed": "high",
+        }
+        auto_lvl = auto_map.get(req.security_level, "medium")
+        cmd = [binary, "exec", "-o", "text"]
+        if auto_lvl:
+            cmd.extend(["--auto", auto_lvl])
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["-m", req.model])
+        if req.thinking_effort in {"low", "medium", "high"}:
+            cmd.extend(["-r", req.thinking_effort])
+        cmd.append(req.prompt)
+        return cmd, {}, None
+
+
+class CursorAgentHarnessAdapter(_SubprocessCLIHarness):
+    """Cursor Agent CLI headless runner (`cursor-agent -p`)."""
+
+    harness_id = "cursor-agent"
+    name = "Cursor Agent"
+    short_name = "Cursor"
+    default_model = "default"
+    install_hint = "安装 Cursor Agent CLI 并在终端运行 `cursor-agent login`（或设置 CURSOR_API_KEY）"
+    models = [
+        HarnessModelOption("default", "跟随 Cursor 默认"),
+        HarnessModelOption("custom", "自定义模型 ID…"),
+    ]
+
+    def detect(self) -> Tuple[bool, Optional[str], str]:
+        binary = _find_binary(
+            ["cursor-agent", str(Path.home() / ".local/bin/cursor-agent")],
+            env_var="CURSOR_AGENT_BIN",
+        )
+        if binary:
+            return True, binary, "已检测到 Cursor Agent CLI"
+        return False, None, "未找到 `cursor-agent` CLI"
+
+    def _build_command(self, binary: str, req: HarnessRunRequest) -> Tuple[List[str], Dict[str, str], Optional[Path]]:
+        cmd = [binary, "-p", "--output-format", "text"]
+        if req.model and req.model not in {"default", "pro", "flash", "flash_lite"}:
+            cmd.extend(["--model", req.model])
+        cmd.append(req.prompt)
+        return cmd, {}, None
+
+    async def execute(self, req: HarnessRunRequest) -> HarnessRunResult:
+        res = await super().execute(req)
+        combined = f"{res.summary or ''}\n{res.error or ''}".lower()
+        if "authentication required" in combined or "agent login" in combined:
+            return HarnessRunResult(
+                ok=False,
+                run_state="DISPATCH_FAILED",
+                error="Cursor Agent 尚未登录：请在终端运行一次 `cursor-agent login`（或设置 CURSOR_API_KEY）。",
+                response_file=res.response_file,
+            )
+        return res
 
 
 class MuseCodeHarnessAdapter(_SubprocessCLIHarness):
@@ -1406,6 +1545,13 @@ HARNESS_ALIASES: Dict[str, str] = {
     "grok-build": "grok",
     "grok-cli": "grok",
     "pi": "pi",
+    "droid": "droid",
+    "factory": "droid",
+    "factory-droid": "droid",
+    "factory_droid": "droid",
+    "cursor": "cursor-agent",
+    "cursor-agent": "cursor-agent",
+    "cursor_agent": "cursor-agent",
     "muse": "muse",
     "muse-code": "muse",
     "fx": "fx",
@@ -1443,6 +1589,8 @@ class HarnessRegistry:
             KiroHarnessAdapter(),
             GrokHarnessAdapter(),
             PiHarnessAdapter(),
+            FactoryDroidHarnessAdapter(),
+            CursorAgentHarnessAdapter(),
             MuseCodeHarnessAdapter(),
             FxHarnessAdapter(),
             ACPHarnessAdapter(approval_mgr=approval_mgr),

@@ -358,4 +358,39 @@ async def test_workbuddy_desktop_dispatch_jsonl_and_cli_auth_stderr_rejection(tm
     assert res_cli.ok is False
     assert res_cli.run_state == "DISPATCH_FAILED"
     assert "未" in res_cli.error or "登录" in res_cli.error
+
+    # 3. Verify Factory Droid adapter & Cursor Agent exit-0 auth stderr rejection
+    from ag_phone_bridge.remote.harnesses import CursorAgentHarnessAdapter, FactoryDroidHarnessAdapter, normalize_harness_id
+
+    assert normalize_harness_id("factory") == "droid"
+    assert normalize_harness_id("cursor") == "cursor-agent"
+
+    droid_dir = tmp_path / "work_droid"
+    droid_inb = droid_dir / "inbound"
+    droid_inb.mkdir(parents=True)
+    req_dr = HarnessRunRequest(
+        prompt="测试 Droid",
+        short_title="Droid 测试",
+        folder_path=droid_dir,
+        folder_rel_path="work_droid",
+        inbound_dir=droid_inb,
+        is_existing_project=True,
+        model="default",
+        thinking_effort="medium",
+        security_level="proceed-in-sandbox",
+        source="test",
+    )
+    fake_droid = tmp_path / "fake_droid"
+    fake_droid.write_text("#!/bin/sh\necho 'DROID_REAL_OK'\n", encoding="utf-8")
+    fake_droid.chmod(0o755)
+    monkeypatch.setenv("DROID_BIN", str(fake_droid))
+    res_dr = await FactoryDroidHarnessAdapter().execute(req_dr)
+    assert res_dr.ok is True and "DROID_REAL_OK" in res_dr.summary
+
+    fake_cursor = tmp_path / "fake_cursor_agent"
+    fake_cursor.write_text("#!/bin/sh\necho \"Error: Authentication required. Please run 'agent login' first.\" >&2\nexit 0\n", encoding="utf-8")
+    fake_cursor.chmod(0o755)
+    monkeypatch.setenv("CURSOR_AGENT_BIN", str(fake_cursor))
+    res_cu = await CursorAgentHarnessAdapter().execute(req_dr)
+    assert res_cu.ok is False and "cursor-agent login" in res_cu.error
     await asyncio.sleep(0)
