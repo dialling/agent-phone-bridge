@@ -6,8 +6,10 @@ import inspect
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
+import socket
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
@@ -218,6 +220,10 @@ class USBPhoneBridge:
         self._ios_info_cache: Dict[str, tuple[PhoneDeviceInfo, float]] = {}
         self._device_cache: tuple[List[PhoneDeviceInfo], float] = ([], 0.0)
         self.mtp = MTPPhoneBridge()
+        self._wireless_store_path = (Path.home() / ".config" / "ag-phone-bridge" / "wireless_devices.json").expanduser()
+        self._qr_session: Optional[Dict[str, Any]] = None
+        self._qr_watch_task: Optional[asyncio.Task[Any]] = None
+        self._last_wifi_tick: float = 0.0
 
     def invalidate_device_cache(self) -> None:
         self._device_cache = ([], 0.0)
@@ -2240,12 +2246,427 @@ class USBPhoneBridge:
         self.invalidate_device_cache()
         devices = await self.detect_devices(use_cache=False)
         adb_ready = [d.to_dict() for d in devices if d.platform == "android" and d.connection in {"usb", "wifi_adb"} and d.state == "ready"]
+        if connect_clean and adb_ready:
+            self._remember_wireless_device(connect_clean, model=adb_ready[0].get("model") or "")
         return {
             "ok": True,
             "logs": logs,
             "connected_addr": connect_clean,
             "adb_ready_count": len(adb_ready),
             "devices": [d.to_dict() for d in devices],
+        }
+
+    # ------------------------------------------------------------------
+    # Zero-Typing Wireless QR Pairing + Zero-Click Same-Wi-Fi Auto-Connect
+    # ------------------------------------------------------------------
+    @staticmethod
+    def build_adb_qr_payload(service_name: str, password: str) -> str:
+        """Build official Android 11+ Wireless Debugging QR payload (`WIFI:T:ADB;S:<svc>;P:<pwd>;;`)."""
+        return f"WIFI:T:ADB;S:{service_name};P:{password};;"
+
+    @staticmethod
+    def build_wifi_join_qr_payload(ssid: str, password: str = "", security: str = "WPA") -> str:
+        """Build standard iOS/Android camera-scannable Wi-Fi join QR payload."""
+        def _esc(val: str) -> str:
+            return re.sub(r'([\\;,:"])', r"\\\1", val or "")
+
+        sec = (security or "WPA").strip().upper()
+        if not password:
+            sec = "nopass"
+        elif sec not in {"WPA", "WEP", "WPA2", "SAE"}:
+            sec = "WPA"
+        return f"WIFI:T:{sec};S:{_esc(ssid.strip())};P:{_esc(password)};;"
+
+    def _load_wireless_store(self) -> Dict[str, Any]:
+        try:
+            if self._wireless_store_path.exists():
+                raw = json.loads(self._wireless_store_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return raw
+        except Exception:
+            pass
+        return {"known_addrs": [], "wifi_profile": {}}
+
+    def _save_wireless_store(self, data: Dict[str, Any]) -> None:
+        try:
+            self._wireless_store_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._wireless_store_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(self._wireless_store_path)
+        except Exception:
+            pass
+
+    def _remember_wireless_device(self, addr: str, *, model: str = "") -> None:
+        clean = (addr or "").strip()
+        if ":" not in clean:
+            return
+        ip = clean.rsplit(":", 1)[0].strip()
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
+            return
+        st = self._load_wireless_store()
+        known = [x for x in (st.get("known_addrs") or []) if isinstance(x, dict) and x.get("addr") != clean]
+        known.insert(
+            0,
+            {
+                "addr": clean,
+                "ip": ip,
+                "model": model or "",
+                "last_seen": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        st["known_addrs"] = known[:8]
+        self._save_wireless_store(st)
+
+    def _public_qr_session(self) -> Dict[str, Any]:
+        s = self._qr_session
+        if not s:
+            return {"ok": True, "active": False, "status": "idle", "message": "未生成配对二维码"}
+        rem = max(0, int(round(float(s.get("expires_mono", 0.0)) - time.monotonic())))
+        return {
+            "ok": True,
+            "active": s.get("status") in {"waiting", "pairing", "connecting"},
+            "session_id": s.get("session_id", ""),
+            "status": s.get("status", "idle"),
+            "message": s.get("message", ""),
+            "service_name": s.get("service_name", ""),
+            "qr_payload": s.get("qr_payload", ""),
+            "qr_svg": s.get("qr_svg", ""),
+            "expires_in": rem,
+            "connected_addr": s.get("connected_addr", ""),
+            "devices": s.get("devices") or [],
+        }
+
+    async def stop_wireless_qr_pairing(self) -> Dict[str, Any]:
+        if self._qr_watch_task is not None and not self._qr_watch_task.done():
+            self._qr_watch_task.cancel()
+            try:
+                await self._qr_watch_task
+            except BaseException:
+                pass
+        self._qr_watch_task = None
+        if self._qr_session and self._qr_session.get("status") in {"waiting", "pairing", "connecting"}:
+            self._qr_session["status"] = "cancelled"
+            self._qr_session["message"] = "已取消扫码等待"
+        return self._public_qr_session()
+
+    async def start_wireless_qr_pairing(self, *, timeout_seconds: float = 120.0) -> Dict[str, Any]:
+        """Generate a native Android Wireless Debugging QR code and watch mDNS to auto-pair & auto-connect."""
+        await self.stop_wireless_qr_pairing()
+        # Ensure ADB daemon + mDNS discovery are awake
+        await self._run_adb(["start-server"], timeout=3.5)
+
+        sid = f"qr_{secrets.token_hex(4)}"
+        service_name = f"studio-{secrets.token_hex(5)}"
+        password = secrets.token_hex(6)
+        payload = self.build_adb_qr_payload(service_name, password)
+        qr_svg = ""
+        try:
+            from ag_phone_bridge.remote.android_builder import make_qr_svg
+
+            qr_svg = make_qr_svg(payload)
+        except Exception:
+            qr_svg = ""
+
+        sess: Dict[str, Any] = {
+            "session_id": sid,
+            "service_name": service_name,
+            "password": password,
+            "qr_payload": payload,
+            "qr_svg": qr_svg,
+            "status": "waiting",
+            "message": "打开手机「无线调试 → 使用二维码配对设备」扫此码，扫完自动连上（无需输配对码和 IP）",
+            "connected_addr": "",
+            "devices": [],
+            "expires_mono": time.monotonic() + max(15.0, float(timeout_seconds)),
+        }
+        self._qr_session = sess
+        self._qr_watch_task = asyncio.create_task(self._watch_qr_pairing(sess))
+        return self._public_qr_session()
+
+    async def _watch_qr_pairing(self, sess: Dict[str, Any]) -> None:
+        svc_name = str(sess["service_name"])
+        pwd = str(sess["password"])
+        try:
+            while time.monotonic() < float(sess["expires_mono"]):
+                if self._qr_session is not sess:
+                    return
+                rc, out, _ = await self._run_adb(["mdns", "services"], timeout=3.0)
+                if rc == 0:
+                    parsed = self.parse_adb_mdns_services(out.decode("utf-8", errors="replace"))
+                    hit = None
+                    for p in parsed["pairing_services"]:
+                        if p["name"] == svc_name or svc_name in p["name"]:
+                            hit = p
+                            break
+                    if hit is not None:
+                        pair_addr = hit["address"]
+                        paired_ip = pair_addr.rsplit(":", 1)[0]
+                        sess["status"] = "pairing"
+                        sess["message"] = f"已扫到手机（{paired_ip}），正在自动配对…"
+                        p_rc, p_out, p_err = await self._run_adb(["pair", pair_addr, pwd], timeout=12.0)
+                        p_msg = (p_out + b"\n" + p_err).decode("utf-8", errors="replace").strip()
+                        if p_rc != 0 and "successfully paired" not in p_msg.lower():
+                            sess["status"] = "error"
+                            sess["message"] = f"扫码配对未完成：{p_msg or '请刷新二维码重试'}"
+                            return
+
+                        sess["status"] = "connecting"
+                        sess["message"] = "配对成功！正在自动连接手机…"
+                        connect_addr = ""
+                        for _ in range(14):
+                            await asyncio.sleep(0.45)
+                            c_rc, c_out, _ = await self._run_adb(["mdns", "services"], timeout=3.0)
+                            if c_rc == 0:
+                                parsed2 = self.parse_adb_mdns_services(c_out.decode("utf-8", errors="replace"))
+                                same_ip = [
+                                    c["address"]
+                                    for c in parsed2["connect_services"]
+                                    if c["address"].startswith(f"{paired_ip}:")
+                                ]
+                                if same_ip:
+                                    connect_addr = same_ip[0]
+                                    break
+                                if parsed2["connect_services"]:
+                                    connect_addr = parsed2["connect_services"][0]["address"]
+                                    break
+                        if connect_addr:
+                            await self._run_adb(["connect", connect_addr], timeout=8.0)
+
+                        self.invalidate_device_cache()
+                        devs = await self.detect_devices(use_cache=False)
+                        dev_dicts = [d.to_dict() for d in devs]
+                        ready_wifi = [d for d in dev_dicts if d["state"] == "ready" and d["connection"] == "wifi_adb"]
+                        model = (ready_wifi[0].get("model") if ready_wifi else "") or paired_ip
+                        if connect_addr:
+                            self._remember_wireless_device(connect_addr, model=model)
+                        sess["connected_addr"] = connect_addr or paired_ip
+                        sess["devices"] = dev_dicts
+                        sess["status"] = "connected"
+                        sess["message"] = f"已免线连上 {model}！以后连同一 Wi-Fi 会自动秒连"
+                        return
+                await asyncio.sleep(0.5)
+
+            if self._qr_session is sess and sess.get("status") == "waiting":
+                sess["status"] = "expired"
+                sess["message"] = "二维码已过期，点「刷新二维码」重新生成"
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            if self._qr_session is sess:
+                sess["status"] = "error"
+                sess["message"] = f"扫码监听异常：{exc}"
+
+    async def get_wireless_qr_status(self) -> Dict[str, Any]:
+        pub = self._public_qr_session()
+        if pub.get("status") == "connected" and not pub.get("devices"):
+            devs = await self.detect_devices(use_cache=True)
+            pub["devices"] = [d.to_dict() for d in devs]
+        return pub
+
+    @staticmethod
+    def _tcp_port_open(ip: str, port: int, timeout: float = 0.35) -> bool:
+        try:
+            with socket.create_connection((ip, int(port)), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _read_ipv4_for_iface(iface: str) -> str:
+        try:
+            import subprocess
+
+            out = subprocess.check_output(["ipconfig", "getifaddr", iface], text=True, stderr=subprocess.DEVNULL, timeout=1.2)
+            ip = out.strip()
+            if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
+                return ip
+        except Exception:
+            pass
+        return ""
+
+    def get_wifi_bridge_info(self) -> Dict[str, Any]:
+        """Inspect Mac Wi-Fi / Internet Sharing hotspot / Phone Personal Hotspot state for zero-click Wi-Fi sync."""
+        bridge_ip = self._read_ipv4_for_iface("bridge100")
+        wifi_ip = self._read_ipv4_for_iface("en0") or self._read_ipv4_for_iface("en1")
+        local_ip = bridge_ip or wifi_ip
+
+        mode = "offline"
+        mode_label = "未连 Wi-Fi"
+        peer_gateway_ip = ""
+        hint = "将电脑与手机连到同一个 Wi-Fi，或用手机开个人热点让电脑连上，即可免线自动连接。"
+
+        if bridge_ip:
+            mode = "mac_hotspot"
+            mode_label = "电脑专属 Wi-Fi 已开启"
+            hint = f"手机连上本机共享 Wi-Fi（网段 {bridge_ip.rsplit('.', 1)[0]}.x）后，2 秒内自动连好，无校园网隔离。"
+        elif wifi_ip.startswith("172.20.10."):
+            mode = "phone_hotspot"
+            mode_label = "已连手机个人热点"
+            peer_gateway_ip = "172.20.10.1"
+            hint = "电脑正连着手机个人热点，同网直连零隔离；已配对手机会自动秒连。"
+        elif wifi_ip.startswith(("192.168.43.", "192.168.137.", "192.168.42.")):
+            mode = "phone_hotspot"
+            mode_label = "已连手机热点"
+            peer_gateway_ip = wifi_ip.rsplit(".", 1)[0] + ".1"
+            hint = "电脑正连着手机热点，同网直连零隔离；已配对手机会自动秒连。"
+        elif wifi_ip:
+            mode = "same_wifi"
+            mode_label = "同 Wi-Fi 守候中"
+            peer_gateway_ip = wifi_ip.rsplit(".", 1)[0] + ".1"
+            hint = "只要手机连上同一 Wi-Fi，系统会自动发现并连好；如遇校园网隔离，可改用手机热点或开启电脑 Wi-Fi 共享。"
+
+        st = self._load_wireless_store()
+        wp = st.get("wifi_profile") if isinstance(st.get("wifi_profile"), dict) else {}
+        ssid = str(wp.get("ssid") or "").strip()
+        pwd = str(wp.get("password") or "")
+        sec = str(wp.get("security") or "WPA").strip() or "WPA"
+        wifi_qr_svg = ""
+        if ssid:
+            try:
+                from ag_phone_bridge.remote.android_builder import make_qr_svg
+
+                wifi_qr_svg = make_qr_svg(self.build_wifi_join_qr_payload(ssid, pwd, sec))
+            except Exception:
+                wifi_qr_svg = ""
+
+        known = [x for x in (st.get("known_addrs") or []) if isinstance(x, dict)]
+        return {
+            "ok": True,
+            "mode": mode,
+            "mode_label": mode_label,
+            "hint": hint,
+            "local_ip": local_ip,
+            "wifi_ip": wifi_ip,
+            "hotspot_ip": bridge_ip,
+            "hotspot_active": bool(bridge_ip),
+            "peer_gateway_ip": peer_gateway_ip,
+            "known_count": len(known),
+            "wifi_profile": {
+                "ssid": ssid,
+                "has_password": bool(pwd),
+                "security": sec,
+            },
+            "wifi_qr_svg": wifi_qr_svg,
+        }
+
+    def save_wifi_profile(self, *, ssid: str, password: str = "", security: str = "WPA") -> Dict[str, Any]:
+        ssid_clean = (ssid or "").strip()
+        st = self._load_wireless_store()
+        if not ssid_clean:
+            st["wifi_profile"] = {}
+        else:
+            st["wifi_profile"] = {
+                "ssid": ssid_clean,
+                "password": password or "",
+                "security": (security or "WPA").strip().upper() or "WPA",
+            }
+        self._save_wireless_store(st)
+        return self.get_wifi_bridge_info()
+
+    @staticmethod
+    async def open_mac_internet_sharing() -> Dict[str, Any]:
+        """Open macOS System Settings -> Sharing so the user can toggle Internet Sharing (Mac Wi-Fi hotspot) in 1 click."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "open",
+                "x-apple.systempreferences:com.apple.Sharing-Settings.extension",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=3.0)
+            return {"ok": True, "opened": True, "hint": "已打开系统「共享」设置，打开「互联网共享」并勾选 Wi-Fi 后，手机连上此 Wi-Fi 即可自动连好。"}
+        except Exception as exc:
+            return {"ok": False, "opened": False, "error": f"未能自动打开系统设置：{exc}"}
+
+    async def wifi_auto_connect_tick(self, *, force: bool = False) -> Dict[str, Any]:
+        """Zero-click Wi-Fi auto-connector: auto-connects any mDNS Android phone, remembered subnet IP, or Wi-Fi Sync iPhone."""
+        now = time.monotonic()
+        if not force and (now - self._last_wifi_tick) < 2.5:
+            devs = await self.detect_devices(use_cache=True)
+            w_ready = [d.to_dict() for d in devs if d.state == "ready" and d.connection in {"wifi_adb", "wifi_ios"}]
+            return {
+                "ok": True,
+                "throttled": True,
+                "auto_connected": [],
+                "wireless_ready_count": len(w_ready),
+                "wireless_devices": w_ready,
+                "devices": [d.to_dict() for d in devs],
+                "wifi_info": self.get_wifi_bridge_info(),
+            }
+        self._last_wifi_tick = now
+
+        wifi_info = self.get_wifi_bridge_info()
+        rc, out, _ = await self._run_adb(["mdns", "services"], timeout=3.5)
+        parsed = self.parse_adb_mdns_services(out.decode("utf-8", errors="replace") if rc == 0 else "")
+        connect_svcs = parsed["connect_services"]
+        pairing_svcs = parsed["pairing_services"]
+
+        existing_devs = await self.detect_devices(use_cache=True)
+        already_connected = {d.serial for d in existing_devs if d.state == "ready"}
+
+        auto_connected: List[str] = []
+        # 1. Auto-connect every mDNS-discovered Android Wireless Debugging service not yet connected
+        for svc in connect_svcs[:6]:
+            addr = svc["address"]
+            if addr in already_connected:
+                continue
+            c_rc, c_out, _ = await self._run_adb(["connect", addr], timeout=3.5)
+            c_msg = c_out.decode("utf-8", errors="replace").strip().lower()
+            if c_rc == 0 and ("connected to" in c_msg or "already connected" in c_msg):
+                auto_connected.append(addr)
+                self._remember_wireless_device(addr)
+
+        # 2. If no Android wireless device yet, fast-probe remembered same-subnet devices & hotspot gateway (:5555)
+        has_wifi_android = any(d.platform == "android" and d.connection == "wifi_adb" and d.state == "ready" for d in existing_devs) or bool(auto_connected)
+        if not has_wifi_android:
+            candidates: List[str] = []
+            st = self._load_wireless_store()
+            local_prefix = wifi_info["local_ip"].rsplit(".", 1)[0] + "." if wifi_info.get("local_ip") else ""
+            for entry in (st.get("known_addrs") or [])[:5]:
+                addr = str(entry.get("addr") or "")
+                ip = str(entry.get("ip") or "")
+                if addr and addr not in already_connected and (not local_prefix or ip.startswith(local_prefix)):
+                    candidates.append(addr)
+                    if not addr.endswith(":5555"):
+                        candidates.append(f"{ip}:5555")
+            gw = str(wifi_info.get("peer_gateway_ip") or "")
+            if gw and wifi_info.get("mode") == "phone_hotspot":
+                candidates.append(f"{gw}:5555")
+
+            seen_c: set[str] = set()
+            for cand in candidates:
+                if cand in seen_c or cand in already_connected or ":" not in cand:
+                    continue
+                seen_c.add(cand)
+                cip, cport_s = cand.rsplit(":", 1)
+                if not cport_s.isdigit():
+                    continue
+                is_open = await asyncio.to_thread(self._tcp_port_open, cip, int(cport_s), 0.32)
+                if is_open:
+                    c_rc, c_out, _ = await self._run_adb(["connect", cand], timeout=3.5)
+                    c_msg = c_out.decode("utf-8", errors="replace").strip().lower()
+                    if c_rc == 0 and ("connected to" in c_msg or "already connected" in c_msg):
+                        auto_connected.append(cand)
+                        self._remember_wireless_device(cand)
+                        break
+
+        if auto_connected or force:
+            self.invalidate_device_cache()
+        devices = await self.detect_devices(use_cache=False if (auto_connected or force) else True)
+        wireless_ready = [
+            d.to_dict() for d in devices if d.state == "ready" and d.connection in {"wifi_adb", "wifi_ios"}
+        ]
+        return {
+            "ok": True,
+            "throttled": False,
+            "connect_services": connect_svcs,
+            "pairing_services": pairing_svcs,
+            "auto_connected": auto_connected,
+            "wireless_ready_count": len(wireless_ready),
+            "wireless_devices": wireless_ready,
+            "devices": [d.to_dict() for d in devices],
+            "wifi_info": wifi_info,
         }
 
     @staticmethod

@@ -610,40 +610,92 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     @mcp.tool(
         name="phone_connect_wireless",
-        title="免数据线无线连接手机（Android 无线调试 / iPhone Wi-Fi）",
+        title="免数据线无线连接手机（扫码直连 / 连 Wi-Fi 自动连）",
         description=(
-            "Connect to Android (Wireless Debugging over Wi-Fi with mDNS auto-discovery or 6-digit pairing code) "
-            "or discover Wi-Fi Sync iPhone/iPad without any USB Type-C cable. "
-            "action: 'discover' | 'pair' | 'connect' | 'tcpip_upgrade'."
+            "Cable-free wireless phone connection supporting two zero-typing modes: "
+            "(1) QR code instant connect ('qr_start' / 'qr_status' / 'qr_stop' using official Android Wireless Debugging QR WIFI:T:ADB + camera quick-connect QR); "
+            "(2) Same-Wi-Fi zero-click auto-connect & hotspot helper ('wifi_sync' / 'wifi_info' / 'wifi_save_profile' / 'wifi_open_sharing'). "
+            "Also supports legacy 'discover' | 'pair' | 'connect' | 'tcpip_upgrade'."
         ),
     )
     async def phone_connect_wireless(
-        action: str = "discover",
+        action: str = "wifi_sync",
         connect_addr: str = "",
         pair_addr: str = "",
         pair_code: str = "",
         serial: Optional[str] = None,
+        ssid: str = "",
+        password: str = "",
+        security: str = "WPA",
+        force: bool = True,
+        workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
-        act = (action or "discover").strip().lower()
+        act = (action or "wifi_sync").strip().lower()
         try:
-            if act == "discover":
-                res = await phone.discover_wireless_devices(auto_connect=True)
-                device_cache["devices"] = res.get("devices") or []
-                device_cache["ts"] = time.monotonic()
-                file_list_cache.clear()
-                filter_cache.clear()
+            if act == "qr_start":
+                res = await phone.start_wireless_qr_pairing()
+                # Also provide a normal-camera QR (works for iPhone & Android without Developer Mode!)
+                ws = _resolve_workspace(workspace_root)
+                tok, base = _read_pairing_config_fast(ws)
+                if not base:
+                    base = f"http://{get_lan_ip()}:8787"
+                cam_url = f"{base.rstrip('/')}/mobile?token={urllib.parse.quote(tok, safe='')}" if (base and tok) else ""
+                cam_qr_svg = ""
+                if cam_url:
+                    try:
+                        cam_qr_svg = _get_qr_cached(cam_url)
+                    except Exception:
+                        pass
+                res["camera_connect_url"] = cam_url
+                res["camera_qr_svg"] = cam_qr_svg
+                res["wifi_info"] = phone.get_wifi_bridge_info()
+                return _result("已生成无线直连二维码，用手机扫码即可自动连上。", res)
+
+            if act == "qr_status":
+                res = await phone.get_wireless_qr_status()
+                if res.get("status") == "connected" and res.get("devices"):
+                    device_cache["devices"] = res["devices"]
+                    device_cache["ts"] = time.monotonic()
+                    file_list_cache.clear()
+                    filter_cache.clear()
+                return _result(str(res.get("message") or "等待扫码中"), res)
+
+            if act == "qr_stop":
+                res = await phone.stop_wireless_qr_pairing()
+                return _result("已停止扫码等待", res)
+
+            if act == "wifi_info":
+                info = phone.get_wifi_bridge_info()
+                return _result(str(info.get("mode_label") or "Wi-Fi 状态"), {"ok": True, "wifi_info": info})
+
+            if act == "wifi_save_profile":
+                info = phone.save_wifi_profile(ssid=ssid, password=password, security=security)
+                return _result(
+                    f"已生成 Wi-Fi「{ssid}」直连二维码，手机相机扫一下即可连上该 Wi-Fi 并自动连接电脑。" if ssid.strip() else "已清除保存的 Wi-Fi 信息",
+                    {"ok": True, "wifi_info": info},
+                )
+
+            if act == "wifi_open_sharing":
+                res = await phone.open_mac_internet_sharing()
+                res["wifi_info"] = phone.get_wifi_bridge_info()
+                return _result(str(res.get("hint") or res.get("error") or "已打开系统共享设置"), res, is_error=not res.get("ok"))
+
+            if act in {"wifi_sync", "discover"}:
+                res = await phone.wifi_auto_connect_tick(force=bool(force))
+                if not res.get("throttled"):
+                    device_cache["devices"] = res.get("devices") or []
+                    device_cache["ts"] = time.monotonic()
+                    if res.get("auto_connected"):
+                        file_list_cache.clear()
+                        filter_cache.clear()
                 w_cnt = int(res.get("wireless_ready_count") or 0)
-                p_cnt = len(res.get("pairing_services") or [])
                 txt = (
-                    f"已自动无线连接 {w_cnt} 台手机。"
+                    f"已通过 Wi-Fi 自动连上 {w_cnt} 台手机。"
                     if w_cnt
-                    else (
-                        f"发现 {p_cnt} 台等待输入 6 位配对码的 Android 手机。"
-                        if p_cnt
-                        else "未自动发现无线手机，请确认手机与电脑在同一 Wi-Fi，且 Android 已开启「无线调试」或 iPhone 已开启「在 Wi-Fi 上显示此 iPhone」。"
-                    )
+                    else "正在守候同 Wi-Fi 手机，连上同一 Wi-Fi 后将自动连接。"
                 )
                 return _result(txt, res)
+
             if act == "tcpip_upgrade":
                 res = await phone.enable_adb_tcpip(serial=serial)
             else:
@@ -662,11 +714,16 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
 
     @mcp.tool(name="app_phone_wireless_action", meta=APP_ONLY_META)
     async def app_phone_wireless_action(
-        action: str = "discover",
+        action: str = "wifi_sync",
         connect_addr: str = "",
         pair_addr: str = "",
         pair_code: str = "",
         serial: Optional[str] = None,
+        ssid: str = "",
+        password: str = "",
+        security: str = "WPA",
+        force: bool = True,
+        workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         return await phone_connect_wireless(
             action=action,
@@ -674,6 +731,11 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
             pair_addr=pair_addr,
             pair_code=pair_code,
             serial=serial,
+            ssid=ssid,
+            password=password,
+            security=security,
+            force=force,
+            workspace_root=workspace_root,
         )
 
     @mcp.tool(

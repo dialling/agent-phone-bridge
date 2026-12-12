@@ -1216,6 +1216,11 @@ let lastCastQrSvg = '';
 let lastUsbHint = '';
 let liveWatchTimer: number | null = null;
 let lastAutoSyncedSessionId = '';
+let wlQrPollTimer: number | null = null;
+let wifiAutoTimer: number | null = null;
+let wlActiveTab: 'qr' | 'wifi' = 'qr';
+let wlQrKind: 'adb' | 'cam' = 'adb';
+let wlLastQrData: Record<string, unknown> = {};
 
 function renderLiveStage(data: Record<string, unknown>) {
   const stage = document.getElementById('live-stage') as HTMLDivElement | null;
@@ -1478,6 +1483,254 @@ async function startPhoneLiveStream(mode: 'auto' | 'usb' | 'web_cast' = 'auto') 
     }
   } catch (err) {
     setFeedback(`启动实时视频失败：${String(err)}`, 'err');
+  }
+}
+
+function stopWlQrPoll(notifyServer = false) {
+  if (wlQrPollTimer !== null) {
+    window.clearInterval(wlQrPollTimer);
+    wlQrPollTimer = null;
+  }
+  if (notifyServer && mcpConnected) {
+    void app.callServerTool({ name: 'app_phone_wireless_action', arguments: { action: 'qr_stop' } }).catch(() => {});
+  }
+}
+
+function applyWirelessDevices(devices: unknown, feedbackMsg?: string) {
+  if (!Array.isArray(devices)) return;
+  const prevReady = new Set((state.devices || []).filter((d) => d.state === 'ready').map((d) => d.serial));
+  state.devices = devices as DeviceInfo[];
+  lastDevicesSig = '';
+  renderHeaderCounts();
+  renderDevices();
+  const readyDev = state.devices.find((d) => d.state === 'ready');
+  if (readyDev && !prevReady.has(readyDev.serial)) {
+    filesCache.clear();
+    void loadPhoneFilters(readyDev.serial, true);
+    if (feedbackMsg) setFeedback(feedbackMsg, 'ok');
+  }
+}
+
+function renderWifiBridgeInfo(info: Record<string, unknown> | null | undefined) {
+  if (!info || typeof info !== 'object') return;
+  const badge = document.getElementById('wl-wifi-badge');
+  const ipEl = document.getElementById('wl-wifi-ip');
+  const hintEl = document.getElementById('wl-wifi-hint');
+  const qrBox = document.getElementById('wl-wifi-qr-svg') as HTMLDivElement | null;
+  const ssidInp = document.getElementById('wl-wifi-ssid') as HTMLInputElement | null;
+
+  const mode = String(info.mode || 'offline');
+  if (badge) {
+    badge.textContent = String(info.mode_label || '同 Wi-Fi 自动守候中');
+    badge.setAttribute('data-tone', mode === 'offline' ? 'warn' : 'ok');
+  }
+  if (ipEl) {
+    const lip = String(info.local_ip || '');
+    ipEl.textContent = lip ? `本机局域网 ${lip}` : '未检测到 Wi-Fi 连接';
+  }
+  if (hintEl && info.hint) hintEl.textContent = String(info.hint);
+
+  const wp = (info.wifi_profile || {}) as Record<string, unknown>;
+  if (ssidInp && !ssidInp.value && wp.ssid) ssidInp.value = String(wp.ssid);
+  if (qrBox) {
+    const svg = String(info.wifi_qr_svg || '');
+    if (svg) {
+      qrBox.innerHTML = svg;
+      qrBox.hidden = false;
+    } else {
+      qrBox.innerHTML = '';
+      qrBox.hidden = true;
+    }
+  }
+}
+
+function renderWlQrCard() {
+  const qrBox = document.getElementById('wl-qr-svg');
+  const titleEl = document.getElementById('wl-qr-title');
+  const statusEl = document.getElementById('wl-qr-status');
+  const descEl = document.getElementById('wl-qr-desc');
+  const tabAdb = document.getElementById('wl-qr-kind-adb');
+  const tabCam = document.getElementById('wl-qr-kind-cam');
+  if (tabAdb) tabAdb.classList.toggle('is-active', wlQrKind === 'adb');
+  if (tabCam) tabCam.classList.toggle('is-active', wlQrKind === 'cam');
+
+  if (wlQrKind === 'cam') {
+    const camSvg = String(wlLastQrData.camera_qr_svg || '');
+    if (qrBox) {
+      qrBox.innerHTML = camSvg || '<span class="ld-sub" style="color:#555;text-align:center">请先启动远程服务</span>';
+    }
+    if (titleEl) titleEl.textContent = '用手机相机或微信直接扫左侧码';
+    if (statusEl) {
+      statusEl.textContent = '无需开发者模式 · iPhone / 安卓通用';
+      statusEl.setAttribute('data-tone', 'ok');
+    }
+    if (descEl) descEl.textContent = '扫一下立刻打开手机控制台，支持互传照片文件、远程投屏和发指令给 AI。';
+    return;
+  }
+
+  const adbSvg = String(wlLastQrData.qr_svg || '');
+  const st = String(wlLastQrData.status || 'waiting');
+  const msg = String(wlLastQrData.message || '等待手机扫码…');
+  if (qrBox) {
+    qrBox.innerHTML = adbSvg || '<span class="ld-sub" style="color:#555;text-align:center">生成中…</span>';
+  }
+  if (titleEl) titleEl.textContent = '手机开「无线调试 → 二维码配对」扫左侧码';
+  if (statusEl) {
+    const labelMap: Record<string, string> = {
+      waiting: '等待手机扫码…',
+      pairing: '已扫到手机，正在自动配对…',
+      connecting: '配对成功，正在自动连接…',
+      connected: '✓ 已无线连上手机！',
+      expired: '二维码已过期，请点刷新',
+      error: '配对失败，请刷新重试',
+    };
+    statusEl.textContent = labelMap[st] || msg;
+    statusEl.setAttribute(
+      'data-tone',
+      st === 'connected' ? 'ok' : st === 'pairing' || st === 'connecting' || st === 'expired' ? 'warn' : st === 'error' ? 'err' : 'neutral'
+    );
+  }
+  if (descEl) descEl.textContent = msg;
+}
+
+function switchWirelessTab(tab: 'qr' | 'wifi') {
+  wlActiveTab = tab;
+  document.getElementById('wl-tab-qr')?.classList.toggle('is-active', tab === 'qr');
+  document.getElementById('wl-tab-wifi')?.classList.toggle('is-active', tab === 'wifi');
+  const pQr = document.getElementById('wl-pane-qr') as HTMLDivElement | null;
+  const pWifi = document.getElementById('wl-pane-wifi') as HTMLDivElement | null;
+  if (pQr) pQr.hidden = tab !== 'qr';
+  if (pWifi) pWifi.hidden = tab !== 'wifi';
+  if (tab === 'qr') {
+    void startWirelessQrFlow();
+  } else {
+    stopWlQrPoll(true);
+    void runWifiSync(true);
+  }
+}
+
+async function startWirelessQrFlow() {
+  stopWlQrPoll(false);
+  const qrBox = document.getElementById('wl-qr-svg');
+  if (qrBox && wlQrKind === 'adb') {
+    qrBox.innerHTML = '<span class="ld-sub" style="color:#555;text-align:center">生成中…</span>';
+  }
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_wireless_action',
+      arguments: {
+        action: 'qr_start',
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    wlLastQrData = sc;
+    renderWlQrCard();
+    if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
+
+    let busy = false;
+    wlQrPollTimer = window.setInterval(async () => {
+      const box = document.getElementById('wireless-box') as HTMLDivElement | null;
+      if (busy || !box || box.hidden || wlActiveTab !== 'qr') return;
+      busy = true;
+      try {
+        const stRes = await app.callServerTool({
+          name: 'app_phone_wireless_action',
+          arguments: { action: 'qr_status' },
+        });
+        const stSc = (stRes.structuredContent || {}) as Record<string, unknown>;
+        wlLastQrData = { ...wlLastQrData, ...stSc };
+        renderWlQrCard();
+        const st = String(stSc.status || '');
+        if (st === 'connected') {
+          stopWlQrPoll(false);
+          applyWirelessDevices(stSc.devices, String(stSc.message || '扫码无线连接成功！'));
+          setFeedback(String(stSc.message || '已免线连上手机！'), 'ok');
+          window.setTimeout(() => {
+            if (box) box.hidden = true;
+          }, 1200);
+        } else if (st === 'expired' || st === 'error' || st === 'cancelled') {
+          stopWlQrPoll(false);
+        }
+      } catch {
+        // ignore transient poll hiccup
+      } finally {
+        busy = false;
+      }
+    }, 700);
+  } catch (err) {
+    setFeedback(`生成无线二维码失败：${String(err)}`, 'err');
+  }
+}
+
+async function runWifiSync(force = false, silent = false) {
+  if (!mcpConnected) return;
+  if (!silent) setFeedback('正在感应同 Wi-Fi 手机…', 'neutral');
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_wireless_action',
+      arguments: {
+        action: 'wifi_sync',
+        force,
+        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+      },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
+    const wCnt = Number(sc.wireless_ready_count || 0);
+    if (Array.isArray(sc.devices) && (wCnt > 0 || !silent)) {
+      applyWirelessDevices(sc.devices, '已通过 Wi-Fi 自动连上手机！');
+    }
+    if (!silent) {
+      if (wCnt > 0) {
+        setFeedback('已通过 Wi-Fi 自动连上手机，免数据线直接可用', 'ok');
+      } else {
+        setFeedback('已开启 Wi-Fi 守候：手机连上同一 Wi-Fi 后 2 秒内自动连好', 'neutral');
+      }
+    }
+  } catch {
+    if (!silent) setFeedback('Wi-Fi 感应暂不可用', 'warn');
+  }
+}
+
+function startWifiAutoConnectLoop() {
+  if (wifiAutoTimer !== null) return;
+  // Zero-click background auto-connect: whenever no ready phone is connected, quietly watch Wi-Fi mDNS & iOS Wi-Fi Sync
+  wifiAutoTimer = window.setInterval(() => {
+    if (!mcpConnected) return;
+    const hasReady = (state.devices || []).some((d) => d.state === 'ready');
+    if (hasReady) return;
+    void runWifiSync(false, true);
+  }, 4500);
+}
+
+async function saveWifiJoinProfile() {
+  const ssid = (document.getElementById('wl-wifi-ssid') as HTMLInputElement | null)?.value.trim() || '';
+  const password = (document.getElementById('wl-wifi-pass') as HTMLInputElement | null)?.value || '';
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_wireless_action',
+      arguments: { action: 'wifi_save_profile', ssid, password, security: password ? 'WPA' : 'nopass' },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
+    setFeedback(ssid ? `已生成 Wi-Fi「${ssid}」扫码直连二维码` : '已清除 Wi-Fi 扫码配置', 'ok');
+  } catch (err) {
+    setFeedback(`生成 Wi-Fi 二维码失败：${String(err)}`, 'err');
+  }
+}
+
+async function openMacWifiSharing() {
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_wireless_action',
+      arguments: { action: 'wifi_open_sharing' },
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
+    setFeedback(String(sc.hint || sc.error || '已打开系统共享设置，开启「互联网共享」即可'), sc.ok === false ? 'err' : 'ok');
+  } catch (err) {
+    setFeedback(`打开设置失败：${String(err)}`, 'err');
   }
 }
 
@@ -2725,13 +2978,34 @@ function bindUI() {
   if (btnWireless && wlBox) {
     btnWireless.onclick = () => {
       wlBox.hidden = !wlBox.hidden;
-      if (!wlBox.hidden) void runWirelessAction('discover');
+      if (!wlBox.hidden) {
+        switchWirelessTab(wlActiveTab);
+      } else {
+        stopWlQrPoll(true);
+      }
     };
   }
   const btnWlClose = document.getElementById('btn-wl-close') as HTMLButtonElement | null;
-  if (btnWlClose && wlBox) btnWlClose.onclick = () => { wlBox.hidden = true; };
-  const btnWlDisc = document.getElementById('btn-wl-discover') as HTMLButtonElement | null;
-  if (btnWlDisc) btnWlDisc.onclick = () => void runWirelessAction('discover');
+  if (btnWlClose && wlBox) {
+    btnWlClose.onclick = () => {
+      wlBox.hidden = true;
+      stopWlQrPoll(true);
+    };
+  }
+  document.getElementById('wl-tab-qr')?.addEventListener('click', () => switchWirelessTab('qr'));
+  document.getElementById('wl-tab-wifi')?.addEventListener('click', () => switchWirelessTab('wifi'));
+  document.getElementById('wl-qr-kind-adb')?.addEventListener('click', () => {
+    wlQrKind = 'adb';
+    renderWlQrCard();
+  });
+  document.getElementById('wl-qr-kind-cam')?.addEventListener('click', () => {
+    wlQrKind = 'cam';
+    renderWlQrCard();
+  });
+  document.getElementById('btn-wl-qr-refresh')?.addEventListener('click', () => void startWirelessQrFlow());
+  document.getElementById('btn-wl-wifi-now')?.addEventListener('click', () => void runWifiSync(true, false));
+  document.getElementById('btn-wl-open-sharing')?.addEventListener('click', () => void openMacWifiSharing());
+  document.getElementById('btn-wl-wifi-save')?.addEventListener('click', () => void saveWifiJoinProfile());
   const btnWlTcp = document.getElementById('btn-wl-tcpip') as HTMLButtonElement | null;
   if (btnWlTcp) btnWlTcp.onclick = () => void runWirelessAction('tcpip_upgrade');
   const btnWlGo = document.getElementById('btn-wl-go') as HTMLButtonElement | null;
@@ -3083,6 +3357,7 @@ async function init() {
     startPaneReplyBridge();
   }
   startLiveWatchLoop();
+  startWifiAutoConnectLoop();
   const readyDev = (state.devices || []).find((d) => d.state === 'ready');
   if (readyDev && readyDev.serial !== phoneFiltersSerial) {
     void loadPhoneFilters(readyDev.serial, false);

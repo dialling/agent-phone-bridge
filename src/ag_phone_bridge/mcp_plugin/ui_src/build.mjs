@@ -863,6 +863,74 @@ const html = `<!doctype html>
     }
     .live-cmd-row input:focus { outline: none; border-color: var(--accent); }
     .live-cmd-chips { gap: 4px; }
+    .wl-panel { gap: 10px; }
+    .wl-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-0);
+      border: 1px solid var(--line);
+    }
+    .wl-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .wl-tab.is-active {
+      background: var(--surface-2);
+      color: var(--ink-1);
+      border-color: var(--line-strong);
+    }
+    .wl-pane { display: flex; flex-direction: column; gap: 10px; }
+    .wl-pane[hidden] { display: none; }
+    .wl-subtabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .wl-qr-stage {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      padding: 10px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-0);
+      border: 1px solid var(--line);
+    }
+    .wl-qr-big { width: 136px; height: 136px; flex-shrink: 0; }
+    .wl-qr-big svg { width: 100%; height: 100%; display: block; }
+    .wl-qr-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+    .wl-status-pill {
+      display: inline-flex;
+      align-self: flex-start;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--surface-2);
+      color: var(--ink-1);
+      border: 1px solid var(--line);
+    }
+    .wl-status-pill[data-tone="ok"] { color: var(--ok); border-color: rgba(74, 194, 107, 0.45); }
+    .wl-status-pill[data-tone="warn"] { color: var(--warn); border-color: rgba(212, 167, 44, 0.45); }
+    .wl-status-pill[data-tone="err"] { color: var(--err); border-color: rgba(248, 81, 73, 0.45); }
+    .wl-wifi-hero, .wl-wifi-qr-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-0);
+      border: 1px solid var(--line);
+    }
+    .wl-wifi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .wl-wifi-qr-top { display: flex; gap: 10px; align-items: center; }
+    .wl-advanced { font-size: 12px; color: var(--ink-2); }
+    .wl-advanced summary { cursor: pointer; user-select: none; padding: 2px 0; }
+    .wl-adv-body { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
     .ai-harness-sel {
       padding: 4px 6px;
       border-radius: var(--radius-sm);
@@ -1093,23 +1161,79 @@ const html = `<!doctype html>
         <button id="btn-phone-notif" class="btn-ghost">通知</button>
       </div>
 
-      <div id="wireless-box" class="ld-send-box" hidden>
+      <div id="wireless-box" class="ld-send-box wl-panel" hidden>
         <div class="server-head">
-          <span>免数据线无线连接（同 Wi-Fi）</span>
+          <span>免数据线无线连接</span>
           <button id="btn-wl-close" class="btn-ghost btn-sm" type="button">收起</button>
         </div>
-        <div class="ld-sub">Android：手机开「无线调试」后点自动发现或填 6 位配对码即可免线读文件/画面/内存；iPhone：在访达勾选「在 Wi-Fi 上显示此 iPhone」后自动识别。</div>
-        <div class="toolbar">
-          <button id="btn-wl-discover" class="btn-primary btn-sm" type="button">自动发现附近手机</button>
-          <button id="btn-wl-tcpip" class="btn-ghost btn-sm" type="button" title="当前插线时点此切换无线，随后可拔线">插线转无线</button>
+
+        <div class="wl-tabs" role="tablist">
+          <button id="wl-tab-qr" class="wl-tab is-active" type="button" data-wl-tab="qr">① 扫码直接连</button>
+          <button id="wl-tab-wifi" class="wl-tab" type="button" data-wl-tab="wifi">② 连 Wi-Fi 自动连</button>
         </div>
-        <div id="wl-discovered-list" class="chip-bar"></div>
-        <div class="adb-wifi-row">
-          <input id="wl-pair-code" type="text" placeholder="6 位配对码（首次填写）" />
-          <input id="wl-pair-addr" type="text" placeholder="配对地址（自动发现可留空）" />
-          <input id="wl-connect-addr" type="text" placeholder="连接地址（可选，如 192.168.1.25:38421）" />
-          <button id="btn-wl-go" class="btn-primary btn-sm" type="button">配对并连接</button>
+
+        <div id="wl-pane-qr" class="wl-pane">
+          <div class="wl-subtabs">
+            <button id="wl-qr-kind-adb" class="chip is-active" type="button">安卓扫码（全能力读文件/同屏）</button>
+            <button id="wl-qr-kind-cam" class="chip" type="button">iPhone / 相机直接扫（免调试）</button>
+          </div>
+          <div class="wl-qr-stage">
+            <div id="wl-qr-svg" class="ld-qr-box wl-qr-big" aria-label="无线直连二维码">
+              <span class="ld-sub" style="color:#555;text-align:center">生成中…</span>
+            </div>
+            <div class="wl-qr-info">
+              <div id="wl-qr-title" class="ld-steps-title">手机开「无线调试 → 二维码配对」扫左侧码</div>
+              <div id="wl-qr-status" class="wl-status-pill" data-tone="neutral">等待手机扫码…</div>
+              <div id="wl-qr-desc" class="ld-sub">扫一下自动完成配对并连上，无需输入配对码或 IP；以后连同一 Wi-Fi 会自动秒连。</div>
+              <div class="row-actions" style="flex-wrap:wrap">
+                <button id="btn-wl-qr-refresh" class="btn-ghost btn-sm" type="button">刷新二维码</button>
+              </div>
+            </div>
+          </div>
         </div>
+
+        <div id="wl-pane-wifi" class="wl-pane" hidden>
+          <div class="wl-wifi-hero">
+            <div class="wl-wifi-head">
+              <span id="wl-wifi-badge" class="badge" data-tone="ok">同 Wi-Fi 自动守候中</span>
+              <span id="wl-wifi-ip" class="ld-sub">正在检测当前 Wi-Fi…</span>
+            </div>
+            <div id="wl-wifi-hint" class="ld-sub">手机连上同一 Wi-Fi（或电脑共享 Wi-Fi / 手机个人热点）后，无需点击，2 秒内自动连好。</div>
+            <div class="toolbar">
+              <button id="btn-wl-wifi-now" class="btn-primary btn-sm" type="button">立即感应连接</button>
+              <button id="btn-wl-open-sharing" class="btn-ghost btn-sm" type="button">开启电脑专属 Wi-Fi</button>
+            </div>
+          </div>
+
+          <div class="wl-wifi-qr-card">
+            <div class="wl-wifi-qr-top">
+              <div id="wl-wifi-qr-svg" class="ld-qr-box" hidden></div>
+              <div class="wl-qr-info">
+                <div class="ld-steps-title">手机一扫直接连 Wi-Fi（可选）</div>
+                <div class="ld-sub">填一次电脑共享 Wi-Fi 或家用 Wi-Fi 名称和密码（仅存本机），生成标准 Wi-Fi 二维码，手机相机扫一下直接连上 Wi-Fi 并自动连好电脑。</div>
+                <div class="adb-wifi-row">
+                  <input id="wl-wifi-ssid" type="text" placeholder="Wi-Fi 名称（SSID）" />
+                  <input id="wl-wifi-pass" type="password" placeholder="Wi-Fi 密码（无密码留空）" />
+                  <button id="btn-wl-wifi-save" class="btn-primary btn-sm" type="button">生成 Wi-Fi 码</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <details class="wl-advanced">
+          <summary>备用：手动配对码 / 插线转无线</summary>
+          <div class="wl-adv-body">
+            <div id="wl-discovered-list" class="chip-bar"></div>
+            <div class="adb-wifi-row">
+              <input id="wl-pair-code" type="text" placeholder="6 位配对码（可选）" />
+              <input id="wl-pair-addr" type="text" placeholder="配对地址（留空自动发现）" />
+              <input id="wl-connect-addr" type="text" placeholder="连接地址（如 192.168.1.25:38421）" />
+              <button id="btn-wl-go" class="btn-primary btn-sm" type="button">连接</button>
+              <button id="btn-wl-tcpip" class="btn-ghost btn-sm" type="button">插线转无线</button>
+            </div>
+          </div>
+        </details>
       </div>
 
       <div id="live-stage" class="live-stage" hidden>

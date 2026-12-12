@@ -429,6 +429,88 @@ async def test_wireless_mdns_auto_discovery_and_code_only_pairing() -> None:
     assert any(c == ["pair", "192.168.1.42:41234", "654321"] for c in cmds)
 
 
+@pytest.mark.asyncio
+async def test_wireless_qr_auto_pairing_and_wifi_join_auto_connect(tmp_path: Path) -> None:
+    """Verify (1) Android WIFI:T:ADB QR auto-pairing watcher & (2) zero-click Wi-Fi auto-connect + Wi-Fi QR."""
+    import asyncio
+    # 1. Standard Wi-Fi join QR payload escaping
+    wifi_qr = USBPhoneBridge.build_wifi_join_qr_payload("My:Mac;Hotspot", "pass,123")
+    assert wifi_qr == r"WIFI:T:WPA;S:My\:Mac\;Hotspot;P:pass\,123;;"
+    assert USBPhoneBridge.build_wifi_join_qr_payload("OpenNet", "") == "WIFI:T:nopass;S:OpenNet;P:;;"
+
+    ub = USBPhoneBridge()
+    ub._wireless_store_path = tmp_path / "wireless_devices.json"
+    paired_flag = {"done": False}
+    seen_cmds: List[List[str]] = []
+
+    async def _fake_adb(args, serial=None, timeout=15.0):
+        seen_cmds.append(list(args))
+        if args == ["start-server"]:
+            return 0, b"", b""
+        if args == ["mdns", "services"]:
+            svc = (ub._qr_session or {}).get("service_name", "")
+            if not paired_flag["done"] and svc:
+                return (
+                    0,
+                    f"List of discovered mdns services\n{svc}\t_adb-tls-pairing._tcp\t192.168.2.15:43210\n".encode(),
+                    b"",
+                )
+            return (
+                0,
+                b"List of discovered mdns services\nadb-QR1\t_adb-tls-connect._tcp\t192.168.2.15:39876\n",
+                b"",
+            )
+        if args[:2] == ["pair", "192.168.2.15:43210"]:
+            assert args[2] == (ub._qr_session or {}).get("password")
+            paired_flag["done"] = True
+            return 0, b"Successfully paired to 192.168.2.15:43210", b""
+        if args == ["connect", "192.168.2.15:39876"]:
+            return 0, b"connected to 192.168.2.15:39876", b""
+        if args == ["devices", "-l"]:
+            if paired_flag["done"]:
+                return 0, b"List of devices attached\n192.168.2.15:39876 device model:REDMI_K90\n", b""
+            return 0, b"List of devices attached\n", b""
+        if args[:2] == ["shell", "getprop"]:
+            return 0, b"15\n", b""
+        return 0, b"", b""
+
+    async def _fake_ios():
+        return []
+
+    ub._run_adb = _fake_adb  # type: ignore[method-assign]
+    ub._detect_ios = _fake_ios  # type: ignore[method-assign]
+
+    # Method 1: start QR pairing -> background watcher automatically pairs & connects!
+    qr = await ub.start_wireless_qr_pairing(timeout_seconds=15.0)
+    assert qr["ok"] is True
+    assert qr["qr_payload"].startswith("WIFI:T:ADB;S:studio-")
+    assert "<svg" in qr["qr_svg"]
+
+    for _ in range(30):
+        st = await ub.get_wireless_qr_status()
+        if st["status"] == "connected":
+            break
+        await asyncio.sleep(0.1)
+    assert st["status"] == "connected"
+    assert st["connected_addr"] == "192.168.2.15:39876"
+    assert any(c[:2] == ["pair", "192.168.2.15:43210"] for c in seen_cmds)
+    assert any(c == ["connect", "192.168.2.15:39876"] for c in seen_cmds)
+
+    # Method 2: save Wi-Fi profile -> renders camera-scannable Wi-Fi QR & wifi_auto_connect_tick auto-connects
+    w_info = ub.save_wifi_profile(ssid="MacHotspot", password="secret88")
+    assert w_info["wifi_profile"]["ssid"] == "MacHotspot"
+    assert "<svg" in w_info["wifi_qr_svg"]
+
+    tick = await ub.wifi_auto_connect_tick(force=True)
+    assert tick["ok"] is True
+    assert tick["wireless_ready_count"] == 1
+
+    # Verify compiled panel.html includes both wireless modes (QR + Wi-Fi auto-connect)
+    panel_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/mcp_plugin/panel.html").read_text(encoding="utf-8")
+    for hook in ("wl-tab-qr", "wl-tab-wifi", "wl-qr-svg", "btn-wl-open-sharing", "btn-wl-wifi-save", "qr_start", "wifi_sync"):
+        assert hook in panel_html
+
+
 
 
 
