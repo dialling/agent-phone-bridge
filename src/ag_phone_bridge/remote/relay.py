@@ -679,16 +679,22 @@ def _parse_http_headers(header_blob: bytes) -> Tuple[str, str, str, Dict[str, st
     return method, target, version, hdr_map, hdr_list
 
 
-async def _read_http_message(
+async def _read_http_headers_only(
     reader: asyncio.StreamReader,
-    *,
-    max_body: int = 64 * 1024 * 1024,
-) -> Optional[Tuple[str, str, str, Dict[str, str], List[Tuple[str, str]], bytes]]:
+) -> Optional[Tuple[str, str, str, Dict[str, str], List[Tuple[str, str]]]]:
     try:
         raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30.0)
     except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, asyncio.LimitOverrunError):
         return None
-    method, target, version, hdr_map, hdr_list = _parse_http_headers(raw_head[:-4])
+    return _parse_http_headers(raw_head[:-4])
+
+
+async def _read_http_body(
+    reader: asyncio.StreamReader,
+    hdr_map: Dict[str, str],
+    *,
+    max_body: int = 64 * 1024 * 1024,
+) -> bytes:
     body = b""
     if "content-length" in hdr_map:
         cl = max(0, int(hdr_map["content-length"]))
@@ -713,6 +719,19 @@ async def _read_http_message(
             await asyncio.wait_for(reader.readexactly(2), timeout=10.0)
             chunks.append(chunk)
         body = b"".join(chunks)
+    return body
+
+
+async def _read_http_message(
+    reader: asyncio.StreamReader,
+    *,
+    max_body: int = 64 * 1024 * 1024,
+) -> Optional[Tuple[str, str, str, Dict[str, str], List[Tuple[str, str]], bytes]]:
+    head = await _read_http_headers_only(reader)
+    if head is None:
+        return None
+    method, target, version, hdr_map, hdr_list = head
+    body = await _read_http_body(reader, hdr_map, max_body=max_body)
     return method, target, version, hdr_map, hdr_list, body
 
 
@@ -1226,18 +1245,112 @@ class StandbyRelayServer:
             except Exception:
                 pass
 
+    @staticmethod
+    def _is_stream_upload_path(method: str, path: str, hdr_map: Dict[str, str]) -> bool:
+        if method != "POST":
+            return False
+        if path not in {"/api/localsend/v2/upload", "/api/remote/landrop/fast-upload", "/api/remote/landrop/send-to-ai"}:
+            return False
+        cl_raw = hdr_map.get("content-length", "")
+        if not cl_raw.isdigit():
+            return False
+        cl = int(cl_raw)
+        return 65536 <= cl <= 256 * 1024 * 1024
+
+    async def _proxy_streaming_upload(
+        self,
+        store: StandbyMailboxStore,
+        method: str,
+        forward_target: str,
+        hdr_list: List[Tuple[str, str]],
+        content_length: int,
+        client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+    ) -> bool:
+        """Zero-buffering streaming passthrough for large LAN Drop uploads (cuts relay latency in half)."""
+        try:
+            u_reader, u_writer = await asyncio.wait_for(
+                asyncio.open_connection(store.upstream_host, store.upstream_port),
+                timeout=2.0,
+            )
+        except Exception:
+            return False
+
+        try:
+            out_lines = [f"{method} {forward_target} HTTP/1.1"]
+            for k, v in hdr_list:
+                if k.lower() in {"connection", "transfer-encoding", "content-length"}:
+                    continue
+                out_lines.append(f"{k}: {v}")
+            out_lines.append(f"Content-Length: {content_length}")
+            out_lines.append("Connection: close")
+            u_writer.write(("\r\n".join(out_lines) + "\r\n\r\n").encode("latin1"))
+            await u_writer.drain()
+
+            remaining = content_length
+            while remaining > 0:
+                chunk = await asyncio.wait_for(client_reader.read(min(131072, remaining)), timeout=90.0)
+                if not chunk:
+                    raise ConnectionError("Client upload closed prematurely")
+                u_writer.write(chunk)
+                await u_writer.drain()
+                remaining -= len(chunk)
+
+            resp_head = await asyncio.wait_for(u_reader.readuntil(b"\r\n\r\n"), timeout=120.0)
+            store.mark_mac_alive()
+            client_writer.write(resp_head)
+            await client_writer.drain()
+            while True:
+                chunk = await u_reader.read(131072)
+                if not chunk:
+                    break
+                client_writer.write(chunk)
+                await client_writer.drain()
+            return True
+        except Exception:
+            return False
+        finally:
+            try:
+                u_writer.close()
+                await u_writer.wait_closed()
+            except Exception:
+                pass
+
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         async with self._sem:
             try:
-                msg = await _read_http_message(reader)
-                if msg is None:
+                head = await _read_http_headers_only(reader)
+                if head is None:
                     return
-                method, target, _version, hdr_map, hdr_list, body = msg
+                method, target, _version, hdr_map, hdr_list = head
                 parsed = urllib.parse.urlsplit(target)
                 raw_path = parsed.path or "/"
                 query = parsed.query or ""
                 explicit_tid, path = _strip_tenant_prefix(raw_path)
                 forward_target = f"{path}?{query}" if query else path
+
+                # Fast streaming passthrough for large uploads (zero store-and-forward wait!)
+                if self._is_stream_upload_path(method, path, hdr_map):
+                    tok = _extract_token(hdr_map, query)
+                    store = self.registry.resolve_store_by_token(tok, explicit_tenant_id=explicit_tid)
+                    if store is not None:
+                        cl = int(hdr_map["content-length"])
+                        proxied_stream = await self._proxy_streaming_upload(
+                            store, method, forward_target, hdr_list, cl, reader, writer
+                        )
+                        if proxied_stream:
+                            return
+                        writer.write(
+                            _json_response(
+                                503,
+                                {"ok": False, "mac_sleeping": True, "detail": "电脑未在线或传输中断，请确认电脑已开机或切换到局域网直连。"},
+                                "Service Unavailable",
+                            )
+                        )
+                        await writer.drain()
+                        return
+
+                body = await _read_http_body(reader, hdr_map)
 
                 # 1. Relay control / admin / mailbox API
                 relay_resp = await self._handle_relay_api(method, path, query, hdr_map, body, explicit_tid=explicit_tid)

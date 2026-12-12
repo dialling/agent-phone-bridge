@@ -204,6 +204,8 @@ def test_gateway_landrop_api_mcp_tools_and_panel_ui(tmp_path: Path) -> None:
     assert "局域网快传" in panel_html
     assert "btn-ld-scan" in panel_html
     assert "btn-ld-qr-toggle" in panel_html
+    assert "ld-recv-path" in panel_html
+    assert "btn-ld-share-pick" in panel_html
 
     # Mobile web `快传` button MUST propagate `?token=` so HTTPS relay routes cleanly (no 401!)
     mobile_html = (Path(__file__).resolve().parents[1] / "src/ag_phone_bridge/remote/mobile.html").read_text(encoding="utf-8")
@@ -211,3 +213,144 @@ def test_gateway_landrop_api_mcp_tools_and_panel_ui(tmp_path: Path) -> None:
     ld_page = client.get("/landrop?token=tok_ld_123").text
     assert "resolveVhToken" in ld_page
     assert "back-mobile-link" in ld_page
+    assert "btn-turbo-lan" in ld_page
+    assert "sendToAi" in ld_page
+    assert "loadMacFiles" in ld_page
+    assert "/api/remote/landrop/fast-upload" in ld_page
+
+
+def test_landrop_fast_upload_send_to_ai_and_mac_browse_download(tmp_path: Path) -> None:
+    ws = tmp_path / "fast_ws"
+    sb = tmp_path / "fast_sb"
+    ws.mkdir()
+    bridge = RemoteAntigravityBridge(
+        workspace_root=ws,
+        ag_client=AntigravityClient(ls_address="", csrf_token=""),
+        pairing_token="tok_fast_999",
+        sandbox_root=sb,
+    )
+    ld = LanDropService(workspace_root=ws, sandbox_root=sb, port=0, enable_multicast=False)
+    app = create_remote_app(bridge=bridge, workspace_root=ws, lan_drop_service=ld)
+    client = TestClient(app)
+    hdrs = {"X-VH-Token": "tok_fast_999"}
+
+    # 1. Single-RTT fast streaming upload
+    photo_bytes = b"\xff\xd8\xff\xe0" + (b"IMGDATA" * 8000)
+    r_up = client.post(
+        "/api/remote/landrop/fast-upload?name=vacation.jpg&batch=test_batch",
+        headers={**hdrs, "Content-Type": "application/octet-stream", "X-File-Type": "image/jpeg"},
+        content=photo_bytes,
+    )
+    assert r_up.status_code == 200
+    d_up = r_up.json()
+    assert d_up["ok"] is True
+    assert d_up["file_name"] == "vacation.jpg"
+    assert d_up["is_image"] is True
+    assert d_up["size_bytes"] == len(photo_bytes)
+    assert Path(d_up["saved_path"]).read_bytes() == photo_bytes
+    assert d_up["speed_mbps"] > 0
+
+    # 2. Browse Mac inbox & sandbox files and download back to phone
+    r_list = client.get("/api/remote/landrop/mac-files?scope=inbox", headers=hdrs)
+    assert r_list.status_code == 200
+    d_list = r_list.json()
+    assert d_list["ok"] is True
+    assert any(it["is_dir"] and it["name"] == "test_batch" for it in d_list["items"])
+
+    r_sub = client.get("/api/remote/landrop/mac-files?scope=inbox&subpath=test_batch", headers=hdrs)
+    assert r_sub.status_code == 200
+    sub_items = r_sub.json()["items"]
+    assert any(it["name"] == "vacation.jpg" and it["is_image"] for it in sub_items)
+
+    r_dl = client.get(
+        "/api/remote/landrop/mac-download?scope=inbox&path=test_batch/vacation.jpg",
+        headers=hdrs,
+    )
+    assert r_dl.status_code == 200
+    assert r_dl.content == photo_bytes
+
+    # Path traversal & dotfile access MUST be blocked
+    assert client.get("/api/remote/landrop/mac-files?scope=inbox&subpath=../..", headers=hdrs).status_code == 400
+    assert client.get("/api/remote/landrop/mac-download?scope=inbox&path=../../etc/passwd", headers=hdrs).status_code == 400
+    assert client.get("/api/remote/landrop/mac-files?scope=root", headers=hdrs).status_code == 400
+    assert client.get("/api/remote/landrop/mac-files?scope=inbox").status_code == 401
+
+    # 3. Direct multipart send-to-ai (dispatches cleanly even without live Antigravity LS -> falls back to job)
+    r_ai = client.post(
+        "/api/remote/landrop/send-to-ai",
+        headers=hdrs,
+        data={"instruction": "识别这张图片里的数字", "conv_id": "__new__", "send_mode": "auto"},
+        files={"files": ("receipt.jpg", b"\xff\xd8\xff\xe0TESTIMG", "image/jpeg")},
+    )
+    assert r_ai.status_code == 200
+    d_ai = r_ai.json()
+    assert d_ai["mode"] == "dispatch"
+    assert len(d_ai["saved_files"]) == 1
+    assert Path(d_ai["saved_files"][0]["saved_path"]).exists()
+
+    # 4. Hand-off already-saved file to AI via JSON local_paths (zero re-upload)
+    r_ai2 = client.post(
+        "/api/remote/landrop/send-to-ai",
+        headers=hdrs,
+        json={"local_paths": [d_up["saved_path"]], "instruction": "整理这张图", "conv_id": "__new__"},
+    )
+    assert r_ai2.status_code == 200
+    assert len(r_ai2.json()["saved_files"]) == 1
+
+    # 5. Status includes lan_auth_url & receive_root_display
+    st = client.get("/api/remote/landrop/status", headers=hdrs).json()
+    assert "tok_fast_999" in st["lan_auth_url"]
+    assert st["lan_auth_qr_svg"].startswith("<svg")
+    assert "局域网快传" in st["receive_root_display"]
+
+
+@pytest.mark.asyncio
+async def test_relay_streaming_upload_passthrough(tmp_path: Path) -> None:
+    from ag_phone_bridge.remote.relay import StandbyRelayServer
+
+    received = bytearray()
+
+    async def _upstream_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        cl = 0
+        for ln in head.decode("latin1").split("\r\n")[1:]:
+            if ln.lower().startswith("content-length:"):
+                cl = int(ln.split(":", 1)[1].strip())
+        if cl > 0:
+            received.extend(await reader.readexactly(cl))
+        body = b'{"ok":true,"streamed":true}'
+        resp = (
+            f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+        ).encode("latin1") + body
+        writer.write(resp)
+        await writer.drain()
+        writer.close()
+
+    up_srv = await asyncio.start_server(_upstream_handler, "127.0.0.1", 0)
+    up_port = up_srv.sockets[0].getsockname()[1]
+
+    relay = StandbyRelayServer(
+        listen_host="127.0.0.1",
+        listen_port=0,
+        upstream_host="127.0.0.1",
+        upstream_port=up_port,
+        data_dir=tmp_path / "relay_stream",
+        token="tok_stream_1",
+    )
+    await relay.start()
+    relay_port = relay._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    try:
+        payload = b"Z" * 180_000
+        async with httpx.AsyncClient(trust_env=False, timeout=10.0) as hc:
+            r = await hc.post(
+                f"http://127.0.0.1:{relay_port}/api/remote/landrop/fast-upload?name=big.bin",
+                headers={"X-VH-Token": "tok_stream_1", "Content-Type": "application/octet-stream"},
+                content=payload,
+            )
+        assert r.status_code == 200
+        assert r.json()["streamed"] is True
+        assert bytes(received) == payload
+    finally:
+        await relay.stop()
+        up_srv.close()
+        await up_srv.wait_closed()

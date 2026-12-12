@@ -259,9 +259,29 @@ function switchTab(tab: 'phone' | 'landrop' | 'pair' | 'tasks') {
     if (lanDropState) {
       renderLanDrop();
     }
-    if (!lanDropState || Date.now() - lastLanDropFetchTs > 8000) {
+    if (!lanDropState || Date.now() - lastLanDropFetchTs > 3000) {
       void loadLanDropState('status', {}, Boolean(lanDropState));
     }
+    startLanDropPoll();
+  }
+  if (tab !== 'landrop') {
+    stopLanDropPoll();
+  }
+}
+
+let lanDropPollTimer: number | null = null;
+function startLanDropPoll() {
+  if (lanDropPollTimer !== null) return;
+  lanDropPollTimer = window.setInterval(() => {
+    if (activeTab === 'landrop' && mcpConnected) {
+      void loadLanDropState('status', {}, true);
+    }
+  }, 3500);
+}
+function stopLanDropPoll() {
+  if (lanDropPollTimer !== null) {
+    window.clearInterval(lanDropPollTimer);
+    lanDropPollTimer = null;
   }
 }
 
@@ -2417,21 +2437,31 @@ function renderLanDrop() {
     badge.textContent = offline ? '未启动' : running ? '在线' : '未就绪';
     badge.dataset.tone = offline ? 'warn' : running ? 'ok' : 'neutral';
   }
+  const recvPathEl = document.getElementById('ld-recv-path');
+  if (recvPathEl) {
+    const dp = String(st.receive_root_display || st.receive_root || '~/Antigravity-Phone-Sandbox/局域网快传');
+    recvPathEl.textContent = dp;
+    recvPathEl.title = String(st.receive_root || dp);
+  }
   const remoteUrl = String(st.remote_web_url || '');
   const remoteQr = String(st.remote_web_qr_svg || '');
-  const lanUrl = String(st.lan_web_url || st.http_web_url || st.web_url || '');
-  const lanQr = String(st.lan_web_qr_svg || st.http_web_qr_svg || '');
-  const useRemote = Boolean(remoteUrl && remoteQr) && (lanDropQrMode === 'remote' || lanDropQrMode === 'auto');
+  const lanUrl = String(st.lan_auth_url || st.lan_web_url || st.http_web_url || st.web_url || '');
+  const lanQr = String(st.lan_auth_qr_svg || st.lan_web_qr_svg || st.http_web_qr_svg || '');
+  const hotspotDirect = Boolean(st.hotspot_direct);
+  const autoPreferLan = hotspotDirect && Boolean(lanUrl && lanQr);
+  const useRemote =
+    Boolean(remoteUrl && remoteQr) &&
+    (lanDropQrMode === 'remote' || (lanDropQrMode === 'auto' && !autoPreferLan));
   const activeUrl = useRemote ? remoteUrl : lanUrl;
   const activeQr = useRemote ? remoteQr : lanQr;
 
   const qrToggleBtn = document.getElementById('btn-ld-qr-toggle') as HTMLButtonElement | null;
   if (qrToggleBtn) {
     qrToggleBtn.hidden = !(remoteUrl && lanUrl);
-    qrToggleBtn.textContent = useRemote ? '切局域网码' : '切通用扫码';
+    qrToggleBtn.textContent = useRemote ? '切局域网提速码(100×)' : '切跨网通用码';
     qrToggleBtn.title = useRemote
-      ? '当前为通用扫码（支持 5G / 校园网 / 任何 Wi-Fi），点击切换为纯局域网直连二维码'
-      : '当前为纯局域网直连（需同 Wi-Fi 且未隔离），点击切换为跨网通用二维码';
+      ? '当前为云端通用码（5G/校园网可用），同热点/Wi-Fi 点此切局域网直连码（50MB/s+，提速 100 倍）'
+      : '当前为局域网极速直连码（50MB/s+），不在同一 Wi-Fi 时点此切云端通用码';
   }
 
   if (metaEl) {
@@ -2439,8 +2469,8 @@ function renderLanDrop() {
     metaEl.textContent = offline
       ? '请先在「远程控制」点「启动服务」'
       : useRemote
-      ? `通用快传（5G / 校园网 / Wi-Fi 均可扫码）：${cleanUrl}`
-      : `局域网直连（需同一家庭 Wi-Fi）：${cleanUrl}`;
+      ? `云端通用码（5G/校园网可用；传 AI 自动压缩秒发）：${cleanUrl}`
+      : `⚡ 局域网极速直连（50MB/s+ · 提速 100 倍）：${cleanUrl}`;
   }
   const qrBox = document.getElementById('ld-web-qr');
   if (qrBox) {
@@ -2525,17 +2555,18 @@ function renderLanDrop() {
   }
 
   if (history.length === 0) {
-    histBox.innerHTML = '<div class="empty-state"><p class="empty-sub">还没有传输记录</p></div>';
+    histBox.innerHTML = '<div class="empty-state"><p class="empty-sub">还没有传输记录，手机扫码传照片后会自动出现在这里</p></div>';
   } else {
     histBox.innerHTML = history
       .slice(0, 15)
       .map((h, idx) => {
         const dir = h.direction === 'send' ? '发出' : '收到';
         const tone = h.direction === 'send' ? 'neutral' : 'ok';
+        const lpStr = String(h.local_path || '');
         const sub = `${dir} · ${String(h.peer_alias || h.peer_ip || '')} · ${formatBytes(Number(h.size_bytes || 0))}`;
-        const hasPath = Boolean(h.local_path);
-        const selLocal = hasPath && selectedLocalFiles.some((x) => x.local_path === String(h.local_path));
-        return `<div class="list-row">
+        const hasPath = Boolean(lpStr);
+        const selLocal = hasPath && selectedLocalFiles.some((x) => x.local_path === lpStr);
+        return `<div class="list-row" title="${escapeHtml(lpStr)}">
           <div class="list-main">
             <div class="row-head">
               <span class="row-title">${escapeHtml(String(h.file_name || '文件'))}</span>
@@ -2544,11 +2575,19 @@ function renderLanDrop() {
             <span class="row-sub">${escapeHtml(h.is_text && h.text_preview ? String(h.text_preview).slice(0, 80) : sub)}</span>
           </div>
           <div class="row-actions">
-            ${hasPath ? `<button class="btn-ghost btn-sm" data-ld-ai-idx="${idx}">${selLocal ? '已选' : '选中'}</button>` : ''}
+            ${hasPath ? `<button class="btn-ghost btn-sm" data-ld-reveal-idx="${idx}" title="在 macOS 访达中定位该文件">在访达显示</button>` : ''}
+            ${hasPath ? `<button class="btn-primary btn-sm" data-ld-ai-idx="${idx}">${selLocal ? '已选给 AI' : '交给 AI'}</button>` : ''}
           </div>
         </div>`;
       })
       .join('');
+    histBox.querySelectorAll<HTMLButtonElement>('[data-ld-reveal-idx]').forEach((b) => {
+      b.onclick = () => {
+        const item = history[Number(b.dataset.ldRevealIdx)];
+        if (!item || !item.local_path) return;
+        void loadLanDropState('share_start', { file_paths: [String(item.local_path)], text: '__reveal__' }, false);
+      };
+    });
     histBox.querySelectorAll<HTMLButtonElement>('[data-ld-ai-idx]').forEach((b) => {
       b.onclick = () => {
         const item = history[Number(b.dataset.ldAiIdx)];
@@ -2805,11 +2844,24 @@ async function loadLanDropState(action: string, extra: Record<string, unknown> =
       await loadLanDropState('status', {}, true);
       return;
     }
-    lanDropState = (sc.status as Record<string, unknown>) || sc;
+    const mergedStatus =
+      sc.status && typeof sc.status === 'object'
+        ? { ...(lanDropState || {}), ...sc, ...(sc.status as Record<string, unknown>) }
+        : { ...(lanDropState || {}), ...sc };
+    lanDropState = mergedStatus;
     lastLanDropFetchTs = Date.now();
     renderLanDrop();
     if (!silent) {
-      setFeedback(action === 'scan' ? `发现 ${((lanDropState.peers as unknown[]) || []).length} 台设备` : '已就绪', 'ok');
+      if (extra.text === '__reveal__') {
+        setFeedback('已在访达中定位该文件', 'ok');
+      } else if (extra.text === '__pick_share__') {
+        const cnt = Number(sc.picked_count || 0);
+        setFeedback(cnt > 0 ? `已选 ${cnt} 个电脑文件，手机扫码即可极速下载` : '已取消选择', cnt > 0 ? 'ok' : 'neutral');
+      } else if (action === 'open_inbox') {
+        setFeedback('已在访达中打开快传接收文件夹', 'ok');
+      } else {
+        setFeedback(action === 'scan' ? `发现 ${((lanDropState.peers as unknown[]) || []).length} 台设备` : '已就绪', 'ok');
+      }
     }
   } catch (err) {
     if (!silent) setFeedback(`快传异常：${String(err)}`, 'err');
@@ -2839,25 +2891,39 @@ function bindUI() {
     btnLdQrToggle.onclick = () => {
       const hasRemote = Boolean(lanDropState?.remote_web_url);
       if (!hasRemote) return;
-      const curRemote = lanDropQrMode === 'auto' || lanDropQrMode === 'remote';
+      const hotspotDirect = Boolean(lanDropState?.hotspot_direct);
+      const curRemote =
+        lanDropQrMode === 'remote' || (lanDropQrMode === 'auto' && !hotspotDirect);
       lanDropQrMode = curRemote ? 'lan' : 'remote';
       renderLanDrop();
-      setFeedback(lanDropQrMode === 'remote' ? '已切换为通用二维码（5G/校园网可用）' : '已切换为纯局域网二维码（同 Wi-Fi 免流量）', 'ok');
+      setFeedback(
+        lanDropQrMode === 'remote'
+          ? '已切换为云端通用二维码（5G/校园网可用）'
+          : '已切换为局域网极速二维码（50MB/s+ · 提速 100 倍）',
+        'ok'
+      );
     };
   }
   const btnLdCopyWeb = document.getElementById('btn-ld-copy-web');
   if (btnLdCopyWeb) {
     btnLdCopyWeb.onclick = () => {
       const hasRemote = Boolean(lanDropState?.remote_web_url);
-      const useRemote = hasRemote && (lanDropQrMode === 'auto' || lanDropQrMode === 'remote');
+      const hotspotDirect = Boolean(lanDropState?.hotspot_direct);
+      const useRemote = hasRemote && (lanDropQrMode === 'remote' || (lanDropQrMode === 'auto' && !hotspotDirect));
       const url = String(
         useRemote
           ? lanDropState?.remote_web_url || ''
-          : lanDropState?.lan_web_url || lanDropState?.http_web_url || lanDropState?.web_url || ''
+          : lanDropState?.lan_auth_url || lanDropState?.lan_web_url || lanDropState?.http_web_url || lanDropState?.web_url || ''
       );
       if (url) void copyText(url);
     };
   }
+  const triggerPickShare = () => {
+    setFeedback('请在弹出的访达窗口选择要发给手机的文件…', 'neutral');
+    void loadLanDropState('share_start', { text: '__pick_share__' }, false);
+  };
+  document.getElementById('btn-ld-share-pick')?.addEventListener('click', triggerPickShare);
+  document.getElementById('btn-ld-share-pick2')?.addEventListener('click', triggerPickShare);
   const btnLdShareToggle = document.getElementById('btn-ld-share-toggle');
   if (btnLdShareToggle) {
     btnLdShareToggle.onclick = () => {

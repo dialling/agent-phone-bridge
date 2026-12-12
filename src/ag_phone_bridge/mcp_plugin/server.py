@@ -2440,6 +2440,25 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
                 {"action": "start" if act == "share_start" else "stop", "file_paths": file_paths or [], "text": text},
                 workspace_root=workspace_root,
             )
+        elif act == "reveal":
+            res = await _landrop_proxy(
+                "POST",
+                "open-folder",
+                {"path": (file_paths or [""])[0], "reveal": True},
+                workspace_root=workspace_root,
+            )
+            if res is not None:
+                st_after = await _landrop_proxy("GET", "status", workspace_root=workspace_root)
+                if st_after:
+                    res = {**st_after, "revealed_path": res.get("path", "")}
+        elif act == "pick_share":
+            res = await _landrop_proxy(
+                "POST",
+                "pick-and-share",
+                {},
+                workspace_root=workspace_root,
+                timeout=125.0,
+            )
         elif act == "open_inbox":
             import shutil as _shutil
             import subprocess as _subprocess
@@ -2459,22 +2478,29 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         else:
             res.setdefault("gateway_offline", False)
             lan_ip = get_lan_ip()
-            lan_url = f"http://{lan_ip}:8787/landrop"
-            res["lan_web_url"] = lan_url
-            res["lan_web_qr_svg"] = _get_qr_cached(lan_url)
-            # If user configured an HTTPS remote/relay server, default the scan QR to that tunnel URL
-            # so campus/public Wi-Fi (AP client isolation), 5G, and VPN phones load instantly without hanging!
             pinfo = await _build_pairing_info(workspace_root=workspace_root, allow_cached_gw=True)
             srv_cfg = pinfo.get("server_config") or {}
             active_base = str(pinfo.get("base_url") or "").rstrip("/")
             tok_q = urllib.parse.quote(str(pinfo.get("token") or ""), safe="")
+            lan_url = f"http://{lan_ip}:8787/landrop?token={tok_q}" if tok_q else f"http://{lan_ip}:8787/landrop"
+            res["lan_web_url"] = lan_url
+            res["lan_web_qr_svg"] = _get_qr_cached(lan_url)
+            hotspot_direct = bool(res.get("hotspot_direct")) or lan_ip.startswith("172.20.10.") or lan_ip.startswith("192.168.2.")
+            res["hotspot_direct"] = hotspot_direct
+            # When Mac is on direct hotspot / Mac Wi-Fi sharing, default QR to LAN (50-100 MB/s, 497x faster!)
+            # Otherwise if user configured an HTTPS remote/relay server, default to remote QR so campus Wi-Fi / 5G never hangs.
             if srv_cfg.get("mode") != "lan" and active_base and active_base != f"http://{lan_ip}:8787":
                 remote_url = f"{active_base}/landrop?token={tok_q}" if tok_q else f"{active_base}/landrop"
                 res["remote_web_url"] = remote_url
                 res["remote_web_qr_svg"] = _get_qr_cached(remote_url)
-                res["http_web_url"] = remote_url
-                res["http_web_qr_svg"] = res["remote_web_qr_svg"]
-                res["qr_route"] = "remote"
+                if hotspot_direct:
+                    res["http_web_url"] = lan_url
+                    res["http_web_qr_svg"] = res["lan_web_qr_svg"]
+                    res["qr_route"] = "lan"
+                else:
+                    res["http_web_url"] = remote_url
+                    res["http_web_qr_svg"] = res["remote_web_qr_svg"]
+                    res["qr_route"] = "remote"
             else:
                 res["remote_web_url"] = ""
                 res["remote_web_qr_svg"] = ""

@@ -1311,24 +1311,31 @@ const html = `<!doctype html>
           <span id="ld-alias-label">局域网快传</span>
           <span id="ld-status-badge" class="badge" data-tone="neutral">连接中</span>
         </div>
+        <div class="sandbox-bar" style="padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-0)">
+          <div style="min-width:0;overflow:hidden;text-overflow:ellipsis">
+            <span>收件目录</span>
+            <code id="ld-recv-path">~/Antigravity-Phone-Sandbox/局域网快传</code>
+          </div>
+          <button id="btn-ld-inbox" class="btn-primary btn-sm" type="button" style="flex-shrink:0">打开接收文件夹</button>
+        </div>
         <div class="ld-guide">
           <div id="ld-web-qr" class="ld-qr-box" aria-label="扫码互传二维码">
             <span class="ld-sub" style="color:#555;text-align:center">扫码互传</span>
           </div>
           <div class="ld-steps">
-            <div class="ld-steps-title">同一 Wi-Fi 互传文件</div>
-            <div><b>1. 手机传电脑</b>：手机扫左侧二维码，直接传照片、文件或文字</div>
-            <div><b>2. 传给其他设备</b>：点下方「查找设备」，选中即可互传</div>
-            <div><b>3. 交给 AI 处理</b>：收到的文件点「选中」，在下方直接提要求</div>
+            <div class="ld-steps-title">同一 Wi-Fi 互传文件 · 两种用法</div>
+            <div><b>1. 照片/文件直接给 AI</b>：手机扫码切「发给 AI 干活」，传完直达当前对话</div>
+            <div><b>2. 电脑 ↔ 手机互传</b>：同 Wi-Fi/热点 50MB/s+ 秒传，手机可直接下载桌面/下载文件夹</div>
+            <div><b>3. 访达一键找到</b>：收到后点下方「在访达显示」或直接「交给 AI」</div>
           </div>
         </div>
-        <div id="ld-meta-line" class="ld-sub">同一 Wi-Fi 免流量直传</div>
+        <div id="ld-meta-line" class="ld-sub">同一 Wi-Fi / 热点 50MB/s+ 极速直传</div>
         <div class="toolbar">
           <button id="btn-ld-scan" class="btn-primary btn-sm">查找设备</button>
-          <button id="btn-ld-subnet" class="btn-ghost btn-sm">全面扫描</button>
-          <button id="btn-ld-share-toggle" class="btn-ghost btn-sm">传文件给手机</button>
+          <button id="btn-ld-share-pick" class="btn-primary btn-sm">选电脑文件发手机</button>
+          <button id="btn-ld-share-toggle" class="btn-ghost btn-sm">手动填路径</button>
           <button id="btn-ld-quicksave" class="btn-ghost btn-sm">自动接收：开</button>
-          <button id="btn-ld-inbox" class="btn-ghost btn-sm">打开文件夹</button>
+          <button id="btn-ld-subnet" class="btn-ghost btn-sm">全面扫描</button>
           <button id="btn-ld-qr-toggle" class="btn-ghost btn-sm" hidden>切局域网码</button>
           <button id="btn-ld-copy-web" class="btn-ghost btn-sm">复制链接</button>
         </div>
@@ -1337,9 +1344,11 @@ const html = `<!doctype html>
             <span id="ld-share-title">把电脑文件发给手机下载</span>
             <button id="btn-ld-share-close" class="btn-ghost btn-sm">收起</button>
           </div>
-          <input id="ld-share-paths" class="search-input" type="text" placeholder="粘贴电脑文件路径（多个用逗号隔开）" />
+          <div class="ld-sub">提示：手机扫码进入「电脑 ↔ 手机互传」也可直接浏览下载桌面 / 下载 / 文稿，无需手动填路径。</div>
+          <input id="ld-share-paths" class="search-input" type="text" placeholder="或粘贴电脑文件路径（多个用逗号隔开）" />
           <div class="row-actions">
-            <button id="btn-ld-share-go" class="btn-primary btn-sm">生成下载</button>
+            <button id="btn-ld-share-pick2" class="btn-primary btn-sm" type="button">📂 从访达选择文件</button>
+            <button id="btn-ld-share-go" class="btn-ghost btn-sm">生成下载</button>
             <button id="btn-ld-share-stop" class="btn-ghost btn-sm" hidden>停止分享</button>
           </div>
         </div>

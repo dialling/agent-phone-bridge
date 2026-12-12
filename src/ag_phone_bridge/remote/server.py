@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from ag_phone_bridge.lan_drop import LanDropError, LanDropService
 from ag_phone_bridge.remote.android_builder import (
@@ -1231,7 +1231,11 @@ def create_remote_app(
     # ------------------------------------------------------------------
     @app.get("/landrop", response_class=HTMLResponse)
     async def serve_landrop_web_page() -> HTMLResponse:
-        return HTMLResponse(lan_drop.render_websend_html(), headers={"Cache-Control": "no-cache"})
+        gw_port = int(os.getenv("AG_PHONE_PORT") or 8787)
+        return HTMLResponse(
+            lan_drop.render_websend_html(gateway_port=gw_port),
+            headers={"Cache-Control": "no-cache"},
+        )
 
     # Also mount LocalSend v2 endpoints directly on the HTTP gateway so zero-app mobile browsers
     # visiting http://<lan-ip>:8787/landrop can upload/download without self-signed cert warnings!
@@ -1240,6 +1244,8 @@ def create_remote_app(
         if getattr(_route, "path", "").startswith("/api/localsend/v2/"):
             app.router.routes.append(_route)
 
+    _ld_qr_cache: Dict[str, str] = {}
+
     @app.get("/api/remote/landrop/status")
     async def get_landrop_status(
         token: Optional[str] = Query(default=None),
@@ -1247,7 +1253,25 @@ def create_remote_app(
         x_vh_token: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
         _require_auth(token, authorization, x_vh_token)
-        return lan_drop.status()
+        st = lan_drop.status()
+        lan_ip = str(st.get("lan_ip") or get_lan_ip())
+        gw_port = int(os.getenv("AG_PHONE_PORT") or 8787)
+        tok_q = urllib.parse.quote(remote_bridge.pairing_token or "", safe="")
+        lan_auth_url = f"http://{lan_ip}:{gw_port}/landrop?token={tok_q}" if tok_q else f"http://{lan_ip}:{gw_port}/landrop"
+        st["lan_auth_url"] = lan_auth_url
+        qr_svg = _ld_qr_cache.get(lan_auth_url)
+        if qr_svg is None:
+            try:
+                from ag_phone_bridge.remote.android_builder import make_qr_svg
+
+                qr_svg = make_qr_svg(lan_auth_url)
+                if len(_ld_qr_cache) > 16:
+                    _ld_qr_cache.clear()
+                _ld_qr_cache[lan_auth_url] = qr_svg
+            except Exception:
+                qr_svg = ""
+        st["lan_auth_qr_svg"] = qr_svg
+        return st
 
     @app.post("/api/remote/landrop/scan")
     async def scan_landrop_peers(
@@ -1341,6 +1365,45 @@ def create_remote_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    def _open_finder_target(raw_path: str = "", reveal: bool = False) -> Dict[str, Any]:
+        lan_drop.receive_root.mkdir(parents=True, exist_ok=True)
+        target = lan_drop.is_allowed_reveal_path(raw_path) if raw_path else None
+        if not shutil.which("open"):
+            return {"ok": False, "error": "仅 macOS 支持打开访达"}
+        if target is not None and (reveal or target.is_file()):
+            subprocess.Popen(["open", "-R", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"ok": True, "revealed": True, "path": str(target)}
+        open_dir = target if (target is not None and target.is_dir()) else lan_drop.receive_root
+        subprocess.Popen(["open", str(open_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True, "revealed": False, "path": str(open_dir)}
+
+    def _pick_mac_files_via_finder() -> List[str]:
+        if not shutil.which("osascript"):
+            return []
+        script = (
+            'try\n'
+            '  set picked to choose file with prompt "选择要分享给手机下载的电脑文件" with multiple selections allowed\n'
+            '  set outLines to {}\n'
+            '  repeat with f in picked\n'
+            '    set end of outLines to POSIX path of f\n'
+            '  end repeat\n'
+            '  set AppleScript\'s text item delimiters to linefeed\n'
+            '  return outLines as text\n'
+            'on error number -128\n'
+            '  return ""\n'
+            'end try\n'
+        )
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return []
+        return [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip() and Path(ln.strip()).exists()]
+
     @app.post("/api/remote/landrop/share")
     async def manage_landrop_share(
         request: Request,
@@ -1351,15 +1414,282 @@ def create_remote_app(
         _require_auth(token, authorization, x_vh_token)
         body = await request.json()
         act = str(body.get("action") or "start").strip().lower()
-        if act == "stop":
-            return {"ok": True, "share": lan_drop.stop_share_session()}
+        text = str(body.get("text") or "").strip()
         raw_paths = body.get("file_paths") or []
         file_paths = [str(p) for p in raw_paths] if isinstance(raw_paths, list) else []
-        text = str(body.get("text") or "").strip()
+
+        # Zero-restart sidecar compatibility helpers for Finder reveal & native file picker
+        if act == "reveal" or text == "__reveal__":
+            res_open = await asyncio.to_thread(_open_finder_target, file_paths[0] if file_paths else "", True)
+            return {**res_open, "status": lan_drop.status()}
+        if act in {"pick", "pick_share"} or text == "__pick_share__":
+            picked = await asyncio.to_thread(_pick_mac_files_via_finder)
+            if not picked:
+                return {"ok": True, "cancelled": True, "picked_count": 0, "status": lan_drop.status()}
+            try:
+                share = lan_drop.start_share_session(file_paths=picked)
+                return {"ok": True, "picked_count": len(picked), "picked_paths": picked, "share": share, "status": lan_drop.status()}
+            except LanDropError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if act == "stop":
+            return {"ok": True, "share": lan_drop.stop_share_session(), "status": lan_drop.status()}
         pin = str(body["pin"]) if "pin" in body and body["pin"] is not None else None
         try:
             share = lan_drop.start_share_session(file_paths=file_paths, text=text, pin=pin)
-            return {"ok": True, "share": share}
+            return {"ok": True, "share": share, "status": lan_drop.status()}
+        except LanDropError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/remote/landrop/fast-upload")
+    async def fast_upload_landrop_file(
+        request: Request,
+        name: str = Query(default="upload.bin"),
+        batch: str = Query(default=""),
+        compute_hash: bool = Query(default=False, alias="hash"),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+        x_file_type: Optional[str] = Header(default=None),
+        x_sender_alias: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        """Single-RTT streaming upload straight to receive_root (50–140 MB/s on LAN)."""
+        _require_auth(token, authorization, x_vh_token)
+        sender_alias = urllib.parse.unquote(x_sender_alias or "手机浏览器").strip() or "手机浏览器"
+        client_ip = request.client.host if request.client else "127.0.0.1"
+        try:
+            return await lan_drop.save_fast_upload_stream(
+                request,
+                file_name=name,
+                file_type=(x_file_type or "").strip(),
+                sender_alias=sender_alias,
+                sender_ip=client_ip,
+                batch_id=batch,
+                compute_hash=compute_hash,
+            )
+        except LanDropError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/api/remote/landrop/send-to-ai")
+    async def landrop_send_to_ai(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        """Accept photo/file uploads (or already-received LAN Drop paths) and dispatch straight to AI."""
+        _require_auth(token, authorization, x_vh_token)
+        ctype = (request.headers.get("content-type") or "").lower()
+        client_ip = request.client.host if request.client else "127.0.0.1"
+
+        instruction = ""
+        conv_id = "__auto__"
+        send_mode = "auto"
+        harness = ""
+        model = "default"
+        saved_files: List[Dict[str, Any]] = []
+        staged_files: List[Tuple[str, bytes]] = []
+
+        if "application/json" in ctype:
+            body = await request.json()
+            instruction = str(body.get("instruction") or body.get("text") or "").strip()
+            conv_id = str(body.get("conv_id") or "__auto__").strip() or "__auto__"
+            send_mode = str(body.get("send_mode") or "auto").strip().lower()
+            harness = str(body.get("harness") or "").strip()
+            model = str(body.get("model") or "default").strip()
+            raw_lpaths = body.get("local_paths") or []
+            if isinstance(raw_lpaths, list):
+                for rp in raw_lpaths[:12]:
+                    safe_p = lan_drop.is_allowed_reveal_path(str(rp))
+                    if safe_p is not None and safe_p.is_file():
+                        raw_b = await asyncio.to_thread(safe_p.read_bytes)
+                        staged_files.append((safe_p.name, raw_b))
+                        saved_files.append(
+                            {
+                                "file_name": safe_p.name,
+                                "saved_path": str(safe_p),
+                                "display_path": str(safe_p).replace(str(Path.home()), "~", 1),
+                                "size_bytes": len(raw_b),
+                            }
+                        )
+        else:
+            form = await request.form()
+            instruction = str(form.get("instruction") or form.get("text") or "").strip()
+            conv_id = str(form.get("conv_id") or "__auto__").strip() or "__auto__"
+            send_mode = str(form.get("send_mode") or "auto").strip().lower()
+            harness = str(form.get("harness") or "").strip()
+            model = str(form.get("model") or "default").strip()
+            batch_tag = f"{time.strftime('%Y%m%d_%H%M%S')}_快传给AI"
+            for key in ("files", "file"):
+                for item in form.getlist(key):
+                    if hasattr(item, "read"):
+                        data = await item.read()
+                        if data:
+                            fname = getattr(item, "filename", "photo.jpg") or "photo.jpg"
+                            ftype = getattr(item, "content_type", "") or ""
+                            saved = await asyncio.to_thread(
+                                lan_drop.save_received_bytes,
+                                file_name=fname,
+                                data=data,
+                                file_type=ftype,
+                                sender_alias="手机快传→AI",
+                                sender_ip=client_ip,
+                                batch_id=batch_tag,
+                                compute_hash=False,
+                            )
+                            saved_files.append(saved)
+                            staged_files.append((saved["file_name"], data))
+
+        if not instruction and not staged_files:
+            raise HTTPException(status_code=400, detail="请至少选择一张照片/文件或输入给 AI 的指令")
+        if not instruction:
+            instruction = "请直接查看我刚通过快传发来的照片/文件，识别关键内容并帮我处理或总结。"
+
+        # Include exact saved Mac paths as helpful context alongside uploaded attachments
+        if saved_files:
+            path_notes = "\n".join(f"- `{sf['saved_path']}`" for sf in saved_files[:10])
+            final_instruction = f"{instruction}\n\n（快传原始附件已同时保存于：\n{path_notes}）"
+        else:
+            final_instruction = instruction
+
+        # Resolve target conversation when conv_id != __new__
+        target_cid = ""
+        target_title = ""
+        if conv_id != "__new__":
+            if conv_id != "__auto__":
+                target_cid = conv_id
+            else:
+                try:
+                    live = await remote_bridge.list_live_conversations(limit=12, fresh=False)
+                    convs = live.get("conversations") or []
+                    if convs:
+                        # Prefer running conversation or most recent one
+                        chosen = next((c for c in convs if c.get("running")), convs[0])
+                        target_cid = str(chosen.get("id") or "")
+                        target_title = str(chosen.get("title") or "")
+                except Exception:
+                    target_cid = ""
+
+        if target_cid:
+            try:
+                reply_res = await remote_bridge.reply_to_conversation(
+                    target_cid,
+                    final_instruction,
+                    model=model,
+                    uploaded_files=staged_files,
+                    harness=harness,
+                    send_mode=send_mode,
+                )
+                dmode = str(reply_res.get("delivery_mode") or "sent")
+                title_lbl = target_title or str(reply_res.get("title") or target_cid[:8])
+                msg = (
+                    f"已直达对话「{title_lbl[:22]}」，AI 正在处理！"
+                    if dmode != "queued"
+                    else f"已加入对话「{title_lbl[:22]}」排队队列，完成后自动执行！"
+                )
+                return {
+                    "ok": True,
+                    "mode": "reply",
+                    "conversation_id": target_cid,
+                    "conversation_title": title_lbl,
+                    "delivery_mode": dmode,
+                    "saved_files": saved_files,
+                    "result": reply_res,
+                    "message": msg,
+                }
+            except Exception:
+                # Fall back to new standalone task if reply target is unreachable
+                pass
+
+        job = await remote_bridge.dispatch_task(
+            instruction=final_instruction,
+            source="landrop_ai",
+            uploaded_files=staged_files,
+            harness=harness,
+            model=model,
+            background=True,
+        )
+        return {
+            "ok": not bool(job.error),
+            "mode": "dispatch",
+            "conversation_id": job.conversation_id or "",
+            "job": job.to_dict(),
+            "saved_files": saved_files,
+            "message": f"已派发给 AI 新建任务（{job.task_rel_path}），正在执行！" if not job.error else f"派发失败：{job.error}",
+        }
+
+    @app.get("/api/remote/landrop/mac-files")
+    async def list_landrop_mac_files(
+        scope: str = Query(default="desktop"),
+        subpath: str = Query(default=""),
+        q: str = Query(default=""),
+        limit: int = Query(default=80, ge=1, le=200),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            return await asyncio.to_thread(
+                lan_drop.list_mac_files,
+                scope=scope,
+                subpath=subpath,
+                query=q,
+                limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/remote/landrop/mac-download")
+    async def download_landrop_mac_file(
+        scope: str = Query(default="desktop"),
+        path: str = Query(default=""),
+        inline: bool = Query(default=False),
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Response:
+        _require_auth(token, authorization, x_vh_token)
+        try:
+            target = await asyncio.to_thread(lan_drop.resolve_mac_file, scope=scope, rel_path=path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if inline:
+            return FileResponse(path=str(target))
+        return FileResponse(path=str(target), filename=target.name)
+
+    @app.post("/api/remote/landrop/open-folder")
+    async def open_landrop_folder(
+        request: Request,
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        body: Dict[str, Any] = {}
+        try:
+            body = await request.json()
+        except Exception:
+            pass
+        raw_path = str(body.get("path") or "").strip()
+        reveal = bool(body.get("reveal", bool(raw_path)))
+        return await asyncio.to_thread(_open_finder_target, raw_path, reveal)
+
+    @app.post("/api/remote/landrop/pick-and-share")
+    async def pick_and_share_landrop_files(
+        token: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_vh_token: Optional[str] = Header(default=None),
+    ) -> Dict[str, Any]:
+        _require_auth(token, authorization, x_vh_token)
+        picked = await asyncio.to_thread(_pick_mac_files_via_finder)
+        if not picked:
+            return {"ok": True, "cancelled": True, "picked_count": 0, "status": lan_drop.status()}
+        try:
+            share = lan_drop.start_share_session(file_paths=picked)
+            return {"ok": True, "picked_count": len(picked), "picked_paths": picked, "share": share, "status": lan_drop.status()}
         except LanDropError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
