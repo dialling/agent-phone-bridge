@@ -1664,6 +1664,11 @@ function switchWirelessTab(tab: 'qr' | 'wifi') {
     void startWirelessQrFlow(false);
   } else {
     stopWlQrPoll(false);
+    // Paint live Wi-Fi status in ~2ms FIRST, then run full wireless sync asynchronously
+    void callWirelessApi('wifi_info').then((r) => {
+      const sc = (r.structuredContent || {}) as Record<string, unknown>;
+      if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
+    }).catch(() => {});
     void runWifiSync(true);
   }
 }
@@ -1761,6 +1766,10 @@ async function runWifiSync(force = false, silent = false) {
       }
     }
   } catch {
+    const ipEl = document.getElementById('wl-wifi-ip');
+    if (ipEl && ipEl.textContent?.includes('正在检测')) {
+      ipEl.textContent = '暂未检测到网络，请点「立即感应连接」重试';
+    }
     if (!silent) setFeedback('Wi-Fi 感应暂不可用', 'warn');
   }
 }

@@ -2475,15 +2475,40 @@ class USBPhoneBridge:
 
     @staticmethod
     def _read_ipv4_for_iface(iface: str) -> str:
-        try:
-            import subprocess
+        import subprocess
 
-            out = subprocess.check_output(["ipconfig", "getifaddr", iface], text=True, stderr=subprocess.DEVNULL, timeout=1.2)
-            ip = out.strip()
-            if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
-                return ip
-        except Exception:
-            pass
+        for cmd in (["/usr/sbin/ipconfig", "getifaddr", iface], ["/sbin/ifconfig", iface]):
+            if not Path(cmd[0]).exists():
+                continue
+            try:
+                out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=1.0)
+                if cmd[0].endswith("ipconfig"):
+                    ip = out.strip()
+                    if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) and not ip.startswith("127."):
+                        return ip
+                else:
+                    m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\b", out)
+                    if m and not m.group(1).startswith(("127.", "169.254.")):
+                        return m.group(1)
+            except Exception:
+                continue
+        return ""
+
+    @staticmethod
+    def _read_default_lan_ipv4() -> str:
+        """Pure-Python 0.05ms active LAN IPv4 detection (zero subprocess, immune to minimal launchd PATH)."""
+        for target in (("223.5.5.5", 80), ("8.8.8.8", 80), ("192.168.1.1", 80)):
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    s.connect(target)
+                    ip = str(s.getsockname()[0] or "")
+                    if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) and not ip.startswith(("127.", "169.254.", "0.")):
+                        return ip
+                finally:
+                    s.close()
+            except OSError:
+                continue
         return ""
 
     def get_wifi_bridge_info(self, *, use_cache: bool = True) -> Dict[str, Any]:
@@ -2493,7 +2518,13 @@ class USBPhoneBridge:
             bridge_ip, wifi_ip = self._iface_ip_cache[0], self._iface_ip_cache[1]
         else:
             bridge_ip = self._read_ipv4_for_iface("bridge100")
-            wifi_ip = self._read_ipv4_for_iface("en0") or self._read_ipv4_for_iface("en1")
+            wifi_ip = ""
+            for iface in ("en0", "en1", "en2", "en3"):
+                wifi_ip = self._read_ipv4_for_iface(iface)
+                if wifi_ip:
+                    break
+            if not wifi_ip:
+                wifi_ip = self._read_default_lan_ipv4()
             self._iface_ip_cache = (bridge_ip, wifi_ip, now)
         local_ip = bridge_ip or wifi_ip
 
