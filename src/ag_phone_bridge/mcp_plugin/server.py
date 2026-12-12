@@ -631,6 +631,35 @@ def create_mcp_server(default_workspace_root: Optional[Path] = None) -> MCPServe
         workspace_root: Optional[str] = None,
     ) -> types.CallToolResult:
         act = (action or "wifi_sync").strip().lower()
+        # Prefer hot-reloaded :8787 gateway so desktop panel, MCP tools, and mobile web share ONE live wireless state
+        proxied = await _live_stream_proxy(
+            {
+                "action": act,
+                "connect_addr": connect_addr or ssid,
+                "pair_addr": pair_addr,
+                "pair_code": pair_code or password,
+                "serial": serial,
+                "ssid": ssid,
+                "password": password,
+                "security": security,
+                "force": force,
+                "include_preview": bool(force),
+            },
+            workspace_root=workspace_root,
+            timeout=12.0,
+        )
+        if proxied is not None:
+            if not proxied.get("ok"):
+                return _result(str(proxied.get("error") or "无线连接操作失败"), proxied, is_error=True)
+            if proxied.get("devices") and (act in {"qr_status", "wifi_sync", "discover", "pair", "connect", "tcpip_upgrade"}):
+                if act != "qr_status" or proxied.get("status") == "connected":
+                    device_cache["devices"] = proxied["devices"]
+                    device_cache["ts"] = time.monotonic()
+                    if proxied.get("auto_connected") or proxied.get("status") == "connected" or act in {"pair", "connect", "tcpip_upgrade"}:
+                        file_list_cache.clear()
+                        filter_cache.clear()
+            return _result(str(proxied.get("message") or proxied.get("hint") or "ok"), proxied)
+
         try:
             if act == "qr_start":
                 res = await phone.start_wireless_qr_pairing()

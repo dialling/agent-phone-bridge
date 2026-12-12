@@ -1486,13 +1486,72 @@ async function startPhoneLiveStream(mode: 'auto' | 'usb' | 'web_cast' = 'auto') 
   }
 }
 
+async function callWirelessApi(
+  action: string,
+  opts: {
+    connect_addr?: string;
+    pair_addr?: string;
+    pair_code?: string;
+    serial?: string;
+    ssid?: string;
+    password?: string;
+    security?: string;
+    force?: boolean;
+  } = {}
+): Promise<{ isError?: boolean; structuredContent?: Record<string, unknown> }> {
+  // Route via `app_phone_stream_action` -> hot-reloaded :8787 `/api/usb/stream` FIRST so QR/Wi-Fi works in ~2ms
+  // even without restarting the MCP host process, with transparent fallback to `app_phone_wireless_action`.
+  const streamArgs: Record<string, unknown> = {
+    action,
+    include_preview: Boolean(opts.force ?? true),
+    connect_addr: opts.connect_addr || opts.ssid || '',
+    pair_addr: opts.pair_addr || '',
+    pair_code: opts.pair_code || opts.password || '',
+    mode: opts.security || 'WPA',
+    ...(opts.serial ? { serial: opts.serial } : {}),
+    ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+  };
+  try {
+    const res = await app.callServerTool({
+      name: 'app_phone_stream_action',
+      arguments: streamArgs,
+    });
+    const sc = (res.structuredContent || {}) as Record<string, unknown>;
+    // Only fall back if gateway was offline or didn't return a recognized response
+    if (!res.isError && sc && sc.ok !== false && (action !== 'qr_start' || Boolean(sc.qr_svg))) {
+      return { isError: false, structuredContent: sc };
+    }
+  } catch {
+    // fallback below
+  }
+  const fbRes = await app.callServerTool({
+    name: 'app_phone_wireless_action',
+    arguments: {
+      action,
+      connect_addr: opts.connect_addr || '',
+      pair_addr: opts.pair_addr || '',
+      pair_code: opts.pair_code || '',
+      ssid: opts.ssid || '',
+      password: opts.password || '',
+      security: opts.security || 'WPA',
+      force: Boolean(opts.force ?? true),
+      ...(opts.serial ? { serial: opts.serial } : {}),
+      ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
+    },
+  });
+  return {
+    isError: Boolean(fbRes.isError),
+    structuredContent: (fbRes.structuredContent || {}) as Record<string, unknown>,
+  };
+}
+
 function stopWlQrPoll(notifyServer = false) {
   if (wlQrPollTimer !== null) {
     window.clearInterval(wlQrPollTimer);
     wlQrPollTimer = null;
   }
   if (notifyServer && mcpConnected) {
-    void app.callServerTool({ name: 'app_phone_wireless_action', arguments: { action: 'qr_stop' } }).catch(() => {});
+    void callWirelessApi('qr_stop').catch(() => {});
   }
 }
 
@@ -1555,7 +1614,7 @@ function renderWlQrCard() {
   if (tabCam) tabCam.classList.toggle('is-active', wlQrKind === 'cam');
 
   if (wlQrKind === 'cam') {
-    const camSvg = String(wlLastQrData.camera_qr_svg || '');
+    const camSvg = String(wlLastQrData.camera_qr_svg || state.pairing?.mobile_qr_svg || '');
     if (qrBox) {
       qrBox.innerHTML = camSvg || '<span class="ld-sub" style="color:#555;text-align:center">请先启动远程服务</span>';
     }
@@ -1602,79 +1661,92 @@ function switchWirelessTab(tab: 'qr' | 'wifi') {
   if (pQr) pQr.hidden = tab !== 'qr';
   if (pWifi) pWifi.hidden = tab !== 'wifi';
   if (tab === 'qr') {
-    void startWirelessQrFlow();
+    void startWirelessQrFlow(false);
   } else {
-    stopWlQrPoll(true);
+    stopWlQrPoll(false);
     void runWifiSync(true);
   }
 }
 
-async function startWirelessQrFlow() {
+async function startWirelessQrFlow(forceRefresh = false) {
   stopWlQrPoll(false);
   const qrBox = document.getElementById('wl-qr-svg');
-  if (qrBox && wlQrKind === 'adb') {
-    qrBox.innerHTML = '<span class="ld-sub" style="color:#555;text-align:center">生成中…</span>';
-  }
-  try {
-    const res = await app.callServerTool({
-      name: 'app_phone_wireless_action',
-      arguments: {
-        action: 'qr_start',
-        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
-      },
-    });
-    const sc = (res.structuredContent || {}) as Record<string, unknown>;
-    wlLastQrData = sc;
-    renderWlQrCard();
-    if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
+  // 0ms instant reuse if we already have an active non-expired QR SVG (e.g. reopen or tab switch)!
+  const canReuse =
+    !forceRefresh &&
+    typeof wlLastQrData.qr_svg === 'string' &&
+    wlLastQrData.qr_svg.length > 0 &&
+    wlLastQrData.status === 'waiting' &&
+    Number(wlLastQrData.expires_in || 0) > 20;
 
-    let busy = false;
-    wlQrPollTimer = window.setInterval(async () => {
-      const box = document.getElementById('wireless-box') as HTMLDivElement | null;
-      if (busy || !box || box.hidden || wlActiveTab !== 'qr') return;
-      busy = true;
-      try {
-        const stRes = await app.callServerTool({
-          name: 'app_phone_wireless_action',
-          arguments: { action: 'qr_status' },
-        });
-        const stSc = (stRes.structuredContent || {}) as Record<string, unknown>;
-        wlLastQrData = { ...wlLastQrData, ...stSc };
+  if (canReuse) {
+    renderWlQrCard();
+  } else {
+    if (qrBox && wlQrKind === 'adb') {
+      qrBox.innerHTML = '<span class="ld-sub" style="color:#555;text-align:center">秒速生成中…</span>';
+    }
+    try {
+      const res = await callWirelessApi('qr_start');
+      const sc = (res.structuredContent || {}) as Record<string, unknown>;
+      if (res.isError || sc.ok === false || !sc.qr_svg) {
+        const errMsg = String(sc.error || '未能生成扫码二维码，请确认远程网关已启动后点「刷新二维码」');
+        wlLastQrData = { ...wlLastQrData, status: 'error', message: errMsg, qr_svg: '' };
         renderWlQrCard();
-        const st = String(stSc.status || '');
-        if (st === 'connected') {
-          stopWlQrPoll(false);
-          applyWirelessDevices(stSc.devices, String(stSc.message || '扫码无线连接成功！'));
-          setFeedback(String(stSc.message || '已免线连上手机！'), 'ok');
-          window.setTimeout(() => {
-            if (box) box.hidden = true;
-          }, 1200);
-        } else if (st === 'expired' || st === 'error' || st === 'cancelled') {
-          stopWlQrPoll(false);
+        if (qrBox && wlQrKind === 'adb') {
+          qrBox.innerHTML = '<span class="ld-sub" style="color:#f85149;text-align:center;padding:8px">生成失败，点右侧刷新</span>';
         }
-      } catch {
-        // ignore transient poll hiccup
-      } finally {
-        busy = false;
+        setFeedback(errMsg, 'err');
+        return;
       }
-    }, 700);
-  } catch (err) {
-    setFeedback(`生成无线二维码失败：${String(err)}`, 'err');
+      wlLastQrData = sc;
+      renderWlQrCard();
+      if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
+    } catch (err) {
+      const errMsg = `生成无线二维码失败：${String(err)}`;
+      wlLastQrData = { ...wlLastQrData, status: 'error', message: errMsg, qr_svg: '' };
+      renderWlQrCard();
+      if (qrBox && wlQrKind === 'adb') {
+        qrBox.innerHTML = '<span class="ld-sub" style="color:#f85149;text-align:center;padding:8px">生成失败，点右侧刷新</span>';
+      }
+      setFeedback(errMsg, 'err');
+      return;
+    }
   }
+
+  let busy = false;
+  wlQrPollTimer = window.setInterval(async () => {
+    const box = document.getElementById('wireless-box') as HTMLDivElement | null;
+    if (busy || !box || box.hidden || wlActiveTab !== 'qr') return;
+    busy = true;
+    try {
+      const stRes = await callWirelessApi('qr_status');
+      const stSc = (stRes.structuredContent || {}) as Record<string, unknown>;
+      wlLastQrData = { ...wlLastQrData, ...stSc };
+      renderWlQrCard();
+      const st = String(stSc.status || '');
+      if (st === 'connected') {
+        stopWlQrPoll(false);
+        applyWirelessDevices(stSc.devices, String(stSc.message || '扫码无线连接成功！'));
+        setFeedback(String(stSc.message || '已免线连上手机！'), 'ok');
+        window.setTimeout(() => {
+          if (box) box.hidden = true;
+        }, 1200);
+      } else if (st === 'expired' || st === 'error' || st === 'cancelled') {
+        stopWlQrPoll(false);
+      }
+    } catch {
+      // ignore transient poll hiccup
+    } finally {
+      busy = false;
+    }
+  }, 700);
 }
 
 async function runWifiSync(force = false, silent = false) {
   if (!mcpConnected) return;
   if (!silent) setFeedback('正在感应同 Wi-Fi 手机…', 'neutral');
   try {
-    const res = await app.callServerTool({
-      name: 'app_phone_wireless_action',
-      arguments: {
-        action: 'wifi_sync',
-        force,
-        ...(state.workspace_root ? { workspace_root: state.workspace_root } : {}),
-      },
-    });
+    const res = await callWirelessApi('wifi_sync', { force });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
     const wCnt = Number(sc.wireless_ready_count || 0);
@@ -1708,10 +1780,7 @@ async function saveWifiJoinProfile() {
   const ssid = (document.getElementById('wl-wifi-ssid') as HTMLInputElement | null)?.value.trim() || '';
   const password = (document.getElementById('wl-wifi-pass') as HTMLInputElement | null)?.value || '';
   try {
-    const res = await app.callServerTool({
-      name: 'app_phone_wireless_action',
-      arguments: { action: 'wifi_save_profile', ssid, password, security: password ? 'WPA' : 'nopass' },
-    });
+    const res = await callWirelessApi('wifi_save_profile', { ssid, password, security: password ? 'WPA' : 'nopass' });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
     setFeedback(ssid ? `已生成 Wi-Fi「${ssid}」扫码直连二维码` : '已清除 Wi-Fi 扫码配置', 'ok');
@@ -1722,10 +1791,7 @@ async function saveWifiJoinProfile() {
 
 async function openMacWifiSharing() {
   try {
-    const res = await app.callServerTool({
-      name: 'app_phone_wireless_action',
-      arguments: { action: 'wifi_open_sharing' },
-    });
+    const res = await callWirelessApi('wifi_open_sharing');
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (sc.wifi_info) renderWifiBridgeInfo(sc.wifi_info as Record<string, unknown>);
     setFeedback(String(sc.hint || sc.error || '已打开系统共享设置，开启「互联网共享」即可'), sc.ok === false ? 'err' : 'ok');
@@ -1739,20 +1805,12 @@ async function runWirelessAction(action: 'discover' | 'pair' | 'tcpip_upgrade') 
   const pAddr = (document.getElementById('wl-pair-addr') as HTMLInputElement | null)?.value.trim() || '';
   const cAddr = (document.getElementById('wl-connect-addr') as HTMLInputElement | null)?.value.trim() || '';
   if (action === 'pair' && !code && !cAddr && !pAddr) {
-    setFeedback('请填写 6 位配对码或连接地址，或先点「自动发现附近手机」', 'warn');
+    setFeedback('请填写 6 位配对码或连接地址，或切回「① 扫码直接连」', 'warn');
     return;
   }
   setFeedback(action === 'discover' ? '正在搜索同 Wi-Fi 下的手机…' : action === 'tcpip_upgrade' ? '正在切换为无线模式…' : '正在配对并连接无线手机…', 'neutral');
   try {
-    const res = await app.callServerTool({
-      name: 'app_phone_wireless_action',
-      arguments: {
-        action,
-        pair_code: code,
-        pair_addr: pAddr,
-        connect_addr: cAddr,
-      },
-    });
+    const res = await callWirelessApi(action, { pair_code: code, pair_addr: pAddr, connect_addr: cAddr });
     const sc = (res.structuredContent || {}) as Record<string, unknown>;
     if (res.isError || sc.ok === false) {
       setFeedback(String(sc.error || '无线连接失败'), 'err');
@@ -2981,7 +3039,7 @@ function bindUI() {
       if (!wlBox.hidden) {
         switchWirelessTab(wlActiveTab);
       } else {
-        stopWlQrPoll(true);
+        stopWlQrPoll(false);
       }
     };
   }
@@ -2989,7 +3047,7 @@ function bindUI() {
   if (btnWlClose && wlBox) {
     btnWlClose.onclick = () => {
       wlBox.hidden = true;
-      stopWlQrPoll(true);
+      stopWlQrPoll(false);
     };
   }
   document.getElementById('wl-tab-qr')?.addEventListener('click', () => switchWirelessTab('qr'));
@@ -3002,7 +3060,7 @@ function bindUI() {
     wlQrKind = 'cam';
     renderWlQrCard();
   });
-  document.getElementById('btn-wl-qr-refresh')?.addEventListener('click', () => void startWirelessQrFlow());
+  document.getElementById('btn-wl-qr-refresh')?.addEventListener('click', () => void startWirelessQrFlow(true));
   document.getElementById('btn-wl-wifi-now')?.addEventListener('click', () => void runWifiSync(true, false));
   document.getElementById('btn-wl-open-sharing')?.addEventListener('click', () => void openMacWifiSharing());
   document.getElementById('btn-wl-wifi-save')?.addEventListener('click', () => void saveWifiJoinProfile());

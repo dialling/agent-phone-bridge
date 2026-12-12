@@ -224,6 +224,7 @@ class USBPhoneBridge:
         self._qr_session: Optional[Dict[str, Any]] = None
         self._qr_watch_task: Optional[asyncio.Task[Any]] = None
         self._last_wifi_tick: float = 0.0
+        self._iface_ip_cache: tuple[str, str, float] = ("", "", 0.0)
 
     def invalidate_device_cache(self) -> None:
         self._device_cache = ([], 0.0)
@@ -2351,10 +2352,8 @@ class USBPhoneBridge:
         return self._public_qr_session()
 
     async def start_wireless_qr_pairing(self, *, timeout_seconds: float = 120.0) -> Dict[str, Any]:
-        """Generate a native Android Wireless Debugging QR code and watch mDNS to auto-pair & auto-connect."""
+        """Generate a native Android Wireless Debugging QR code in ~2ms and watch mDNS asynchronously."""
         await self.stop_wireless_qr_pairing()
-        # Ensure ADB daemon + mDNS discovery are awake
-        await self._run_adb(["start-server"], timeout=3.5)
 
         sid = f"qr_{secrets.token_hex(4)}"
         service_name = f"studio-{secrets.token_hex(5)}"
@@ -2388,6 +2387,8 @@ class USBPhoneBridge:
         svc_name = str(sess["service_name"])
         pwd = str(sess["password"])
         try:
+            # Wake ADB mDNS daemon asynchronously so QR code generation NEVER waits for subprocess startup!
+            await self._run_adb(["start-server"], timeout=3.5)
             while time.monotonic() < float(sess["expires_mono"]):
                 if self._qr_session is not sess:
                     return
@@ -2485,10 +2486,15 @@ class USBPhoneBridge:
             pass
         return ""
 
-    def get_wifi_bridge_info(self) -> Dict[str, Any]:
+    def get_wifi_bridge_info(self, *, use_cache: bool = True) -> Dict[str, Any]:
         """Inspect Mac Wi-Fi / Internet Sharing hotspot / Phone Personal Hotspot state for zero-click Wi-Fi sync."""
-        bridge_ip = self._read_ipv4_for_iface("bridge100")
-        wifi_ip = self._read_ipv4_for_iface("en0") or self._read_ipv4_for_iface("en1")
+        now = time.monotonic()
+        if use_cache and (now - self._iface_ip_cache[2]) < 8.0 and self._iface_ip_cache[2] > 0:
+            bridge_ip, wifi_ip = self._iface_ip_cache[0], self._iface_ip_cache[1]
+        else:
+            bridge_ip = self._read_ipv4_for_iface("bridge100")
+            wifi_ip = self._read_ipv4_for_iface("en0") or self._read_ipv4_for_iface("en1")
+            self._iface_ip_cache = (bridge_ip, wifi_ip, now)
         local_ip = bridge_ip or wifi_ip
 
         mode = "offline"

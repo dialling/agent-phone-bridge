@@ -1481,6 +1481,7 @@ def create_remote_app(
         _require_auth(token, authorization, x_vh_token)
 
     @app.post("/api/usb/stream")
+    @app.post("/api/usb/wireless")
     async def usb_stream_control(
         request: Request,
         token: Optional[str] = Query(default=None),
@@ -1493,7 +1494,54 @@ def create_remote_app(
         action = str(body.get("action") or "status").strip().lower()
         include_preview = bool(body.get("include_preview", False))
         try:
-            if action == "adb_wireless":
+            if action == "qr_start":
+                res = await ub.start_wireless_qr_pairing()
+                cfg = remote_bridge.get_server_config()
+                lan_base = f"http://{get_lan_ip()}:8787"
+                active_base = str(cfg.get("active_base_url") or lan_base).rstrip("/")
+                tok_q = f"?token={urllib.parse.quote(remote_bridge.pairing_token, safe='')}" if remote_bridge.pairing_token else ""
+                cam_url = f"{active_base}/mobile{tok_q}"
+                cam_qr_svg = ""
+                if cam_url:
+                    cached_qr = usb_holder.get("cam_qr_cache")
+                    if not isinstance(cached_qr, dict):
+                        cached_qr = {}
+                        usb_holder["cam_qr_cache"] = cached_qr
+                    if cam_url in cached_qr:
+                        cam_qr_svg = cached_qr[cam_url]
+                    else:
+                        try:
+                            from ag_phone_bridge.remote.android_builder import make_qr_svg
+
+                            cam_qr_svg = make_qr_svg(cam_url)
+                            cached_qr[cam_url] = cam_qr_svg
+                        except Exception:
+                            pass
+                res["camera_connect_url"] = cam_url
+                res["camera_qr_svg"] = cam_qr_svg
+                res["wifi_info"] = ub.get_wifi_bridge_info(use_cache=True)
+                return res
+            if action == "qr_status":
+                return await ub.get_wireless_qr_status()
+            if action == "qr_stop":
+                return await ub.stop_wireless_qr_pairing()
+            if action in {"wifi_sync", "discover"}:
+                force_flag = bool(body.get("force", include_preview))
+                return await ub.wifi_auto_connect_tick(force=force_flag)
+            if action == "wifi_info":
+                return {"ok": True, "wifi_info": ub.get_wifi_bridge_info(use_cache=False)}
+            if action == "wifi_save_profile":
+                ssid = str(body.get("ssid") or body.get("connect_addr") or "").strip()
+                pwd = str(body.get("password") if body.get("password") is not None else (body.get("pair_code") or ""))
+                sec = str(body.get("security") or ("WPA" if pwd else "nopass")).strip()
+                return {"ok": True, "wifi_info": ub.save_wifi_profile(ssid=ssid, password=pwd, security=sec)}
+            if action == "wifi_open_sharing":
+                res = await ub.open_mac_internet_sharing()
+                res["wifi_info"] = ub.get_wifi_bridge_info(use_cache=False)
+                return res
+            if action == "tcpip_upgrade":
+                return await ub.enable_adb_tcpip(serial=body.get("serial"))
+            if action in {"adb_wireless", "pair", "connect"}:
                 return await ub.pair_wireless_adb(
                     connect_addr=str(body.get("connect_addr") or ""),
                     pair_addr=str(body.get("pair_addr") or ""),
